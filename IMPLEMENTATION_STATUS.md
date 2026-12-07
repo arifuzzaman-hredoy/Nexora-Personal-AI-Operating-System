@@ -106,6 +106,8 @@ Each assumption is converted to a verification task in `TODO.md` before the depe
 | 2026-12-08 | Docker daemon | `docker ps` | **Failed** — daemon not running |
 | 2026-12-08 | Disk free | `Get-PSDrive C,G` | C: 11.6 GB, G: 26.6 GB |
 | 2026-12-08 | Package versions | npm/PyPI registry queries | Next 16.5.1, FastAPI 0.165.2, SQLAlchemy 2.1.10, TS 7.0.2 |
+| 2026-12-08 | Documentation integrity | `python scripts/verify_docs.py` | OK — 21 docs, 3,544 lines, 21 internal links, 0 broken, fences balanced |
+| 2026-12-08 | Git history | `git log --oneline` | 3 commits, working tree clean |
 
 ---
 

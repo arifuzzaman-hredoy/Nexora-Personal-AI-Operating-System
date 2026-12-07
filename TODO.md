@@ -36,6 +36,7 @@ Legend: `[ ]` open · `[x]` done · `[~]` in progress · `[!]` blocked
 - [x] `.gitignore`, `.env.example`
 - [x] Initial directory structure
 - [x] Git repository initialized with design commit
+- [x] Documentation validated (`scripts/verify_docs.py`)
 
 ## Pre-flight (user actions, required before Phase 2)
 - [ ] Start Docker Desktop and confirm `docker version` works

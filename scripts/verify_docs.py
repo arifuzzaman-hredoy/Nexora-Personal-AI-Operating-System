@@ -110,15 +110,32 @@ def check_status_claims() -> None:
         warnings.append("IMPLEMENTATION_STATUS.md does not mark Phase 0 as done")
 
 
+def check_code_fences() -> int:
+    """Every markdown file must have balanced ``` fences, or rendering breaks."""
+    count = 0
+    for md in ROOT.rglob("*.md"):
+        if any(part in {".git", "node_modules", ".venv"} for part in md.parts):
+            continue
+        fences = sum(
+            1 for line in md.read_text(encoding="utf-8").splitlines() if line.lstrip().startswith("```")
+        )
+        count += 1
+        if fences % 2 != 0:
+            errors.append(f"unbalanced code fences ({fences}) in {md.relative_to(ROOT)}")
+    return count
+
+
 def main() -> int:
     total_lines = check_required()
     links = check_links()
     check_env_template()
     check_status_claims()
+    files = check_code_fences()
 
     print(f"documents checked : {len(REQUIRED_DOCS)}")
     print(f"total doc lines   : {total_lines}")
     print(f"internal links    : {links}")
+    print(f"markdown files    : {files}")
     print()
 
     for warning in warnings:
