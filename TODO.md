@@ -1,0 +1,178 @@
+# NEXORA — TODO
+
+**Updated:** 2026-12-08
+Legend: `[ ]` open · `[x]` done · `[~]` in progress · `[!]` blocked
+
+---
+
+## Phase 0 — Environment audit
+- [x] Inspect working directory (empty)
+- [x] Hardware inventory (Ryzen 5 7430U, 16 GB, no GPU)
+- [x] Toolchain inventory (Node 22, Python 3.14, Docker CLI, Git)
+- [x] WSL2 inventory (Ubuntu default, 6 GB RAM, systemd)
+- [x] Disk audit (C: 11.6 GB free — critical)
+- [x] Git configuration check (no global identity)
+- [x] Credential presence check (none)
+- [x] Existing project analysis (none to reuse)
+- [x] Write `docs/ENVIRONMENT_AUDIT.md`
+
+## Phase 1 — System blueprint
+- [x] `docs/PROJECT_VISION.md`
+- [x] `docs/SYSTEM_ARCHITECTURE.md`
+- [x] `docs/AGENT_ARCHITECTURE.md`
+- [x] `docs/DATABASE_DESIGN.md`
+- [x] `docs/MEMORY_ARCHITECTURE.md`
+- [x] `docs/SECURITY_ARCHITECTURE.md`
+- [x] `docs/INTEGRATION_MATRIX.md`
+- [x] `docs/API_SPECIFICATION.md`
+- [x] `docs/DEVELOPMENT_ROADMAP.md`
+- [x] `docs/TESTING_STRATEGY.md`
+- [x] `docs/DEPLOYMENT_GUIDE.md`
+- [x] `docs/DEPENDENCY_MATRIX.md`
+- [x] `docs/RISK_ASSESSMENT.md`
+- [x] `docs/COST_MODEL.md`
+- [x] `docs/COMPLEXITY_ESTIMATE.md`
+- [x] `README.md`, `TODO.md`, `CHANGELOG.md`, `ARCHITECTURE_DECISIONS.md`, `IMPLEMENTATION_STATUS.md`
+- [x] `.gitignore`, `.env.example`
+- [x] Initial directory structure
+- [x] Git repository initialized with design commit
+
+## Pre-flight (user actions, required before Phase 2)
+- [ ] Start Docker Desktop and confirm `docker version` works
+- [ ] Relocate Docker disk image to `G:\DockerData` (or free ≥ 15 GB on `C:`)
+- [ ] Confirm ≥ 20 GB free on `G:`
+- [ ] (Optional) Set WSL memory to 8 GB in `%USERPROFILE%\.wslconfig`
+- [ ] Decide: local-only deployment, or also a VPS?
+- [ ] Decide: which LLM provider to use for Phase 3
+
+---
+
+## Phase 2 — Core infrastructure
+- [ ] Root `package.json` workspaces + `pyproject.toml`
+- [ ] `apps/api` app factory, lifespan, middleware chain
+- [ ] `core/config.py` (pydantic-settings, fail-fast, `SecretStr`)
+- [ ] `core/db.py` (async engine, session, transaction helper)
+- [ ] `core/logging.py` (JSON logs + secret redaction)
+- [ ] `core/errors.py` (error registry + handlers)
+- [ ] `core/security.py` (Argon2id, token hashing, CSRF, AES-GCM)
+- [ ] Alembic baseline: `users`, `sessions`, `user_settings`, `audit_log`, `idempotency_keys`
+- [ ] Auth endpoints (login, logout, session, reauth)
+- [ ] Session middleware + CSRF enforcement
+- [ ] Rate limiter (token bucket, per-IP + per-session)
+- [ ] Audit service with hash chain
+- [ ] `GET /system/health`, `GET /system/info`
+- [ ] Dockerfiles (api, web) + `docker-compose.yml`
+- [ ] `.env.example` finalized and validated at startup
+- [ ] Next.js shell: login, dashboard, settings, dark/light theme
+- [ ] Typed API client generated from OpenAPI
+- [ ] Backend tests: auth, authz, CSRF, rate limit, audit, health
+- [ ] Frontend tests: login flow, protected route redirect
+- [ ] CI: lint, typecheck, unit, integration, contract
+- [ ] Verification: full quickstart from a clean clone, evidence recorded
+
+## Phase 3 — Master AI brain
+- [ ] `ai/` provider Protocol + registry
+- [ ] OpenAI adapter (real)
+- [ ] Anthropic adapter (real)
+- [ ] OpenAI-compatible adapter (Ollama/OpenRouter/Groq)
+- [ ] Fake provider for tests
+- [ ] Model registry seed + capability flags
+- [ ] Token counting + cost accounting (`llm_calls`)
+- [ ] Fallback chain with 429/5xx handling
+- [ ] Orchestrator: intent router, context assembler, planner, executor, verifier, synthesizer
+- [ ] Tool registry with level gating + JSON Schema validation
+- [ ] First 6 tools (tasks create/list, memory search, calendar list, daily brief, provider ping)
+- [ ] SSE chat streaming
+- [ ] Run traces (`agent_runs`, `agent_steps`)
+- [ ] Action proposals + approval hash + stale detection
+- [ ] Emergency stop endpoint
+- [ ] Prompt-injection corpus (20 cases) → 0 mutations
+- [ ] Cost ceiling enforcement test
+- [ ] Verification: real key, real streamed answer, real cost row
+
+## Phase 4 — Central memory
+- [ ] `memory` schema + migration
+- [ ] Write pipeline with provenance rules
+- [ ] Dedupe + contradiction detection
+- [ ] Embedding provider + batching + re-embed job
+- [ ] Hybrid search (vector + tsvector) with published scoring
+- [ ] Scope filtering (`memory_scopes`)
+- [ ] Versioning + rollback
+- [ ] Document ingestion (md, txt, pdf, docx, csv)
+- [ ] Confirm / dispute / forget / export / import endpoints
+- [ ] Golden-set eval harness (100 queries)
+- [ ] Verification: precision@5 ≥ 0.85, zero scope leakage
+
+## Phase 5 — Life modules
+- [ ] Productivity (tasks, events, time, habits, focus)
+- [ ] Academic (subjects, syllabus, topics, exams, results)
+- [ ] Goals (short/long, dependencies)
+- [ ] Projects
+- [ ] Skills
+- [ ] Knowledge
+- [ ] Personal
+- [ ] Career
+- [ ] Health
+- [ ] Relationships
+- [ ] Finance
+- [ ] Extracurricular
+- [ ] Future planning
+- [ ] Reporting engine
+- [ ] Digital life surfaces
+
+## Phase 6 — Computer control
+- [ ] Agent skeleton + pairing flow
+- [ ] Outbound WSS + heartbeat
+- [ ] Per-action HMAC signatures + expiry
+- [ ] Capability advertisement + enforcement
+- [ ] Screenshot (L0)
+- [ ] File read/write with path jail
+- [ ] App launch + window management
+- [ ] Mouse/keyboard
+- [ ] Shell allowlist
+- [ ] Playwright browser automation
+- [ ] Panic hotkey / kill switch
+- [ ] Security tests (unsigned, expired, escape, metacharacters)
+
+## Phase 7 — Integrations
+- [ ] GitHub (read → issue create)
+- [ ] CalDAV / Google Calendar
+- [ ] Telegram notifications
+- [ ] Cloudflare read-only inventory
+- [ ] Vercel read-only
+- [ ] SSH/VPS command execution (allowlisted)
+- [ ] Live verification recorded per integration
+
+## Phase 8 — Autonomous execution
+- [ ] Worker process + APScheduler
+- [ ] DB-backed job definitions + runs
+- [ ] Monitors (overdue, conflicts, idle projects, habits, budget, dates, renewals)
+- [ ] Daily brief (data-only path)
+- [ ] Weekly/monthly reports
+- [ ] Approval inbox + notification channels
+- [ ] Emergency stop verified end-to-end
+
+## Phase 9 — Interfaces
+- [ ] PWA installability + offline shell
+- [ ] Desktop wrapper
+- [ ] Telegram bot (inbound commands, allowlist)
+- [ ] Voice interface (research spike first)
+
+## Phase 10 — Production hardening
+- [ ] Authz matrix complete
+- [ ] Secret-leak log scan
+- [ ] Dependency audit clean
+- [ ] Backup + restore drill
+- [ ] Metrics + dashboards
+- [ ] Performance budgets met
+- [ ] Documentation review
+- [ ] Deployment verification from scratch
+
+---
+
+## Cross-cutting
+- [ ] Import-linter rule: `modules` never imports `agents`
+- [ ] OpenAPI drift check in CI
+- [ ] Migration reversibility review
+- [ ] Retention jobs (audit 2 y, llm_calls 180 d, screenshots 30 d)
+- [ ] Privacy: export + erase endpoints
