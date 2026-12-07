@@ -1,0 +1,68 @@
+# ---- Secrets ----
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+*.age
+
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+dist/
+build/
+*.db
+*.sqlite3
+
+# ---- Node / Next ----
+node_modules/
+.next/
+out/
+.turbo/
+*.tsbuildinfo
+npm-debug.log*
+pnpm-debug.log*
+yarn-error.log*
+
+# ---- Playwright ----
+test-results/
+playwright-report/
+blob-report/
+.playwright/
+
+# ---- Data / runtime ----
+data/
+backups/
+*.dump
+*.dump.sha256
+logs/
+*.log
+uploads/
+tmp/
+
+# ---- Docker ----
+docker-compose.override.yml
+.pgdata/
+
+# ---- Editors / OS ----
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.example.json
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ---- Local agent artifacts ----
+screenshots/
+*.screenshot.png
