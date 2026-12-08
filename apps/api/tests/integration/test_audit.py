@@ -11,9 +11,7 @@ from sqlalchemy import func, select, update
 pytestmark = pytest.mark.integration
 
 
-async def test_login_and_settings_write_audit_rows(
-    client: AsyncClient, owner: dict, db
-) -> None:
+async def test_login_and_settings_write_audit_rows(client: AsyncClient, owner: dict, db) -> None:
     await client.get("/api/v1/settings")  # read: no audit row expected
     response = await client.patch(
         "/api/v1/settings", headers=owner["headers"], json={"theme": "light"}
@@ -26,9 +24,7 @@ async def test_login_and_settings_write_audit_rows(
     assert checked >= 2  # bootstrap + settings update
 
 
-async def test_chain_is_valid_after_multiple_actions(
-    client: AsyncClient, owner: dict, db
-) -> None:
+async def test_chain_is_valid_after_multiple_actions(client: AsyncClient, owner: dict, db) -> None:
     await client.patch("/api/v1/settings", headers=owner["headers"], json={"theme": "dark"})
     await client.post("/api/v1/auth/totp/setup", headers=owner["headers"])
 
@@ -57,9 +53,7 @@ async def test_tampering_is_detected(client: AsyncClient, owner: dict, db) -> No
     assert bad_id is not None
 
 
-async def test_audit_metadata_redacts_secrets(
-    client: AsyncClient, owner: dict, db
-) -> None:
+async def test_audit_metadata_redacts_secrets(client: AsyncClient, owner: dict, db) -> None:
     await audit_service.record(
         db,
         actor_type="system",

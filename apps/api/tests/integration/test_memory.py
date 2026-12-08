@@ -42,9 +42,7 @@ async def _service(db, user: User) -> MemoryService:
 # ---------------------------------------------------------------------------
 
 
-async def test_memory_create_stores_user_statement_with_provenance(
-    db, owner: dict
-) -> None:
+async def test_memory_create_stores_user_statement_with_provenance(db, owner: dict) -> None:
     user = await _owner_user(db, owner)
     service = await _service(db, user)
 
@@ -481,9 +479,7 @@ async def test_memory_sensitive_content_is_encrypted(db, owner: dict) -> None:
     from app.core.crypto import SecretBox
 
     decrypted = SecretBox.from_base64(get_settings().master_key.get_secret_value(), "memory")
-    assert (
-        decrypted.decrypt_text(item.content_enc) == "User disclosed medication: metformin"
-    )
+    assert decrypted.decrypt_text(item.content_enc) == "User disclosed medication: metformin"
 
 
 # ---------------------------------------------------------------------------

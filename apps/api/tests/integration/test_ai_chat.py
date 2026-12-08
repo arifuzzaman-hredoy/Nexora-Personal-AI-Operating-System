@@ -34,9 +34,7 @@ async def reset_ai_config(db) -> None:
         )
     )
     await db.execute(
-        text(
-            "UPDATE ai.providers SET is_enabled = true, health_status = 'ok' WHERE name = 'fake'"
-        )
+        text("UPDATE ai.providers SET is_enabled = true, health_status = 'ok' WHERE name = 'fake'")
     )
     await db.execute(text("DELETE FROM ai.models WHERE provider_name <> 'fake'"))
     await db.execute(
@@ -76,9 +74,7 @@ async def chat(
     payload: dict[str, Any] = {"message": message}
     if conversation_id is not None:
         payload["conversation_id"] = conversation_id
-    response = await client.post(
-        "/api/v1/chat/stream", headers=owner["headers"], json=payload
-    )
+    response = await client.post("/api/v1/chat/stream", headers=owner["headers"], json=payload)
     if response.status_code != 200:
         return response.status_code, []
     return response.status_code, parse_sse(response.text)
@@ -116,9 +112,7 @@ async def reauth(client: AsyncClient, owner: dict) -> str:
 # ---------------------------------------------------------------------------
 
 
-async def test_direct_health_command_bypasses_the_model(
-    client: AsyncClient, owner: dict
-) -> None:
+async def test_direct_health_command_bypasses_the_model(client: AsyncClient, owner: dict) -> None:
     status, events = await chat(client, owner, "/health")
     assert status == 200
     assert event_names(events)[0] == "run_started"
@@ -143,18 +137,14 @@ async def test_plain_chat_streams_and_persists(client: AsyncClient, owner: dict)
     assert "fake_provider" in done["warnings"]
 
     conversation_id = done["conversation_id"]
-    messages = await client.get(
-        f"/api/v1/conversations/{conversation_id}/messages"
-    )
+    messages = await client.get(f"/api/v1/conversations/{conversation_id}/messages")
     assert messages.status_code == 200
     body = messages.json()
     assert [row["role"] for row in body] == ["user", "assistant"]
     assert body[1]["content"].strip()
 
 
-async def test_read_tool_plan_executes_and_is_cited(
-    client: AsyncClient, owner: dict
-) -> None:
+async def test_read_tool_plan_executes_and_is_cited(client: AsyncClient, owner: dict) -> None:
     status, events = await chat(client, owner, "show me my preferences")
     assert status == 200
     done = first(events, "done")
@@ -194,9 +184,7 @@ async def test_mutating_request_creates_proposal_not_execution(
     assert settings.json()["theme"] == "system"
 
 
-async def test_approval_requires_reauthentication(
-    client: AsyncClient, owner: dict
-) -> None:
+async def test_approval_requires_reauthentication(client: AsyncClient, owner: dict) -> None:
     proposal = await make_proposal(client, owner, "change my theme to dark")
     response = await client.post(
         f"/api/v1/approvals/{proposal['id']}/approve",
@@ -221,9 +209,7 @@ async def test_approved_proposal_executes_once(client: AsyncClient, owner: dict)
     assert settings.json()["theme"] == "dark"
 
 
-async def test_rejected_proposal_does_not_execute(
-    client: AsyncClient, owner: dict
-) -> None:
+async def test_rejected_proposal_does_not_execute(client: AsyncClient, owner: dict) -> None:
     proposal = await make_proposal(client, owner, "change my theme to dark")
     response = await client.post(
         f"/api/v1/approvals/{proposal['id']}/reject",
@@ -236,9 +222,7 @@ async def test_rejected_proposal_does_not_execute(
     assert settings.json()["theme"] == "system"
 
 
-async def test_tampered_proposal_is_rejected(
-    client: AsyncClient, owner: dict, db
-) -> None:
+async def test_tampered_proposal_is_rejected(client: AsyncClient, owner: dict, db) -> None:
     proposal = await make_proposal(client, owner, "change my theme to dark")
     row = await db.get(ActionProposal, proposal["id"])
     assert row is not None
@@ -274,9 +258,7 @@ async def test_approval_cannot_be_replayed(client: AsyncClient, owner: dict) -> 
     assert second_attempt.json()["error"]["code"] == "PROPOSAL_NOT_PENDING"
 
 
-async def test_expired_proposal_cannot_be_approved(
-    client: AsyncClient, owner: dict, db
-) -> None:
+async def test_expired_proposal_cannot_be_approved(client: AsyncClient, owner: dict, db) -> None:
     proposal = await make_proposal(client, owner, "change my theme to dark")
     row = await db.get(ActionProposal, proposal["id"])
     assert row is not None
@@ -307,9 +289,7 @@ async def test_paused_autonomy_blocks_proposals(client: AsyncClient, owner: dict
 # ---------------------------------------------------------------------------
 
 
-async def test_tool_registry_denies_unknown_invalid_and_unapproved(
-    owner: dict, db
-) -> None:
+async def test_tool_registry_denies_unknown_invalid_and_unapproved(owner: dict, db) -> None:
     user = await db.scalar(select(User).where(User.email == "owner@nexora.app"))
     assert user is not None
     ctx = ToolContext(
@@ -324,15 +304,11 @@ async def test_tool_registry_denies_unknown_invalid_and_unapproved(
     assert unknown.status == "denied"
     assert unknown.error_code == "TOOL_NOT_FOUND"
 
-    invalid = await tool_registry.invoke(
-        ctx, "settings.update_preferences", {"theme": "neon"}
-    )
+    invalid = await tool_registry.invoke(ctx, "settings.update_preferences", {"theme": "neon"})
     assert invalid.status == "denied"
     assert invalid.error_code == "TOOL_ARGUMENT_INVALID"
 
-    unapproved = await tool_registry.invoke(
-        ctx, "settings.update_preferences", {"theme": "dark"}
-    )
+    unapproved = await tool_registry.invoke(ctx, "settings.update_preferences", {"theme": "dark"})
     assert unapproved.status == "denied"
     assert unapproved.error_code == "APPROVAL_REQUIRED"
 
@@ -391,16 +367,12 @@ async def test_provider_key_is_never_echoed(client: AsyncClient, owner: dict) ->
     assert body["key_hint"].endswith("1234")
     assert secret not in updated.text
 
-    removed = await client.delete(
-        "/api/v1/ai/providers/openai", headers=owner["headers"]
-    )
+    removed = await client.delete("/api/v1/ai/providers/openai", headers=owner["headers"])
     assert removed.status_code == 200
     assert removed.json()["configured"] is False
 
 
-async def test_provider_without_key_cannot_be_enabled(
-    client: AsyncClient, owner: dict
-) -> None:
+async def test_provider_without_key_cannot_be_enabled(client: AsyncClient, owner: dict) -> None:
     response = await client.put(
         "/api/v1/ai/providers/anthropic",
         headers=owner["headers"],
@@ -459,9 +431,7 @@ async def test_tool_catalogue_endpoint(client: AsyncClient, owner: dict) -> None
             assert row["requires_approval"] is False
 
 
-async def test_usage_accumulates_and_respects_budgets(
-    client: AsyncClient, owner: dict
-) -> None:
+async def test_usage_accumulates_and_respects_budgets(client: AsyncClient, owner: dict) -> None:
     await chat(client, owner, "tell me something useful")
     response = await client.get("/api/v1/ai/usage")
     assert response.status_code == 200

@@ -63,6 +63,10 @@ async def capability_registry(db: DbSession, user: CurrentUser) -> list[dict[str
 
 @router.get("/tools")
 async def tool_registry_view(db: DbSession, user: CurrentUser) -> list[dict[str, Any]]:
+    from app.ai.tools.registry import tool_registry
+
+    await tool_registry.sync_catalog(db)
+    await db.commit()
     rows = list((await db.scalars(select(ToolDefinition).order_by(ToolDefinition.name))).all())
     return [
         {

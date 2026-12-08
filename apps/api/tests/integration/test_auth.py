@@ -59,9 +59,7 @@ async def test_second_bootstrap_is_rejected(client: AsyncClient, owner: dict) ->
     assert response.status_code == 409
 
 
-async def test_login_with_correct_password(
-    client: AsyncClient, owner: dict
-) -> None:
+async def test_login_with_correct_password(client: AsyncClient, owner: dict) -> None:
     client.cookies.clear()
     response = await client.post(
         "/api/v1/auth/login",
@@ -71,9 +69,7 @@ async def test_login_with_correct_password(
     assert response.json()["user"]["email"] == OWNER_EMAIL
 
 
-async def test_login_with_wrong_password_is_generic(
-    client: AsyncClient, owner: dict
-) -> None:
+async def test_login_with_wrong_password_is_generic(client: AsyncClient, owner: dict) -> None:
     client.cookies.clear()
     response = await client.post(
         "/api/v1/auth/login",
@@ -87,9 +83,7 @@ async def test_login_with_wrong_password_is_generic(
     assert client.cookies.get("nexora_session") is None
 
 
-async def test_login_lockout_after_repeated_failures(
-    client: AsyncClient, owner: dict
-) -> None:
+async def test_login_lockout_after_repeated_failures(client: AsyncClient, owner: dict) -> None:
     from app.core.rate_limit import limiter
 
     client.cookies.clear()
@@ -153,9 +147,7 @@ async def test_logout_revokes_session(client: AsyncClient, owner: dict) -> None:
     assert follow_up.status_code == 401
 
 
-async def test_password_change_revokes_other_sessions(
-    client: AsyncClient, owner: dict
-) -> None:
+async def test_password_change_revokes_other_sessions(client: AsyncClient, owner: dict) -> None:
     from app.main import app
     from httpx import ASGITransport
 
@@ -191,9 +183,7 @@ async def test_password_change_revokes_other_sessions(
         assert relogin.status_code == 401
 
 
-async def test_totp_enrollment_and_login_enforcement(
-    client: AsyncClient, owner: dict
-) -> None:
+async def test_totp_enrollment_and_login_enforcement(client: AsyncClient, owner: dict) -> None:
     setup = await client.post("/api/v1/auth/totp/setup", headers=owner["headers"])
     assert setup.status_code == 200, setup.text
     secret = setup.json()["secret"]
@@ -226,18 +216,12 @@ async def test_totp_enrollment_and_login_enforcement(
     assert with_code.status_code == 200, with_code.text
 
 
-async def test_reauth_grant_required_to_resume_autonomy(
-    client: AsyncClient, owner: dict
-) -> None:
-    paused = await client.post(
-        "/api/v1/settings/autonomy/pause", headers=owner["headers"]
-    )
+async def test_reauth_grant_required_to_resume_autonomy(client: AsyncClient, owner: dict) -> None:
+    paused = await client.post("/api/v1/settings/autonomy/pause", headers=owner["headers"])
     assert paused.status_code == 200
     assert paused.json()["autonomy_paused"] is True
 
-    denied = await client.post(
-        "/api/v1/settings/autonomy/resume", headers=owner["headers"]
-    )
+    denied = await client.post("/api/v1/settings/autonomy/resume", headers=owner["headers"])
     assert denied.status_code == 401
     assert denied.json()["error"]["code"] == "REAUTH_REQUIRED"
 

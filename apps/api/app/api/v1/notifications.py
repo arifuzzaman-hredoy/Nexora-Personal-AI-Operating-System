@@ -8,7 +8,7 @@ from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Query
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.api.deps import CsrfProtected, CurrentUser, DbSession
 from app.modules.notifications import service
@@ -79,6 +79,35 @@ async def list_notifications(
 @router.get("/unread-count", response_model=dict[str, int])
 async def unread_count(db: DbSession, user: CurrentUser) -> dict[str, int]:
     return {"unread": await service.unread_count(db, user_id=user.id)}
+
+
+class NotificationCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kind: str = Field("reminder", max_length=40)
+    title: str = Field(..., min_length=1, max_length=300)
+    body: str = Field("", max_length=2000)
+    domain: str = Field("personal", max_length=60)
+    source_ref: str | None = Field(None, max_length=300)
+    priority: str = Field("normal", pattern="^(low|normal|high|urgent)$")
+
+
+@router.post("", response_model=NotificationOut, status_code=201)
+async def create(
+    payload: NotificationCreate, db: DbSession, user: CurrentUser, _csrf: CsrfProtected
+) -> NotificationOut:
+    row = await service.create_notification(
+        db,
+        user_id=user.id,
+        kind=payload.kind,
+        title=payload.title,
+        body=payload.body,
+        domain=payload.domain,
+        source_ref=payload.source_ref,
+        priority=payload.priority,
+    )
+    await db.commit()
+    return NotificationOut.from_row(row)
 
 
 @router.post("/{notification_id}/read", response_model=NotificationOut)

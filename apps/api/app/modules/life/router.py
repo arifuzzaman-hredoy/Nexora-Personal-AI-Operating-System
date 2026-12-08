@@ -28,9 +28,14 @@ life_router.include_router(goals_router)
 life_router.include_router(health_router)
 life_router.include_router(knowledge_router)
 
-# ---------------------------------------------------------------------------
-# Route shadowing: FastAPI matches in registration order; ensure static routes
-# win over dynamic ones within each domain router. Domains registered above
-# register static + dynamic per domain; verify no generated dynamic route
-# shadows a later static route within the same prefix.
-# ---------------------------------------------------------------------------
+
+def _route_shadow_key(route) -> tuple[int, int]:
+    """Sort static routes before dynamic ones (FastAPI matches in order)."""
+    path = getattr(route, "path", "") or ""
+    dynamic = path.count("{")
+    segments = len([part for part in path.split("/") if part])
+    return (dynamic, segments)
+
+
+# Stable sort: static segments win; method + registration order preserved.
+life_router.routes.sort(key=_route_shadow_key)

@@ -80,8 +80,7 @@ def _run_migrations() -> None:
     )
     if result.returncode != 0:
         raise RuntimeError(
-            "alembic upgrade failed\n"
-            f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+            f"alembic upgrade failed\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
         )
 
 
@@ -124,9 +123,7 @@ async def _truncate_core_tables() -> None:
                 + "RESTART IDENTITY CASCADE"
             )
         )
-        await conn.execute(
-            text("DELETE FROM ai.providers WHERE name = 'embedding_config'")
-        )
+        await conn.execute(text("DELETE FROM ai.providers WHERE name = 'embedding_config'"))
         await conn.execute(
             text(
                 "UPDATE ai.providers SET api_key_enc = NULL, base_url = NULL, "

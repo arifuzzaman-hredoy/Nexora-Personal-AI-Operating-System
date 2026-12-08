@@ -14,12 +14,15 @@ import uuid
 from typing import Any
 
 from fastapi import APIRouter
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 
 from app.api.deps import CsrfProtected, CurrentUser, DbSession
 from app.core.errors import NotFound
+from app.modules.life.base import audit_life
 from app.modules.life.factory import serialize
 from app.modules.life.models import (
+    CareerProfile,
     Certification,
     Interview,
     JobApplication,
@@ -31,6 +34,65 @@ from app.modules.life.models import (
 )
 
 router = APIRouter(prefix="/career", tags=["career"])
+
+# ---------------------------------------------------------------------------
+# Career profile (one per owner)
+# ---------------------------------------------------------------------------
+
+
+class CareerProfileFields(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    headline: str | None = Field(None, max_length=300)
+    summary: str | None = Field(None, max_length=4000)
+    current_role: str | None = Field(None, max_length=200)
+    current_company: str | None = Field(None, max_length=200)
+    industry: str | None = Field(None, max_length=120)
+    location: str | None = Field(None, max_length=200)
+    years_experience: float | None = Field(None, ge=0)
+    website: str | None = Field(None, max_length=500)
+    linkedin_url: str | None = Field(None, max_length=500)
+    github_url: str | None = Field(None, max_length=500)
+    career_goals: list[str] | None = None
+    status: str | None = Field(None, max_length=32)
+    metadata: dict[str, Any] | None = None
+
+
+@router.get("/profile")
+async def get_career_profile(db: DbSession, user: CurrentUser) -> dict[str, Any]:
+    from app.modules.life.factory import serialize
+
+    row = await db.scalar(select(CareerProfile).where(CareerProfile.user_id == user.id))
+    if row is None:
+        row = CareerProfile(user_id=user.id)
+        db.add(row)
+        await db.flush()
+        await db.commit()
+    return serialize(row)
+
+
+@router.patch("/profile")
+async def update_career_profile(
+    payload: CareerProfileFields, db: DbSession, user: CurrentUser, _csrf: CsrfProtected
+) -> dict[str, Any]:
+    from app.modules.life.factory import serialize
+
+    row = await db.scalar(select(CareerProfile).where(CareerProfile.user_id == user.id))
+    if row is None:
+        row = CareerProfile(user_id=user.id)
+        db.add(row)
+        await db.flush()
+    data = payload.model_dump(exclude_unset=True)
+    for name, value in data.items():
+        if name == "metadata":
+            row.meta = value or {}
+        elif value is not None:
+            setattr(row, name, value)
+    await db.flush()
+    await audit_life(db, user.id, "career.profile.updated", "career_profile", str(row.id))
+    await db.commit()
+    return serialize(row)
+
 
 _STOPWORDS = {
     "and",

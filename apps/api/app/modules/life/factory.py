@@ -187,14 +187,6 @@ def register_life_domain(router: APIRouter, spec: DomainSpec) -> None:
 
     OutSchema.__name__ = f"{key.title().replace('-', '').replace('_', '')}Out"
 
-    # FastAPI resolves string annotations against module globals (PEP 563);
-    # expose per-domain generated schemas under stable local names. Route
-    # decorators capture the concrete classes at registration time, so this is
-    # safe across multiple domain registrations.
-    globals()["CreateSchema"] = CreateSchema
-    globals()["UpdateSchema"] = UpdateSchema
-    globals()["OutSchema"] = OutSchema
-
     tag_list = list(spec.tags) or [domain]
 
     # ---- shared persistence ---------------------------------------------
@@ -276,20 +268,12 @@ def register_life_domain(router: APIRouter, spec: DomainSpec) -> None:
         row = await _owned(db, user.id, item_id)
         return OutSchema.model_validate(serialize(row))
 
-    @router.post(
-        spec.prefix,
-        response_model=OutSchema,
-        status_code=201,
-        tags=tag_list,
-        name=f"create_{key}",
-        dependencies=[Depends(session_rate_limit(f"life_{key}_write", 60))],
-    )
     async def create_item(
-        payload: CreateSchema,  # type: ignore[valid-type]
+        payload: Any,
         db: DbSession,
         user: CurrentUser,
         _csrf: CsrfProtected,
-    ) -> OutSchema:
+    ) -> Any:
         if domain == "health":
             # Explicit user consent is required before collecting health data.
             from app.modules.life.health_extra import require_health_consent
@@ -330,20 +314,24 @@ def register_life_domain(router: APIRouter, spec: DomainSpec) -> None:
         await db.commit()
         return OutSchema.model_validate(serialize(obj))
 
-    @router.patch(
-        spec.prefix + "/{item_id}",
+    create_item.__annotations__["payload"] = CreateSchema
+    create_item.__annotations__["return"] = OutSchema
+    router.post(
+        spec.prefix,
         response_model=OutSchema,
+        status_code=201,
         tags=tag_list,
-        name=f"update_{key}",
+        name=f"create_{key}",
         dependencies=[Depends(session_rate_limit(f"life_{key}_write", 60))],
-    )
+    )(create_item)
+
     async def update_item(
         item_id: uuid.UUID,
-        payload: UpdateSchema,  # type: ignore[valid-type]
+        payload: Any,
         db: DbSession,
         user: CurrentUser,
         _csrf: CsrfProtected,
-    ) -> OutSchema:
+    ) -> Any:
         obj = await _owned(db, user.id, item_id)
         data = payload.model_dump(exclude_unset=True)
         for name, value in data.items():
@@ -365,6 +353,16 @@ def register_life_domain(router: APIRouter, spec: DomainSpec) -> None:
         )
         await db.commit()
         return OutSchema.model_validate(serialize(obj))
+
+    update_item.__annotations__["payload"] = UpdateSchema
+    update_item.__annotations__["return"] = OutSchema
+    router.patch(
+        spec.prefix + "/{item_id}",
+        response_model=OutSchema,
+        tags=tag_list,
+        name=f"update_{key}",
+        dependencies=[Depends(session_rate_limit(f"life_{key}_write", 60))],
+    )(update_item)
 
     @router.delete(
         spec.prefix + "/{item_id}",

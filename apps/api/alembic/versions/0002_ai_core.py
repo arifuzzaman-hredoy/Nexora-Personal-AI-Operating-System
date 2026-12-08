@@ -116,7 +116,9 @@ def upgrade() -> None:
         sa.Column("pinned", sa.Boolean(), server_default="false", nullable=False),
         sa.Column("archived_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("token_count", sa.BigInteger(), server_default="0", nullable=False),
-        sa.Column("cost_usd", sa.Numeric(precision=12, scale=6), server_default="0", nullable=False),
+        sa.Column(
+            "cost_usd", sa.Numeric(precision=12, scale=6), server_default="0", nullable=False
+        ),
         sa.Column("last_message_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column(
             "created_at",
@@ -177,7 +179,9 @@ def upgrade() -> None:
         sa.Column("model_id", sa.String(length=160), nullable=True),
         sa.Column("token_in", sa.BigInteger(), server_default="0", nullable=False),
         sa.Column("token_out", sa.BigInteger(), server_default="0", nullable=False),
-        sa.Column("cost_usd", sa.Numeric(precision=12, scale=6), server_default="0", nullable=False),
+        sa.Column(
+            "cost_usd", sa.Numeric(precision=12, scale=6), server_default="0", nullable=False
+        ),
         sa.Column(
             "started_at",
             sa.DateTime(timezone=True),
@@ -234,7 +238,10 @@ def upgrade() -> None:
         sa.Column("role", sa.String(length=16), nullable=False),
         sa.Column("content", sa.Text(), nullable=False),
         sa.Column(
-            "citations", postgresql.JSONB(astext_type=sa.Text()), server_default="[]", nullable=False
+            "citations",
+            postgresql.JSONB(astext_type=sa.Text()),
+            server_default="[]",
+            nullable=False,
         ),
         sa.Column(
             "attachments",
@@ -315,7 +322,9 @@ def upgrade() -> None:
         sa.Column("purpose", sa.String(length=16), nullable=False),
         sa.Column("prompt_tokens", sa.Integer(), server_default="0", nullable=False),
         sa.Column("completion_tokens", sa.Integer(), server_default="0", nullable=False),
-        sa.Column("cost_usd", sa.Numeric(precision=12, scale=6), server_default="0", nullable=False),
+        sa.Column(
+            "cost_usd", sa.Numeric(precision=12, scale=6), server_default="0", nullable=False
+        ),
         sa.Column("latency_ms", sa.Integer(), nullable=False),
         sa.Column("status", sa.String(length=8), nullable=False),
         sa.Column("error_code", sa.String(length=60), nullable=True),
@@ -329,9 +338,7 @@ def upgrade() -> None:
             "purpose IN ('plan', 'synthesize', 'classify')",
             name="ck_llm_calls_llm_purpose_valid",
         ),
-        sa.CheckConstraint(
-            "status IN ('ok', 'error')", name="ck_llm_calls_llm_status_valid"
-        ),
+        sa.CheckConstraint("status IN ('ok', 'error')", name="ck_llm_calls_llm_status_valid"),
         sa.ForeignKeyConstraint(
             ["run_id"],
             ["ai.agent_runs.id"],
@@ -352,7 +359,9 @@ def upgrade() -> None:
         sa.Column("calls", sa.Integer(), server_default="0", nullable=False),
         sa.Column("prompt_tokens", sa.BigInteger(), server_default="0", nullable=False),
         sa.Column("completion_tokens", sa.BigInteger(), server_default="0", nullable=False),
-        sa.Column("cost_usd", sa.Numeric(precision=12, scale=6), server_default="0", nullable=False),
+        sa.Column(
+            "cost_usd", sa.Numeric(precision=12, scale=6), server_default="0", nullable=False
+        ),
         sa.Column(
             "updated_at",
             sa.DateTime(timezone=True),

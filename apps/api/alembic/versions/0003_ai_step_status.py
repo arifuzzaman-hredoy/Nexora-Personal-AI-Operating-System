@@ -34,9 +34,7 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    op.execute(
-        "UPDATE ai.agent_steps SET status = 'pending' WHERE status = 'awaiting_approval'"
-    )
+    op.execute("UPDATE ai.agent_steps SET status = 'pending' WHERE status = 'awaiting_approval'")
     op.alter_column(
         "agent_steps",
         "status",

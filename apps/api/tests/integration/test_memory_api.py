@@ -13,9 +13,7 @@ OWNER_PASSWORD = "correct-horse-battery-staple"
 
 
 async def _create(client: AsyncClient, owner: dict, payload: dict) -> dict:
-    response = await client.post(
-        "/api/v1/memory", headers=owner["headers"], json=payload
-    )
+    response = await client.post("/api/v1/memory", headers=owner["headers"], json=payload)
     assert response.status_code == 201, response.text
     return response.json()
 
@@ -56,9 +54,7 @@ async def test_memory_crud_lifecycle(client: AsyncClient, owner: dict) -> None:
     assert response.json()["version"] == 2
 
     # Versions
-    response = await client.get(
-        f"/api/v1/memory/{memory_id}/versions", headers=owner["headers"]
-    )
+    response = await client.get(f"/api/v1/memory/{memory_id}/versions", headers=owner["headers"])
     assert response.status_code == 200
     versions = response.json()
     assert len(versions) == 2
@@ -66,29 +62,21 @@ async def test_memory_crud_lifecycle(client: AsyncClient, owner: dict) -> None:
     assert versions[1]["version"] == 1
 
     # Confirm (already confirmed -> idempotent ok)
-    response = await client.post(
-        f"/api/v1/memory/{memory_id}/confirm", headers=owner["headers"]
-    )
+    response = await client.post(f"/api/v1/memory/{memory_id}/confirm", headers=owner["headers"])
     assert response.status_code == 200
 
     # Archive
-    response = await client.post(
-        f"/api/v1/memory/{memory_id}/archive", headers=owner["headers"]
-    )
+    response = await client.post(f"/api/v1/memory/{memory_id}/archive", headers=owner["headers"])
     assert response.status_code == 200
     assert response.json()["status"] == "archived"
 
     # Restore
-    response = await client.post(
-        f"/api/v1/memory/{memory_id}/restore", headers=owner["headers"]
-    )
+    response = await client.post(f"/api/v1/memory/{memory_id}/restore", headers=owner["headers"])
     assert response.status_code == 200
     assert response.json()["status"] == "active"
 
     # Delete (soft)
-    response = await client.post(
-        f"/api/v1/memory/{memory_id}/delete", headers=owner["headers"]
-    )
+    response = await client.post(f"/api/v1/memory/{memory_id}/delete", headers=owner["headers"])
     assert response.status_code == 204
 
 
@@ -109,18 +97,14 @@ async def test_memory_search_and_filters(client: AsyncClient, owner: dict) -> No
         {"category": "health", "content": "peanut allergy", "kind": "fact", "source_type": "user"},
     )
 
-    response = await client.get(
-        "/api/v1/memory/search?q=dark%20theme", headers=owner["headers"]
-    )
+    response = await client.get("/api/v1/memory/search?q=dark%20theme", headers=owner["headers"])
     assert response.status_code == 200
     results = response.json()
     assert len(results) >= 1
     assert results[0]["memory_id"] is not None
 
     # Filter by category
-    response = await client.get(
-        "/api/v1/memory?category=health", headers=owner["headers"]
-    )
+    response = await client.get("/api/v1/memory?category=health", headers=owner["headers"])
     assert response.status_code == 200
     assert all(item["category"] == "health" for item in response.json())
 
@@ -207,15 +191,11 @@ async def test_memory_rejects_invalid_payload(client: AsyncClient, owner: dict) 
 
 
 async def test_memory_unknown_id_not_found(client: AsyncClient, owner: dict) -> None:
-    response = await client.get(
-        f"/api/v1/memory/{uuid.uuid4()}", headers=owner["headers"]
-    )
+    response = await client.get(f"/api/v1/memory/{uuid.uuid4()}", headers=owner["headers"])
     assert response.status_code == 404
 
 
-async def test_memory_pagination_and_confidence_filters(
-    client: AsyncClient, owner: dict
-) -> None:
+async def test_memory_pagination_and_confidence_filters(client: AsyncClient, owner: dict) -> None:
     await _create(
         client,
         owner,
@@ -263,9 +243,7 @@ async def test_memory_pagination_and_confidence_filters(
     assert len(rows2) >= 1
     assert {r["id"] for r in rows1}.isdisjoint({r["id"] for r in rows2})
 
-    high_conf = await client.get(
-        "/api/v1/memory?confidence_min=0.8", headers=owner["headers"]
-    )
+    high_conf = await client.get("/api/v1/memory?confidence_min=0.8", headers=owner["headers"])
     assert high_conf.status_code == 200
     assert all((r["confidence"] or 0) >= 0.8 for r in high_conf.json())
 
@@ -359,9 +337,7 @@ async def test_memory_sensitivity_access_control_and_audit(
     assert r_get.status_code == 403
     assert r_get.json()["error"]["code"] == "SENSITIVE_ACCESS_REQUIRED"
 
-    r_list_sens = await client.get(
-        "/api/v1/memory?sensitivity=sensitive", headers=owner["headers"]
-    )
+    r_list_sens = await client.get("/api/v1/memory?sensitivity=sensitive", headers=owner["headers"])
     assert r_list_sens.status_code == 403
 
     r_search_sens = await client.get(
@@ -382,9 +358,7 @@ async def test_memory_sensitivity_access_control_and_audit(
     assert r_search_allowed.status_code == 200
     assert any(row["memory_id"] == sid for row in r_search_allowed.json())
 
-    audit_actions = set(
-        (await db.scalars(select(AuditLog.action))).all()
-    )
+    audit_actions = set((await db.scalars(select(AuditLog.action))).all())
     assert "memory.read.sensitive" in audit_actions
     assert "memory.search.sensitive" in audit_actions
 
@@ -448,9 +422,7 @@ async def test_memory_cross_domain_and_cross_user_isolation(
     assert other_res.status_code == 404
 
 
-async def test_memory_document_dedupe_chunks_and_delete(
-    client: AsyncClient, owner: dict
-) -> None:
+async def test_memory_document_dedupe_chunks_and_delete(client: AsyncClient, owner: dict) -> None:
     r1 = await client.post(
         "/api/v1/memory/documents",
         headers=owner["headers"],
@@ -470,22 +442,16 @@ async def test_memory_document_dedupe_chunks_and_delete(
     assert r_dup.status_code == 409
     assert r_dup.json()["error"]["code"] == "DUPLICATE_DOCUMENT"
 
-    chunks = await client.get(
-        f"/api/v1/memory/documents/{doc_id}/chunks", headers=owner["headers"]
-    )
+    chunks = await client.get(f"/api/v1/memory/documents/{doc_id}/chunks", headers=owner["headers"])
     assert chunks.status_code == 200
     assert len(chunks.json()) == 1
     assert chunks.json()[0]["embedding_dim"] == 384
 
-    deleted = await client.delete(
-        f"/api/v1/memory/documents/{doc_id}", headers=owner["headers"]
-    )
+    deleted = await client.delete(f"/api/v1/memory/documents/{doc_id}", headers=owner["headers"])
     assert deleted.status_code == 204
 
 
-async def test_embedding_switching_and_reembed_api(
-    client: AsyncClient, owner: dict
-) -> None:
+async def test_embedding_switching_and_reembed_api(client: AsyncClient, owner: dict) -> None:
     await _create(
         client,
         owner,

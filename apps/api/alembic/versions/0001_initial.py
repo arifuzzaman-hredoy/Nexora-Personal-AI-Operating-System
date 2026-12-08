@@ -43,10 +43,16 @@ def upgrade() -> None:
         sa.Column("last_login_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("password_changed_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column(
-            "created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.text("now()")
+            "created_at",
+            sa.DateTime(timezone=True),
+            nullable=False,
+            server_default=sa.text("now()"),
         ),
         sa.Column(
-            "updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.text("now()")
+            "updated_at",
+            sa.DateTime(timezone=True),
+            nullable=False,
+            server_default=sa.text("now()"),
         ),
         sa.CheckConstraint("role IN ('owner', 'viewer')", name="ck_users_role_valid"),
         sa.PrimaryKeyConstraint("id", name="pk_users"),
@@ -65,23 +71,32 @@ def upgrade() -> None:
         sa.Column("week_start", sa.SmallInteger(), nullable=False),
         sa.Column("daily_brief_time", sa.Time(), nullable=True),
         sa.Column("operating_mode", sa.String(length=16), nullable=False),
+        sa.Column("autonomy_paused", sa.Boolean(), nullable=False, server_default=sa.text("false")),
         sa.Column(
-            "autonomy_paused", sa.Boolean(), nullable=False, server_default=sa.text("false")
+            "created_at",
+            sa.DateTime(timezone=True),
+            nullable=False,
+            server_default=sa.text("now()"),
         ),
         sa.Column(
-            "created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.text("now()")
-        ),
-        sa.Column(
-            "updated_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.text("now()")
+            "updated_at",
+            sa.DateTime(timezone=True),
+            nullable=False,
+            server_default=sa.text("now()"),
         ),
         sa.CheckConstraint(
             "operating_mode IN ('manual', 'assisted', 'autonomous')",
             name="ck_user_settings_mode_valid",
         ),
-        sa.CheckConstraint("theme IN ('system', 'light', 'dark')", name="ck_user_settings_theme_valid"),
+        sa.CheckConstraint(
+            "theme IN ('system', 'light', 'dark')", name="ck_user_settings_theme_valid"
+        ),
         sa.CheckConstraint("week_start BETWEEN 0 AND 6", name="ck_user_settings_week_start_range"),
         sa.ForeignKeyConstraint(
-            ["user_id"], ["core.users.id"], name="fk_user_settings_user_id_users", ondelete="CASCADE"
+            ["user_id"],
+            ["core.users.id"],
+            name="fk_user_settings_user_id_users",
+            ondelete="CASCADE",
         ),
         sa.PrimaryKeyConstraint("user_id", name="pk_user_settings"),
         schema="core",
@@ -100,11 +115,17 @@ def upgrade() -> None:
         sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("absolute_expires_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column(
-            "last_seen_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.text("now()")
+            "last_seen_at",
+            sa.DateTime(timezone=True),
+            nullable=False,
+            server_default=sa.text("now()"),
         ),
         sa.Column("revoked_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column(
-            "created_at", sa.DateTime(timezone=True), nullable=False, server_default=sa.text("now()")
+            "created_at",
+            sa.DateTime(timezone=True),
+            nullable=False,
+            server_default=sa.text("now()"),
         ),
         sa.CheckConstraint("expires_at > created_at", name="ck_sessions_expiry_after_creation"),
         sa.ForeignKeyConstraint(
