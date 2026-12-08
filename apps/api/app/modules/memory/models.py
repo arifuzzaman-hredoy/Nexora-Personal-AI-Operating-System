@@ -58,16 +58,22 @@ JSON_DEFAULT = "{}"
 class MemoryItem(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     __tablename__ = "memory_items"
     __table_args__ = (
-        CheckConstraint("verification_status IN ('unverified','confirmed','disputed','rejected')",
-                        name="verification_valid"),
+        CheckConstraint(
+            "verification_status IN ('unverified','confirmed','disputed','rejected')",
+            name="verification_valid",
+        ),
         CheckConstraint(
             "sensitivity IN ('normal','private','sensitive')", name="sensitivity_valid"
         ),
         CheckConstraint("status IN ('active','archived','deleted')", name="status_valid"),
-        CheckConstraint("source_type IN ('user','import','ai','integration','document')",
-                        name="source_valid"),
-        CheckConstraint("kind IN ('fact','preference','event','decision','conversation','insight',"
-                        "'note','goal','document')", name="kind_valid"),
+        CheckConstraint(
+            "source_type IN ('user','import','ai','integration','document')", name="source_valid"
+        ),
+        CheckConstraint(
+            "kind IN ('fact','preference','event','decision','conversation','insight',"
+            "'note','goal','document')",
+            name="kind_valid",
+        ),
         CheckConstraint("confidence >= 0 AND confidence <= 1", name="confidence_range"),
         CheckConstraint("version >= 1", name="version_positive"),
         # A non-user source must carry a confidence score.
@@ -173,10 +179,16 @@ class MemoryVersion(Base, UUIDPrimaryKeyMixin):
 class MemoryLink(Base, UUIDPrimaryKeyMixin):
     __tablename__ = "memory_links"
     __table_args__ = (
-        CheckConstraint("relation IN ('related','contradicts','supersedes','parent','child')",
-                        name="relation_valid"),
-        UniqueConstraint("memory_id", "target_memory_id", "relation",
-                         name="uq_memory_links_memory_target_relation"),
+        CheckConstraint(
+            "relation IN ('related','contradicts','supersedes','parent','child')",
+            name="relation_valid",
+        ),
+        UniqueConstraint(
+            "memory_id",
+            "target_memory_id",
+            "relation",
+            name="uq_memory_links_memory_target_relation",
+        ),
         Index("ix_memory_links_memory", "memory_id"),
         {"schema": "memory"},
     )
@@ -204,8 +216,9 @@ class MemoryConflict(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     __tablename__ = "memory_conflicts"
     __table_args__ = (
         CheckConstraint("status IN ('open','resolved')", name="conflict_status_valid"),
-        CheckConstraint("resolution IN ('kept_a','kept_b','merged','dismissed')",
-                        name="resolution_valid"),
+        CheckConstraint(
+            "resolution IN ('kept_a','kept_b','merged','dismissed')", name="resolution_valid"
+        ),
         UniqueConstraint("memory_a_id", "memory_b_id", name="uq_memory_conflicts_pair"),
         Index("ix_memory_conflicts_user_status", "user_id", "status"),
         {"schema": "memory"},

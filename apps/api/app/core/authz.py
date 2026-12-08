@@ -89,9 +89,7 @@ class PermissionContext:
         approved: bool = False,
         routine_grant: bool = False,
     ) -> None:
-        if not self.allows(
-            level, required_scopes, approved=approved, routine_grant=routine_grant
-        ):
+        if not self.allows(level, required_scopes, approved=approved, routine_grant=routine_grant):
             raise PermissionDenied(
                 "This action is not permitted in the current mode",
                 details={"level": int(level), "mode": self.mode.value},

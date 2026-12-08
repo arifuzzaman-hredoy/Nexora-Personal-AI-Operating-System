@@ -166,12 +166,15 @@ class AnthropicProvider(Provider):
         blocks: dict[int, dict[str, Any]] = {}
         usage = Usage()
         try:
-            async with self._client() as client, client.stream(
-                "POST",
-                "/v1/messages",
-                headers=self._headers(),
-                json=self._body(request, stream=True),
-            ) as response:
+            async with (
+                self._client() as client,
+                client.stream(
+                    "POST",
+                    "/v1/messages",
+                    headers=self._headers(),
+                    json=self._body(request, stream=True),
+                ) as response,
+            ):
                 raise_for_provider_response(response)
                 async for _event, data in iter_sse(response):
                     try:

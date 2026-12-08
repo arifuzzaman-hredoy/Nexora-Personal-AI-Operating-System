@@ -67,9 +67,7 @@ class AIProvider(Base, TimestampMixin):
     health_status: Mapped[str] = mapped_column(
         String(16), nullable=False, default="unknown", server_default="unknown"
     )
-    last_checked_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
+    last_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     notes: Mapped[str | None] = mapped_column(String(400), nullable=True)
 
     def __repr__(self) -> str:  # never include key material
@@ -155,9 +153,7 @@ class Conversation(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     cost_usd: Mapped[Decimal] = mapped_column(
         Numeric(12, 6), nullable=False, default=Decimal("0"), server_default="0"
     )
-    last_message_at: Mapped[datetime | None] = mapped_column(
-        DateTime(timezone=True), nullable=True
-    )
+    last_message_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class Message(Base, UUIDPrimaryKeyMixin):
@@ -235,9 +231,7 @@ class AgentRun(Base, UUIDPrimaryKeyMixin):
     )
     error_code: Mapped[str | None] = mapped_column(String(60), nullable=True)
     model_id: Mapped[str | None] = mapped_column(String(160), nullable=True)
-    token_in: Mapped[int] = mapped_column(
-        BigInteger, nullable=False, default=0, server_default="0"
-    )
+    token_in: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default="0")
     token_out: Mapped[int] = mapped_column(
         BigInteger, nullable=False, default=0, server_default="0"
     )
@@ -285,9 +279,7 @@ class AgentStep(Base, UUIDPrimaryKeyMixin):
 class LLMCall(Base, UUIDPrimaryKeyMixin):
     __tablename__ = "llm_calls"
     __table_args__ = (
-        CheckConstraint(
-            "purpose IN ('plan', 'synthesize', 'classify')", name="llm_purpose_valid"
-        ),
+        CheckConstraint("purpose IN ('plan', 'synthesize', 'classify')", name="llm_purpose_valid"),
         CheckConstraint("status IN ('ok', 'error')", name="llm_status_valid"),
         Index("ix_llm_calls_run", "run_id", "created_at"),
         {"schema": "ai"},
@@ -339,8 +331,11 @@ class UsageDaily(Base):
         Numeric(12, 6), nullable=False, default=Decimal("0"), server_default="0"
     )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow,
-        server_default=func.now()
+        DateTime(timezone=True),
+        nullable=False,
+        default=utcnow,
+        onupdate=utcnow,
+        server_default=func.now(),
     )
 
 

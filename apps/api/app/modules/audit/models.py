@@ -35,9 +35,7 @@ class AuditLog(Base):
     action: Mapped[str] = mapped_column(String(80), nullable=False)
     target_type: Mapped[str | None] = mapped_column(String(40), nullable=True)
     target_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    level: Mapped[int] = mapped_column(
-        SmallInteger, nullable=False, default=0, server_default="0"
-    )
+    level: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0, server_default="0")
     outcome: Mapped[str] = mapped_column(String(16), nullable=False)  # allowed|denied|failed
     request_id: Mapped[str | None] = mapped_column(String(48), nullable=True)
     run_id: Mapped[str | None] = mapped_column(String(48), nullable=True)

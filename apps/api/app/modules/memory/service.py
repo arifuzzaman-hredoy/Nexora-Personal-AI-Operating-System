@@ -138,9 +138,7 @@ class MemoryService:
     async def _embed(self, content_redacted: str) -> tuple[list[float], Any]:
         vector = await self.provider.embed_one(content_redacted)
         if len(vector) != EMBEDDING_DIMENSION:
-            raise ValidationFailed(
-                f"embedding dimension {len(vector)} != {EMBEDDING_DIMENSION}"
-            )
+            raise ValidationFailed(f"embedding dimension {len(vector)} != {EMBEDDING_DIMENSION}")
         search = func.to_tsvector("english", content_redacted)
         return vector, search
 
@@ -634,9 +632,7 @@ class MemoryService:
 
     async def links(self, memory_id: uuid.UUID) -> list[MemoryLink]:
         await self._owned(memory_id)
-        rows = await self.db.scalars(
-            select(MemoryLink).where(MemoryLink.memory_id == memory_id)
-        )
+        rows = await self.db.scalars(select(MemoryLink).where(MemoryLink.memory_id == memory_id))
         return list(rows.all())
 
     async def conflicts(self, *, status: str | None = None) -> list[MemoryConflict]:

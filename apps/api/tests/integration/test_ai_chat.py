@@ -429,16 +429,34 @@ async def test_tool_catalogue_endpoint(client: AsyncClient, owner: dict) -> None
     response = await client.get("/api/v1/ai/tools")
     assert response.status_code == 200
     by_name = {row["name"]: row for row in response.json()}
-    assert set(by_name) == {
+    original_core = {
         "system.health",
         "settings.get",
         "settings.update_preferences",
         "conversation.rename",
         "memory.search",
     }
+    assert original_core <= set(by_name)  # original tools preserved
+    # Phase 4 + Phase 5 extension tools registered through the same registry.
+    phase45 = {
+        "productivity.create_task",
+        "academics.generate_study_plan",
+        "knowledge.search",
+        "life.prepare_week",
+        "fs.read",
+        "terminal.run",
+        "workflow.run",
+    }
+    assert phase45 <= set(by_name)
     assert by_name["settings.update_preferences"]["mutating"] is True
     assert by_name["settings.update_preferences"]["level"] == 3
     assert by_name["system.health"]["level"] == 0
+    # Mutating tools always require approval; read-only tools never do.
+    for row in by_name.values():
+        if row["mutating"]:
+            assert row["requires_approval"] is True
+        else:
+            assert row["requires_approval"] is False
 
 
 async def test_usage_accumulates_and_respects_budgets(

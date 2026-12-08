@@ -209,15 +209,11 @@ async def list_conversations(
     cursor: datetime | None = None,
     limit: int = Query(30, ge=1, le=100),
 ) -> list[ConversationOut]:
-    rows = await conversation_service.list_for_user(
-        db, user_id=user.id, cursor=cursor, limit=limit
-    )
+    rows = await conversation_service.list_for_user(db, user_id=user.id, cursor=cursor, limit=limit)
     return [ConversationOut.model_validate(row) for row in rows]
 
 
-@router.post(
-    "/conversations", response_model=ConversationOut, status_code=status.HTTP_201_CREATED
-)
+@router.post("/conversations", response_model=ConversationOut, status_code=status.HTTP_201_CREATED)
 async def create_conversation(
     payload: ConversationCreate,
     db: DbSession,
@@ -357,9 +353,7 @@ async def list_approvals(db: DbSession, user: CurrentUser) -> list[ProposalOut]:
     return [ProposalOut.model_validate(row) for row in rows]
 
 
-@router.post(
-    "/approvals/{proposal_id}/approve", response_model=ProposalOut
-)
+@router.post("/approvals/{proposal_id}/approve", response_model=ProposalOut)
 async def approve_proposal(
     proposal_id: uuid.UUID,
     payload: ApprovalRequest,
@@ -460,9 +454,7 @@ async def list_providers(
     db: DbSession, user: CurrentUser, settings: AppSettings
 ) -> list[ProviderOut]:
     rows = await db.scalars(
-        select(AIProvider)
-        .where(AIProvider.name.in_(_ALLOWED_PROVIDERS))
-        .order_by(AIProvider.name)
+        select(AIProvider).where(AIProvider.name.in_(_ALLOWED_PROVIDERS)).order_by(AIProvider.name)
     )
     return [await _provider_out(db, row, settings) for row in rows.all()]
 
@@ -568,9 +560,7 @@ async def remove_provider_key(
 
 @router.get("/ai/models", response_model=list[ModelOut])
 async def list_models(db: DbSession, user: CurrentUser) -> list[ModelOut]:
-    rows = await db.scalars(
-        select(AIModel).order_by(AIModel.provider_name, AIModel.model_id)
-    )
+    rows = await db.scalars(select(AIModel).order_by(AIModel.provider_name, AIModel.model_id))
     return [ModelOut.model_validate(row) for row in rows.all()]
 
 
@@ -632,9 +622,7 @@ async def list_tools(db: DbSession, user: CurrentUser) -> list[ToolOut]:
     await db.commit()
     rows = {
         row.name: row
-        for row in (
-            await db.scalars(select(ToolDefinition).order_by(ToolDefinition.name))
-        ).all()
+        for row in (await db.scalars(select(ToolDefinition).order_by(ToolDefinition.name))).all()
     }
     result: list[ToolOut] = []
     for spec in tool_registry.all():
@@ -655,9 +643,7 @@ async def list_tools(db: DbSession, user: CurrentUser) -> list[ToolOut]:
 
 
 @router.get("/ai/usage", response_model=UsageResponse)
-async def get_usage(
-    db: DbSession, user: CurrentUser, settings: AppSettings
-) -> UsageResponse:
+async def get_usage(db: DbSession, user: CurrentUser, settings: AppSettings) -> UsageResponse:
     rows = await usage_service.list_daily(db, user_id=user.id, limit=30)
     daily = [
         UsageDayOut(

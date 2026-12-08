@@ -122,9 +122,7 @@ async def record(
 
 async def verify_chain(db: AsyncSession, *, limit: int = 10_000) -> tuple[bool, int, int | None]:
     """Recompute the chain. Returns (ok, checked_rows, first_bad_id)."""
-    result = await db.scalars(
-        select(AuditLog).order_by(AuditLog.id.asc()).limit(limit)
-    )
+    result = await db.scalars(select(AuditLog).order_by(AuditLog.id.asc()).limit(limit))
     rows = list(result)
     prev: str | None = None
     for row in rows:

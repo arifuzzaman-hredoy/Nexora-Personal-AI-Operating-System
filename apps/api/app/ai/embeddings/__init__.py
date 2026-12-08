@@ -109,9 +109,8 @@ async def read_embedding_config(db: AsyncSession, settings: Settings) -> Embeddi
                 cand_model = payload.get("model")
                 if cand_provider in ALLOWED_EMBEDDING_MODELS:
                     provider = cand_provider
-                if (
-                    isinstance(cand_model, str)
-                    and cand_model in ALLOWED_EMBEDDING_MODELS.get(provider, ())
+                if isinstance(cand_model, str) and cand_model in ALLOWED_EMBEDDING_MODELS.get(
+                    provider, ()
                 ):
                     model = cand_model
                 elif provider in ALLOWED_EMBEDDING_MODELS:
@@ -121,9 +120,7 @@ async def read_embedding_config(db: AsyncSession, settings: Settings) -> Embeddi
     return EmbeddingConfig(provider=provider, model=model, dimension=settings.embedding_dimension)
 
 
-async def resolve_embedding_provider(
-    db: AsyncSession, settings: Settings
-) -> EmbeddingProvider:
+async def resolve_embedding_provider(db: AsyncSession, settings: Settings) -> EmbeddingProvider:
     """Resolve the active embedding provider using DB-backed config and encrypted keys."""
     config = await read_embedding_config(db, settings)
     if config.provider == "openai":

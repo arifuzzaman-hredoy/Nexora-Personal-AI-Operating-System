@@ -92,9 +92,7 @@ async def _user_settings(db: AsyncSession, user_id: uuid.UUID) -> UserSettings:
     return settings
 
 
-async def _verify_second_factor(
-    user: User, settings: AppSettings, code: str | None
-) -> bool:
+async def _verify_second_factor(user: User, settings: AppSettings, code: str | None) -> bool:
     if not user.totp_enabled:
         return True
     if not code or user.totp_secret_enc is None:
@@ -170,9 +168,7 @@ async def login(
     _rl: LoginRateLimit,
 ) -> LoginResponse:
     try:
-        user = await user_service.authenticate(
-            db, email=payload.email, password=payload.password
-        )
+        user = await user_service.authenticate(db, email=payload.email, password=payload.password)
     except Unauthenticated as exc:
         await db.rollback()
         await audit.record(

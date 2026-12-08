@@ -1,6 +1,6 @@
 """Error taxonomy and HTTP handlers producing a single response envelope:
 
-    {"error": {"code": "...", "message": "...", "request_id": "...", "details": {...}}}
+{"error": {"code": "...", "message": "...", "request_id": "...", "details": {...}}}
 """
 
 from __future__ import annotations

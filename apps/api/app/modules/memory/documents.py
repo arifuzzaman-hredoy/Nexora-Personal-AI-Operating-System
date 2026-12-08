@@ -114,9 +114,7 @@ def _extract_json(data: bytes) -> list[tuple[str, str | None]]:
     return [(block, None) for block in blocks if block.strip()]
 
 
-def extract_text(
-    filename: str, media_type: str, data: bytes
-) -> list[tuple[str, str | None]]:
+def extract_text(filename: str, media_type: str, data: bytes) -> list[tuple[str, str | None]]:
     """Return a list of (text, location) pairs for a document's sections."""
     if media_type == "application/pdf":
         return _extract_pdf(data)
@@ -299,9 +297,7 @@ async def get_document(db: AsyncSession, *, user_id: uuid.UUID, document_id: uui
     return document
 
 
-async def delete_document(
-    db: AsyncSession, *, user: User, document: Document
-) -> None:
+async def delete_document(db: AsyncSession, *, user: User, document: Document) -> None:
     await db.delete(document)  # cascades to document_chunks
     await audit.record(
         db,

@@ -177,11 +177,19 @@ async def search_memory(
 
     query_vector = await provider.embed_one(query)
     semantic = await _semantic_candidates(
-        db, user_id=user_id, provider=provider, query_vector=query_vector,
-        filters=filters, limit=candidate_limit,
+        db,
+        user_id=user_id,
+        provider=provider,
+        query_vector=query_vector,
+        filters=filters,
+        limit=candidate_limit,
     )
     keyword = await _keyword_candidates(
-        db, user_id=user_id, query=query, filters=filters, limit=candidate_limit,
+        db,
+        user_id=user_id,
+        query=query,
+        filters=filters,
+        limit=candidate_limit,
     )
 
     ids = set(semantic) | set(keyword)
@@ -190,9 +198,7 @@ async def search_memory(
 
     items = {
         item.id: item
-        for item in (
-            await db.scalars(select(MemoryItem).where(MemoryItem.id.in_(ids)))
-        ).all()
+        for item in (await db.scalars(select(MemoryItem).where(MemoryItem.id.in_(ids)))).all()
     }
 
     # Normalize keyword ranks to [0,1].
@@ -259,9 +265,7 @@ async def search_memory(
     return kept
 
 
-def _dedupe(
-    results: list[MemorySearchResult], *, threshold: float
-) -> list[MemorySearchResult]:
+def _dedupe(results: list[MemorySearchResult], *, threshold: float) -> list[MemorySearchResult]:
     """Drop near-identical results (cosine > threshold), keeping the best score."""
     kept: list[MemorySearchResult] = []
     for result in results:
@@ -289,9 +293,7 @@ def render_context(results: list[MemorySearchResult]) -> str:
     for result in results:
         item = result.item
         status = item.verification_status
-        confidence = (
-            f" conf={float(item.confidence):.2f}" if item.confidence is not None else ""
-        )
+        confidence = f" conf={float(item.confidence):.2f}" if item.confidence is not None else ""
         source = f" src={item.source_type}"
         if item.source_ref:
             source += f" ref={item.source_ref}"

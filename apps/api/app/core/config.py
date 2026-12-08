@@ -52,9 +52,7 @@ class Settings(BaseSettings):
     ai_default_tier: Literal["fast", "standard", "reasoning"] = Field(
         "standard", alias="AI_DEFAULT_TIER"
     )
-    ai_provider_mode: Literal["auto", "fake", "live"] = Field(
-        "auto", alias="AI_PROVIDER_MODE"
-    )
+    ai_provider_mode: Literal["auto", "fake", "live"] = Field("auto", alias="AI_PROVIDER_MODE")
     ai_request_timeout_seconds: float = Field(
         60.0, alias="AI_REQUEST_TIMEOUT_SECONDS", ge=5, le=300
     )
@@ -76,6 +74,14 @@ class Settings(BaseSettings):
     memory_semantic_threshold: float = Field(0.2, alias="MEMORY_SEMANTIC_THRESHOLD", ge=0, le=1)
     memory_dedup_threshold: float = Field(0.92, alias="MEMORY_DEDUP_THRESHOLD", ge=0, le=1)
     memory_conflict_threshold: float = Field(0.85, alias="MEMORY_CONFLICT_THRESHOLD", ge=0, le=1)
+
+    # ---- computer control (Phase 5; explicit allowlists; off-safe defaults) ----
+    computer_control_enabled: bool = Field(True, alias="NEXORA_COMPUTER_CONTROL_ENABLED")
+    computer_allowed_directories_raw: str = Field("", alias="NEXORA_COMPUTER_ALLOWED_DIRECTORIES")
+    browser_allowed_domains_raw: str = Field("", alias="NEXORA_BROWSER_ALLOWED_DOMAINS")
+    computer_max_output_chars: int = Field(20000, alias="NEXORA_COMPUTER_MAX_OUTPUT")
+    computer_command_timeout_seconds: float = Field(30.0, alias="NEXORA_COMPUTER_TIMEOUT")
+    enable_scheduler: bool = Field(False, alias="NEXORA_ENABLE_SCHEDULER")
 
     # ---- features ----
     enable_metrics: bool = Field(False, alias="ENABLE_METRICS")

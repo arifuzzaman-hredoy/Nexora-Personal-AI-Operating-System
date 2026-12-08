@@ -48,7 +48,49 @@ def _builtin_registry() -> dict[str, ToolSpecification]:
             mutating=mutating,
             requires_approval=mutating,
         )
+
+    # Phase 4 + Phase 5 extension tools (same enforcement, same catalogue).
+    from app.ai.tools.computer_tools import COMPUTER_TOOLS
+    from app.ai.tools.life_tools import LIFE_TOOLS
+    from app.ai.tools.workflow_tools import WORKFLOW_TOOLS
+
+    for name, pack, description, level, ext_model, handler, mutating in (
+        *LIFE_TOOLS,
+        *COMPUTER_TOOLS,
+        *WORKFLOW_TOOLS,
+    ):
+        if name in specs:
+            raise ValueError(f"duplicate tool registration: {name}")
+        specs[name] = ToolSpecification(
+            name=name,
+            pack=pack,
+            description=description,
+            level=level,
+            input_model=ext_model,
+            handler=handler,
+            mutating=mutating,
+            requires_approval=mutating,
+            timeout_seconds=_TOOL_TIMEOUTS.get(name, 10.0),
+        )
     return specs
+
+
+# Per-tool timeouts; default registry timeout is 10s, which is too short for
+# controlled terminal commands, test runs, builds, and workflow steps.
+_TOOL_TIMEOUTS: dict[str, float] = {
+    "terminal.run": 330.0,
+    "dev.test": 320.0,
+    "dev.build": 320.0,
+    "dev.server_start": 30.0,
+    "dev.server_stop": 30.0,
+    "workflow.run": 600.0,
+    "academics.generate_study_plan": 30.0,
+    "proactive.scan": 30.0,
+    "life.prepare_week": 30.0,
+    "analytics.overview": 30.0,
+    "app.open_project": 30.0,
+    "app.launch": 30.0,
+}
 
 
 class ToolRegistry:

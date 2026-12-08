@@ -85,9 +85,7 @@ async def day_totals(db: AsyncSession, *, user_id: uuid.UUID) -> UsageDaily | No
     return await db.get(UsageDaily, (user_id, utc_day()))
 
 
-async def list_daily(
-    db: AsyncSession, *, user_id: uuid.UUID, limit: int = 30
-) -> list[UsageDaily]:
+async def list_daily(db: AsyncSession, *, user_id: uuid.UUID, limit: int = 30) -> list[UsageDaily]:
     rows = await db.scalars(
         select(UsageDaily)
         .where(UsageDaily.user_id == user_id)

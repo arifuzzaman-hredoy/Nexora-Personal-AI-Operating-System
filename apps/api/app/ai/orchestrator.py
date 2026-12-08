@@ -26,7 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.ai.cancel import active_runs
 from app.ai.embeddings import resolve_embedding_provider
 from app.ai.hashing import tool_args_hash
-from app.ai.intent import resolve
+from app.ai.intent import detect_domains, resolve
 from app.ai.planning import (
     Plan,
     PlanRejected,
@@ -494,6 +494,13 @@ class Orchestrator:
         registry = await self._registry_or_fail()
         context = self._context_history(history)
         memory_context = await self._memory_context(user_message=user_message)
+        detected_domains = detect_domains(user_message)
+        domain_hint = (
+            f"\nDetected domains (hints only; permissions + approvals unchanged): "
+            f"{', '.join(detected_domains)}"
+            if detected_domains
+            else ""
+        )
         routes = registry.route(self._requested_model, self.settings.ai_default_tier)
         if not routes:
             raise ProviderNotConfiguredError("No AI provider is configured")
@@ -507,7 +514,7 @@ class Orchestrator:
                     history=context,
                     user_message=user_message,
                     tools=tuple(self.tools.for_packs(None)),
-                    memory_context=memory_context,
+                    memory_context=(memory_context or "") + domain_hint or None,
                 )
             ),
             json_mode=True,

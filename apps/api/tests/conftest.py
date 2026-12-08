@@ -90,6 +90,22 @@ def migrated_database() -> None:
     _run_migrations()
 
 
+def _extra_tables() -> str:
+    """Phase 4/5 per-domain + workflow + integration + notification tables."""
+    import app.models  # noqa: F401 - register metadata
+    from app.db.base import Base
+
+    schemas = {"life", "integrations", "computer", "workflow", "proactive", "notifications"}
+    tables = sorted(
+        f"{table.schema}.{table.name}"
+        for table in Base.metadata.tables.values()
+        if table.schema in schemas
+    )
+    if not tables:
+        return ""
+    return ", " + ", ".join(tables) + " "
+
+
 async def _truncate_core_tables() -> None:
     engine = get_engine()
     async with engine.begin() as conn:
@@ -104,7 +120,8 @@ async def _truncate_core_tables() -> None:
                 "ai.tool_executions, ai.tool_definitions, "
                 "memory.memory_items, memory.memory_versions, memory.memory_links, "
                 "memory.memory_conflicts, memory.documents, memory.document_chunks "
-                "RESTART IDENTITY CASCADE"
+                + _extra_tables()
+                + "RESTART IDENTITY CASCADE"
             )
         )
         await conn.execute(

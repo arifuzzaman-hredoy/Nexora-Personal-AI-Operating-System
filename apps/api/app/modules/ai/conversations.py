@@ -14,9 +14,7 @@ from app.db.base import utcnow
 from app.modules.ai.models import Conversation, Message
 
 
-async def create(
-    db: AsyncSession, *, user_id: uuid.UUID, title: str, mode: str
-) -> Conversation:
+async def create(db: AsyncSession, *, user_id: uuid.UUID, title: str, mode: str) -> Conversation:
     conversation = Conversation(
         user_id=user_id,
         title=title.strip()[:200] or "New conversation",

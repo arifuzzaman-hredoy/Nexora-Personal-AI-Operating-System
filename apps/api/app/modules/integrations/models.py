@@ -1,0 +1,122 @@
+# mypy: ignore-errors
+"""Reusable external-ecosystem integration framework (schema ``integrations``).
+
+Provider adapters implement read-only functionality first; write operations
+require explicit per-action user approval through the tool registry + approval
+system. Tokens are AES-256-GCM encrypted at rest; no plaintext secrets are
+returned by any API; users never paste secrets into chat; credential
+configuration happens on authenticated Settings pages.
+"""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import DateTime, ForeignKey, Index, String, Text, UniqueConstraint
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import UUID as PGUUID
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
+
+S = "integrations"
+
+PROVIDER_NAMES = (
+    "google_calendar",
+    "gmail",
+    "google_drive",
+    "github",
+    "linkedin",
+    "cloudflare",
+    "aws",
+    "vercel",
+    "telegram",
+)
+
+AUTH_STRATEGIES = ("oauth2", "oauth2_pkce", "api_token", "service_account", "none", "mock")
+
+CONNECTION_STATUSES = ("connected", "disconnected", "error", "mocked", "pending", "revoked")
+
+
+class IntegrationConnection(Base, UUIDPrimaryKeyMixin, TimestampMixin):
+    __tablename__ = "connections"
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id", "provider", "account_label", name="uq_integration_conn_account"
+        ),
+        Index("ix_integration_conn_user", "user_id", "provider", "status"),
+        {"schema": S},
+    )
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("core.users.id", ondelete="CASCADE"), nullable=False
+    )
+    provider: Mapped[str] = mapped_column(String(40), nullable=False)
+    account_label: Mapped[str] = mapped_column(String(120), nullable=False, default="default")
+    status: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="disconnected", server_default="disconnected"
+    )
+    auth_strategy: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="oauth2", server_default="oauth2"
+    )
+    scopes: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default="[]"
+    )
+    granted_scopes: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default="[]"
+    )
+    token_enc: Mapped[bytes | None] = mapped_column(nullable=True)
+    refresh_token_enc: Mapped[bytes | None] = mapped_column(nullable=True)
+    token_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    account_email: Mapped[str | None] = mapped_column(
+        String(320), nullable=True
+    )  # account *metadata*, not a secret
+    account_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    last_health_check_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_health_status: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="unknown", server_default="unknown"
+    )
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    sync_state: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default="{}"
+    )
+    sync_cursor: Mapped[str | None] = mapped_column(String(400), nullable=True)
+    synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    meta: Mapped[dict[str, Any]] = mapped_column(
+        "metadata", JSONB, nullable=False, default=dict, server_default="{}"
+    )
+
+    def __repr__(self) -> str:  # never include token material
+        return f"<IntegrationConnection {self.provider} {self.status}>"
+
+
+class IntegrationSyncRun(Base, UUIDPrimaryKeyMixin):
+    __tablename__ = "sync_runs"
+    __table_args__ = (
+        Index("ix_integration_sync_conn", "connection_id", "started_at"),
+        Index("ix_integration_sync_user", "user_id", "started_at"),
+        {"schema": S},
+    )
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("core.users.id", ondelete="CASCADE"), nullable=False
+    )
+    connection_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey(f"{S}.connections.id", ondelete="CASCADE"), nullable=False
+    )
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    status: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="running", server_default="running"
+    )
+    items_synced: Mapped[int] = mapped_column(nullable=False, default=0, server_default="0")  # int
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    meta: Mapped[dict[str, Any]] = mapped_column(
+        "metadata", JSONB, nullable=False, default=dict, server_default="{}"
+    )

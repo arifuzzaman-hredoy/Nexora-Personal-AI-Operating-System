@@ -82,10 +82,7 @@ class ProviderRegistry:
 
     @classmethod
     async def load(cls, db: AsyncSession, settings: Settings) -> ProviderRegistry:
-        provider_rows = {
-            row.name: row
-            for row in (await db.scalars(select(AIProvider))).all()
-        }
+        provider_rows = {row.name: row for row in (await db.scalars(select(AIProvider))).all()}
         model_rows = list(
             (
                 await db.scalars(
@@ -206,8 +203,6 @@ class ProviderRegistry:
 
         raise ProviderUnavailableError("All provider routes failed")
 
-    async def stream(
-        self, route: Route, request: CompletionRequest
-    ) -> AsyncIterator[object]:
+    async def stream(self, route: Route, request: CompletionRequest) -> AsyncIterator[object]:
         async for chunk in route.provider.stream(request):
             yield chunk

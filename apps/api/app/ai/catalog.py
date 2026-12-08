@@ -85,9 +85,7 @@ async def sync_catalog(db: AsyncSession, provider_name: str) -> int:
         return 0
     existing = set(
         (
-            await db.scalars(
-                select(AIModel.model_id).where(AIModel.provider_name == provider_name)
-            )
+            await db.scalars(select(AIModel.model_id).where(AIModel.provider_name == provider_name))
         ).all()
     )
     created = 0

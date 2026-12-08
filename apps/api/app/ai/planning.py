@@ -196,8 +196,7 @@ def synthesis_messages(
         )
     if proposals:
         blocks.append(
-            "Pending approvals (not executed):\n"
-            + json.dumps(proposals, ensure_ascii=False)[:3000]
+            "Pending approvals (not executed):\n" + json.dumps(proposals, ensure_ascii=False)[:3000]
         )
     if warning_note:
         blocks.append(f"Note for the answer: {warning_note}")

@@ -146,12 +146,15 @@ class OpenAIProvider(Provider):
         tool_acc: dict[int, dict[str, str]] = {}
         usage: Usage | None = None
         try:
-            async with self._client() as client, client.stream(
-                "POST",
-                "/chat/completions",
-                headers=self._headers(),
-                json=self._body(request, stream=True),
-            ) as response:
+            async with (
+                self._client() as client,
+                client.stream(
+                    "POST",
+                    "/chat/completions",
+                    headers=self._headers(),
+                    json=self._body(request, stream=True),
+                ) as response,
+            ):
                 raise_for_provider_response(response)
                 async for _event, data in iter_sse(response):
                     if data == "[DONE]":
