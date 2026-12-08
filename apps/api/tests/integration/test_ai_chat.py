@@ -434,6 +434,7 @@ async def test_tool_catalogue_endpoint(client: AsyncClient, owner: dict) -> None
         "settings.get",
         "settings.update_preferences",
         "conversation.rename",
+        "memory.search",
     }
     assert by_name["settings.update_preferences"]["mutating"] is True
     assert by_name["settings.update_preferences"]["level"] == 3

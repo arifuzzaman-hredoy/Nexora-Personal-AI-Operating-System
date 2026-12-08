@@ -154,3 +154,173 @@ export type UsageResponse = {
   daily_budget_usd: number;
   run_budget_usd: number;
 };
+
+export type AIProviderRecord = {
+  name: string;
+  configured: boolean;
+  is_enabled: boolean;
+  base_url: string | null;
+  health_status: string;
+  last_checked_at: string | null;
+  key_hint: string | null;
+  model_count: number;
+};
+
+export type EmbeddingModelOption = {
+  provider: "fake" | "openai";
+  model: string;
+  dimension: number;
+  requires_key: boolean;
+};
+
+export type EmbeddingConfigRecord = {
+  provider: "fake" | "openai";
+  model: string;
+  dimension: number;
+  openai_configured: boolean;
+  available_models: EmbeddingModelOption[];
+  indexed_counts: Record<string, number>;
+};
+
+export type EmbeddingReembedResult = {
+  provider: string;
+  model: string;
+  dimension: number;
+  memories_updated: number;
+  chunks_updated: number;
+};
+
+// ---------------------------------------------------------------------------
+// Memory & Knowledge Intelligence
+// ---------------------------------------------------------------------------
+
+export type MemoryStats = {
+  total: number;
+  confirmed: number;
+  unverified: number;
+  disputed: number;
+  archived: number;
+  documents: number;
+  open_conflicts: number;
+};
+
+export type MemoryItemRecord = {
+  id: string;
+  user_id: string;
+  category: string;
+  kind: string;
+  content: string;
+  source_type: string;
+  source_id: string | null;
+  source_ref: string | null;
+  source_at: string | null;
+  confidence: number | null;
+  verification_status: string;
+  sensitivity: string;
+  version: number;
+  status: string;
+  expires_at: string | null;
+  retention: string;
+  archived_at: string | null;
+  deleted_at: string | null;
+  superseded_by: string | null;
+  metadata: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+};
+
+export type MemoryVersionRecord = {
+  memory_id: string;
+  version: number;
+  category: string;
+  kind: string;
+  content: string;
+  confidence: number | null;
+  verification_status: string;
+  sensitivity: string;
+  metadata: Record<string, unknown>;
+  reason: string | null;
+  actor_type: string | null;
+  actor_id: string | null;
+  created_at: string;
+};
+
+export type MemoryLinkRecord = {
+  id: string;
+  memory_id: string;
+  target_memory_id: string;
+  relation: string;
+  user_id: string;
+  created_at: string;
+};
+
+export type MemoryConflictRecord = {
+  id: string;
+  user_id: string;
+  memory_a_id: string;
+  memory_b_id: string;
+  status: string;
+  resolution: string | null;
+  resolved_by: string | null;
+  resolved_at: string | null;
+  note: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type MemorySearchResultRecord = {
+  memory_id: string;
+  content: string;
+  score: number;
+  matched_by: string;
+  vector_sim: number;
+  keyword_rank: number;
+  category: string;
+  kind: string;
+  source_type: string;
+  verification_status: string;
+  confidence: number | null;
+  sensitivity: string;
+};
+
+export type DocumentRecord = {
+  id: string;
+  user_id: string;
+  filename: string;
+  media_type: string;
+  sha256: string;
+  size_bytes: number;
+  status: string;
+  error: string | null;
+  chunk_count: number;
+  metadata: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+};
+
+export type MemoryDocumentChunkRecord = {
+  id: string;
+  document_id: string;
+  user_id: string;
+  seq: number;
+  content: string;
+  content_redacted: string;
+  location: string | null;
+  embedding_model: string | null;
+  embedding_dim: number | null;
+  created_at: string;
+};
+
+export type MemoryFilters = {
+  category?: string;
+  kind?: string;
+  source_type?: string;
+  verification_status?: string;
+  sensitivity?: string;
+  status?: string;
+  confidence_min?: number;
+  confidence_max?: number;
+  include_sensitive?: boolean;
+  cursor?: string;
+  limit?: number;
+};

@@ -13,10 +13,12 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import func, update
 
+from app.ai.embeddings import resolve_embedding_provider
 from app.ai.tools.base import ToolContext, ToolError
 from app.core.authz import Level
 from app.db.session import check_database
 from app.modules.ai.models import Conversation
+from app.modules.memory.search import search_memory
 from app.modules.settings.models import UserSettings
 
 
@@ -129,6 +131,46 @@ async def rename_conversation(ctx: ToolContext, raw: BaseModel) -> dict[str, Any
     return {"conversation_id": str(ctx.conversation_id), "title": args.title}
 
 
+class _MemorySearchArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    query: str = Field(min_length=1, max_length=512)
+    category: str | None = Field(default=None, max_length=64)
+    top_k: int = Field(default=5, ge=1, le=20)
+
+
+async def memory_search_tool(ctx: ToolContext, raw: BaseModel) -> dict[str, Any]:
+    args = _MemorySearchArgs.model_validate(raw.model_dump())
+    provider = await resolve_embedding_provider(ctx.db, ctx.app_settings)
+    results = await search_memory(
+        ctx.db,
+        user_id=ctx.user.id,
+        query=args.query,
+        provider=provider,
+        settings=ctx.app_settings,
+        category=args.category,
+        include_sensitive=False,
+        top_k=args.top_k,
+    )
+    return {
+        "count": len(results),
+        "items": [
+            {
+                "id": str(r.item.id),
+                "category": r.item.category,
+                "kind": r.item.kind,
+                "content": r.item.content_redacted,
+                "source_type": r.item.source_type,
+                "source_ref": r.item.source_ref,
+                "verification_status": r.item.verification_status,
+                "confidence": float(r.item.confidence) if r.item.confidence is not None else None,
+                "score": round(float(r.score), 4),
+            }
+            for r in results
+        ],
+    }
+
+
 BUILTIN_TOOLS = (
     (
         "system.health",
@@ -166,5 +208,14 @@ BUILTIN_TOOLS = (
         _RenameArgs,
         rename_conversation,
         True,
+    ),
+    (
+        "memory.search",
+        "memory",
+        "Search the owner's non-sensitive long-term memory with provenance.",
+        Level.OBSERVE,
+        _MemorySearchArgs,
+        memory_search_tool,
+        False,
     ),
 )

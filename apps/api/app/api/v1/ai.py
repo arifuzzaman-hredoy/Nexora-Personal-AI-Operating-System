@@ -15,6 +15,12 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.cancel import active_runs
+from app.ai.embeddings import (
+    ALLOWED_EMBEDDING_MODELS,
+    EMBEDDING_CONFIG_PROVIDER,
+    read_embedding_config,
+    resolve_embedding_provider,
+)
 from app.ai.orchestrator import Orchestrator
 from app.ai.tools.base import ToolContext
 from app.ai.tools.registry import tool_registry
@@ -32,6 +38,10 @@ from app.api.schemas_ai import (
     ChatStreamRequest,
     ConversationCreate,
     ConversationOut,
+    EmbeddingConfigOut,
+    EmbeddingConfigUpdate,
+    EmbeddingModelOption,
+    EmbeddingReembedOut,
     MessageOut,
     ModelOut,
     ModelUpdate,
@@ -49,13 +59,14 @@ from app.api.schemas_ai import (
 from app.core.authz import OperatingMode
 from app.core.crypto import SecretBox, mask_secret
 from app.core.errors import Conflict, NotFound, Unauthenticated, ValidationFailed
-from app.core.logging import get_logger
+from app.core.logging import get_logger, redact
 from app.db.base import utcnow
 from app.modules.ai import conversations as conversation_service
 from app.modules.ai import execution
 from app.modules.ai import usage as usage_service
 from app.modules.ai.models import AgentRun, AgentStep, AIModel, AIProvider, ToolDefinition
 from app.modules.audit import service as audit
+from app.modules.memory.models import EMBEDDING_DIMENSION, DocumentChunk, MemoryItem
 from app.modules.sessions import service as session_service
 from app.modules.settings.models import UserSettings
 from app.modules.users.models import User
@@ -448,7 +459,11 @@ async def _provider_out(db: AsyncSession, row: AIProvider, settings: AppSettings
 async def list_providers(
     db: DbSession, user: CurrentUser, settings: AppSettings
 ) -> list[ProviderOut]:
-    rows = await db.scalars(select(AIProvider).order_by(AIProvider.name))
+    rows = await db.scalars(
+        select(AIProvider)
+        .where(AIProvider.name.in_(_ALLOWED_PROVIDERS))
+        .order_by(AIProvider.name)
+    )
     return [await _provider_out(db, row, settings) for row in rows.all()]
 
 
@@ -674,4 +689,175 @@ async def get_usage(
         totals_30_days=totals,
         daily_budget_usd=settings.ai_daily_budget_usd,
         run_budget_usd=settings.ai_run_budget_usd,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Embeddings configuration & safe re-embed
+# ---------------------------------------------------------------------------
+
+
+async def _embedding_config_out(db: AsyncSession, settings: AppSettings) -> EmbeddingConfigOut:
+    config = await read_embedding_config(db, settings)
+    openai_row = await db.get(AIProvider, "openai")
+    openai_configured = openai_row is not None and openai_row.api_key_enc is not None
+    options = [
+        EmbeddingModelOption(
+            provider=prov,
+            model=model_name,
+            dimension=config.dimension,
+            requires_key=(prov != "fake"),
+        )
+        for prov, models in ALLOWED_EMBEDDING_MODELS.items()
+        for model_name in models
+    ]
+    model_rows = (
+        await db.execute(
+            select(MemoryItem.embedding_model, func.count())
+            .where(MemoryItem.status == "active")
+            .group_by(MemoryItem.embedding_model)
+        )
+    ).all()
+    indexed_counts: dict[str, int] = {
+        (model_name or "unindexed"): int(count) for model_name, count in model_rows
+    }
+    return EmbeddingConfigOut(
+        provider=config.provider,
+        model=config.model,
+        dimension=config.dimension,
+        openai_configured=openai_configured,
+        available_models=options,
+        indexed_counts=indexed_counts,
+    )
+
+
+@router.get("/ai/embeddings", response_model=EmbeddingConfigOut)
+async def get_embedding_config(
+    db: DbSession, user: CurrentUser, settings: AppSettings
+) -> EmbeddingConfigOut:
+    return await _embedding_config_out(db, settings)
+
+
+@router.put("/ai/embeddings", response_model=EmbeddingConfigOut)
+async def update_embedding_config(
+    payload: EmbeddingConfigUpdate,
+    db: DbSession,
+    user: CurrentUser,
+    settings: AppSettings,
+    _csrf: CsrfProtected,
+) -> EmbeddingConfigOut:
+    allowed = ALLOWED_EMBEDDING_MODELS.get(payload.provider, ())
+    if payload.model not in allowed:
+        raise ValidationFailed(
+            f"Model {payload.model!r} is not valid for provider {payload.provider!r}"
+        )
+    if payload.provider == "openai":
+        openai_row = await db.get(AIProvider, "openai")
+        if openai_row is None or openai_row.api_key_enc is None:
+            raise ValidationFailed(
+                "Configure the OpenAI API key in Settings before selecting OpenAI embeddings"
+            )
+
+    row = await db.get(AIProvider, EMBEDDING_CONFIG_PROVIDER)
+    if row is None:
+        row = AIProvider(name=EMBEDDING_CONFIG_PROVIDER, is_enabled=False)
+        db.add(row)
+        await db.flush()
+    row.is_enabled = False
+    row.notes = json.dumps(
+        {
+            "provider": payload.provider,
+            "model": payload.model,
+            "dimension": settings.embedding_dimension,
+        }
+    )
+    await db.flush()
+    await audit.record(
+        db,
+        actor_type="user",
+        actor_id=audit_actor(user),
+        action="ai.embedding.updated",
+        outcome="allowed",
+        target_type="ai_embedding",
+        target_id=f"{payload.provider}:{payload.model}",
+        level=2,
+        meta={
+            "provider": payload.provider,
+            "model": payload.model,
+            "dimension": settings.embedding_dimension,
+        },
+    )
+    await db.commit()
+    return await _embedding_config_out(db, settings)
+
+
+@router.post("/ai/embeddings/reembed", response_model=EmbeddingReembedOut)
+async def reembed_memories(
+    db: DbSession,
+    user: CurrentUser,
+    settings: AppSettings,
+    _csrf: CsrfProtected,
+) -> EmbeddingReembedOut:
+    provider = await resolve_embedding_provider(db, settings)
+    items = list(
+        (
+            await db.scalars(
+                select(MemoryItem).where(
+                    MemoryItem.user_id == user.id,
+                    MemoryItem.status != "deleted",
+                    (MemoryItem.embedding_model.is_(None))
+                    | (MemoryItem.embedding_model != provider.model),
+                )
+            )
+        ).all()
+    )
+    chunks = list(
+        (
+            await db.scalars(
+                select(DocumentChunk).where(
+                    DocumentChunk.user_id == user.id,
+                    (DocumentChunk.embedding_model.is_(None))
+                    | (DocumentChunk.embedding_model != provider.model),
+                )
+            )
+        ).all()
+    )
+
+    if items:
+        vectors = await provider.embed([redact(item.content_redacted) for item in items])
+        if any(len(vec) != EMBEDDING_DIMENSION for vec in vectors):
+            raise ValidationFailed("Embedding dimension mismatch during re-embed")
+        for item, vec in zip(items, vectors, strict=True):
+            item.embedding = vec
+            item.embedding_model = provider.model
+            item.embedding_dim = EMBEDDING_DIMENSION
+
+    if chunks:
+        chunk_vectors = await provider.embed([redact(chunk.content_redacted) for chunk in chunks])
+        if any(len(vec) != EMBEDDING_DIMENSION for vec in chunk_vectors):
+            raise ValidationFailed("Embedding dimension mismatch during chunk re-embed")
+        for chunk, vec in zip(chunks, chunk_vectors, strict=True):
+            chunk.embedding = vec
+            chunk.embedding_model = provider.model
+            chunk.embedding_dim = EMBEDDING_DIMENSION
+
+    await db.flush()
+    await audit.record(
+        db,
+        actor_type="user",
+        actor_id=audit_actor(user),
+        action="memory.reembed",
+        outcome="allowed",
+        target_type="ai_embedding",
+        target_id=provider.model,
+        level=2,
+        meta={"memories_updated": len(items), "chunks_updated": len(chunks)},
+    )
+    await db.commit()
+    return EmbeddingReembedOut(
+        provider="openai" if provider.model != "nexora-fake-embed-1" else "fake",
+        model=provider.model,
+        dimension=EMBEDDING_DIMENSION,
+        memories_updated=len(items),
+        chunks_updated=len(chunks),
     )

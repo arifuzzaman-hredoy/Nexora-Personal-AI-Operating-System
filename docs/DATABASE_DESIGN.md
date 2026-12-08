@@ -134,48 +134,38 @@ Revoke `UPDATE`/`DELETE` from the app role; only a maintenance role may archive.
 
 ## 5. Memory schema (`memory`)
 
-### 5.1 `memory_items` (the heart)
+### 5.1 `memory_items` (implemented in `0004_memory`)
 | Column | Type | Notes |
 |--------|------|-------|
 | `id` | uuid PK | |
-| `user_id` | uuid FK | |
-| `kind` | text | `fact` \| `preference` \| `event` \| `goal` \| `skill` \| `relationship` \| `health` \| `finance` \| `note` \| `insight` |
-| `domain` | text | maps to module (`academic`, `career`, …) |
-| `title` | text | short label |
-| `content` | text | the fact, in natural language |
-| `structured` | jsonb | optional typed payload (e.g. `{"exam":"Physics","date":"2026-12-19"}`) |
-| `source` | text | `user` \| `import` \| `ai` \| `integration:<name>` \| `document:<id>` |
-| `source_ref` | text NULL | external ID or document chunk |
-| `verification_status` | text | `confirmed` \| `unverified` \| `disputed` \| `rejected` |
-| `confidence` | numeric(3,2) | 0.00–1.00, required for `ai` source |
-| `sensitivity` | text | `normal` \| `private` \| `sensitive` \| `health` \| `financial` |
-| `valid_from`, `valid_to` | timestamptz NULL | temporal facts |
-| `superseded_by` | uuid NULL | version chain head pointer |
-| `embedding` | vector(1536) NULL | pgvector |
-| `search_tsv` | tsvector | generated from title+content |
-| `access_count`, `last_accessed_at` | | retrieval analytics |
-| `created_at`, `updated_at`, `deleted_at` | | |
+| `user_id` | uuid FK (`core.users`) | owner scope |
+| `category` | varchar(64) | extensible domain category (`personal`, `academic`, `health`, …) |
+| `kind` | varchar(32) | `fact` \| `preference` \| `event` \| `decision` \| `conversation` \| `insight` \| `note` \| `goal` \| `document` |
+| `content` | text | raw content |
+| `content_redacted` | text | secret-redacted projection returned by APIs |
+| `content_enc` | bytea NULL | AES-256-GCM ciphertext when `sensitivity='sensitive'` |
+| `source_type` | varchar(24) | `user` \| `import` \| `ai` \| `integration` \| `document` |
+| `source_id`, `source_ref`, `source_at` | text / timestamptz NULL | provenance |
+| `verification_status` | varchar(16) | `confirmed` \| `unverified` \| `disputed` \| `rejected` |
+| `confidence` | numeric(3,2) NULL | 0.00–1.00, required for non-user sources |
+| `sensitivity` | varchar(16) | `normal` \| `private` \| `sensitive` |
+| `version` | int | monotonic version (`>= 1`) |
+| `status` | varchar(16) | `active` \| `archived` \| `deleted` |
+| `superseded_by` | uuid NULL | pointer to winning memory after conflict resolution |
+| `embedding_model`, `embedding_dim` | varchar(64) / smallint | prevents mixing vectors across models |
+| `embedding` | vector(384) NULL | pgvector HNSW (`vector_cosine_ops`) |
+| `search` | tsvector NULL | GIN-indexed English full-text vector |
+| `metadata` | jsonb | extensible attributes |
+| `created_at`, `updated_at`, `archived_at`, `deleted_at` | timestamptz | |
 
-Indexes:
-- HNSW on `embedding` (`vector_cosine_ops`, `m=16`, `ef_construction=64`)
-- GIN on `search_tsv`
-- `(user_id, domain, kind) WHERE deleted_at IS NULL`
-- `(verification_status)` partial where `= 'unverified'`
+### 5.2 `memory_versions`, `memory_links`, `memory_conflicts`
+- `memory_versions`: `(memory_id, version)` unique snapshot of every mutation (`reason`, `actor_type`, `actor_id`).
+- `memory_links`: `(memory_id, target_memory_id, relation)` where `relation IN ('related','contradicts','supersedes','parent','child')`.
+- `memory_conflicts`: `(memory_a_id, memory_b_id)` unique pair tracking `status ('open'|'resolved')`, `resolution ('kept_a'|'kept_b'|'merged'|'dismissed')`, `resolved_by`, `resolved_at`, `note`.
 
-**Write policy:** AI-sourced items are inserted with `verification_status='unverified'` and `confidence < 0.8` unless the user explicitly confirmed. Promotion to `confirmed` requires a user action recorded in `audit_log`.
-
-### 5.2 `memory_versions`
-`id`, `memory_id`, `version`, `snapshot jsonb`, `changed_by`, `change_reason`, `created_at`. Append-only; supports diff and rollback.
-
-### 5.3 `memory_links`
-`id`, `from_id`, `to_id`, `relation` (`related|part_of|caused_by|contradicts|supersedes`), `weight`. Powers graph-style retrieval.
-
-### 5.4 `memory_scopes`
-`memory_id`, `scope` (`chat|academic|health|finance|report|export`), `access` (`read|write`). Enforces that, e.g., the Financial pack cannot read health memories.
-
-### 5.5 `documents` / `document_chunks`
-`documents`: `id`, `title`, `path` (local, never uploaded by default), `mime`, `size_bytes`, `sha256`, `source_type`, `sensitivity`, `ingested_at`, `metadata jsonb`.
-`document_chunks`: `id`, `document_id`, `ordinal`, `text`, `token_count`, `embedding vector(1536)`, `page`, `char_start`, `char_end`.
+### 5.3 `documents` / `document_chunks`
+- `documents`: `id`, `user_id`, `filename`, `media_type`, `sha256` (unique), `size_bytes`, `status ('pending'|'processing'|'ready'|'failed')`, `error`, `chunk_count`, `metadata`.
+- `document_chunks`: `id`, `document_id`, `user_id`, `seq`, `content`, `content_redacted`, `location`, `embedding_model`, `embedding_dim`, `embedding vector(384)`, `search tsvector`.
 
 ### 5.6 Retrieval (hybrid)
 ```sql

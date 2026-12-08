@@ -11,6 +11,14 @@ from fastapi import FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+from app.ai.embeddings.base import (
+    EmbeddingAuthError,
+    EmbeddingDimensionError,
+    EmbeddingError,
+    EmbeddingRateLimitError,
+    EmbeddingTimeoutError,
+    EmbeddingUnavailableError,
+)
 from app.core.logging import get_logger, request_id_var
 
 logger = get_logger("nexora.errors")
@@ -99,6 +107,35 @@ def register_exception_handlers(app: FastAPI) -> None:
             status_code=exc.status_code,
             content=_envelope(exc.code, exc.message, exc.details),
             headers=headers,
+        )
+
+    @app.exception_handler(EmbeddingError)
+    async def _handle_embedding_error(_request: Request, exc: EmbeddingError) -> JSONResponse:
+        if isinstance(exc, EmbeddingAuthError):
+            return JSONResponse(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                content=_envelope("EMBEDDING_AUTH_ERROR", str(exc)),
+            )
+        if isinstance(exc, EmbeddingDimensionError):
+            return JSONResponse(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                content=_envelope("EMBEDDING_DIMENSION_ERROR", str(exc)),
+            )
+        if isinstance(exc, EmbeddingRateLimitError):
+            headers = {"Retry-After": str(int(exc.retry_after))} if exc.retry_after else {}
+            return JSONResponse(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                content=_envelope("EMBEDDING_RATE_LIMITED", str(exc)),
+                headers=headers,
+            )
+        if isinstance(exc, (EmbeddingTimeoutError, EmbeddingUnavailableError)):
+            return JSONResponse(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                content=_envelope("EMBEDDING_UNAVAILABLE", str(exc)),
+            )
+        return JSONResponse(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            content=_envelope("EMBEDDING_ERROR", str(exc)),
         )
 
     @app.exception_handler(RequestValidationError)

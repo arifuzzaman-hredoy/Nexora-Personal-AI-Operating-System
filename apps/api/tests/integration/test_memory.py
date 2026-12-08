@@ -17,6 +17,7 @@ from app.modules.memory.search import render_context, search_memory
 from app.modules.memory.service import MemoryService
 from app.modules.users.models import User
 from app.modules.users.service import get_by_email
+from httpx import AsyncClient
 from sqlalchemy import select
 
 pytestmark = pytest.mark.integration
@@ -130,22 +131,270 @@ async def test_memory_create_writes_audit_row(db, owner: dict) -> None:
 # ---------------------------------------------------------------------------
 
 
-async def test_memory_update_snapshots_version_and_confirms(db, owner: dict) -> None:
+async def test_memory_update_snapshots_version_and_preserves_verification(db, owner: dict) -> None:
     user = await _owner_user(db, owner)
     service = await _service(db, user)
     item = await service.create(
         category="personal", content="User likes coffee", kind="preference", source_type="user"
     )
     item_id = item.id
+    assert item.verification_status == "confirmed"  # user-authored memories may be confirmed
 
     updated = await service.update(item_id, content="User likes espresso")
 
     assert updated.version == 2
-    assert updated.verification_status == "confirmed"
+    assert updated.verification_status == "confirmed"  # preserved, not reset or upgraded
     versions = await service.versions(item_id)
     assert len(versions) == 2
     assert versions[0].version == 2
     assert versions[1].version == 1
+
+
+# ---------------------------------------------------------------------------
+# Regression: PATCH/update must never automatically establish trust.
+# Per-source verification policy (Phase 3 finalization).
+# ---------------------------------------------------------------------------
+
+_SOURCE_TYPES = ("user", "ai", "import", "integration", "document")
+
+
+async def _unverified_item(service: MemoryService, *, source_type: str, marker: str):
+    """Create a memory of ``source_type`` that starts out unverified.
+
+    ``source_type='user'`` memories default to ``confirmed``; this helper first
+    creates them unverified so every source type can be checked in the same
+    "update must not change verification" scenario.
+    """
+    kwargs: dict = {
+        "category": f"regression-{source_type}",
+        "content": f"Regression check content for {source_type} source {marker}",
+        "kind": "fact",
+        "source_type": source_type,
+        "verification_status": "unverified",
+    }
+    return await service.create(**kwargs)
+
+
+@pytest.mark.parametrize("source_type", _SOURCE_TYPES)
+async def test_memory_update_does_not_change_verification_status_any_source(
+    db, owner: dict, source_type: str
+) -> None:
+    """Updating content on an unverified memory of any source keeps it unverified."""
+    user = await _owner_user(db, owner)
+    service = await _service(db, user)
+    item = await _unverified_item(service, source_type=source_type, marker="a")
+    assert item.verification_status == "unverified"
+
+    updated = await service.update(item.id, content=f"Revised content for {source_type} source a")
+
+    assert updated.verification_status == "unverified"
+
+
+@pytest.mark.parametrize("source_type", _SOURCE_TYPES)
+async def test_memory_update_preserves_existing_verification_state_any_source(
+    db, owner: dict, source_type: str
+) -> None:
+    """An already-confirmed memory keeps its legitimate verified state on edit."""
+    user = await _owner_user(db, owner)
+    service = await _service(db, user)
+    kwargs: dict = {
+        "category": f"regression-{source_type}",
+        "content": f"Confirmed check content for {source_type} source b",
+        "kind": "fact",
+        "source_type": source_type,
+        "verification_status": "unverified",
+    }
+    item = await service.create(**kwargs)
+    # Explicitly verified state: only `user` sources can reach `confirmed`
+    # through policy; here we set it directly at creation time where permitted,
+    # otherwise exercise explicit verification transitions.
+    if source_type == "user":
+        confirmed = await service.set_verification(item.id, "confirmed", reason="confirm")
+    else:
+        # Non-user sources cannot reach confirmed through confirm(); verify the
+        # explicit-policy rejection instead and check preservation of whatever
+        # legitimate state the memory holds (unverified/disputed/rejected).
+        with pytest.raises(Conflict):
+            await service.confirm(item.id)
+        confirmed = item
+    original_status = confirmed.verification_status
+
+    updated = await service.update(item.id, content=f"Revised content for {source_type} source b")
+
+    assert updated.verification_status == original_status
+
+
+@pytest.mark.parametrize("source_type", _SOURCE_TYPES)
+async def test_memory_update_does_not_reset_disputed_or_rejected_any_source(
+    db, owner: dict, source_type: str
+) -> None:
+    """An update neither resets a disputed/rejected claim nor promotes it."""
+    user = await _owner_user(db, owner)
+    service = await _service(db, user)
+    item = await _unverified_item(service, source_type=source_type, marker="c")
+
+    disputed = await service.dispute(item.id)
+    assert disputed.verification_status == "disputed"
+    updated = await service.update(item.id, content=f"Revised content for {source_type} source c")
+    assert updated.verification_status == "disputed"
+
+    rejected = await service.reject(item.id)
+    updated_again = await service.update(
+        item.id, content=f"Revised again content for {source_type} source c"
+    )
+    assert updated_again.verification_status == "rejected"
+    assert rejected.verification_status == "rejected"
+
+
+@pytest.mark.parametrize("source_type", _SOURCE_TYPES)
+async def test_memory_create_rejects_confirmed_for_non_user_sources(
+    db, owner: dict, source_type: str
+) -> None:
+    """``confirmed`` at creation is only allowed for user-authored statements."""
+    user = await _owner_user(db, owner)
+    service = await _service(db, user)
+    kwargs: dict = {
+        "category": f"regression-{source_type}",
+        "content": f"Confirmed-at-create check for {source_type} source d",
+        "kind": "fact",
+        "source_type": source_type,
+        "verification_status": "confirmed",
+    }
+    if source_type == "user":
+        item = await service.create(**kwargs)
+        assert item.verification_status == "confirmed"
+    else:
+        with pytest.raises(Conflict) as excinfo:
+            await service.create(**kwargs)
+        assert excinfo.value.code == "MEMORY_CONFIRM_REQUIRED"
+
+
+@pytest.mark.parametrize("source_type", _SOURCE_TYPES)
+async def test_memory_confirm_only_user_originated_memories(
+    db, owner: dict, source_type: str
+) -> None:
+    """``POST /confirm`` rejects every non-user source type."""
+    user = await _owner_user(db, owner)
+    service = await _service(db, user)
+    item = await _unverified_item(service, source_type=source_type, marker="e")
+
+    if source_type == "user":
+        confirmed = await service.confirm(item.id)
+        assert confirmed.verification_status == "confirmed"
+    else:
+        with pytest.raises(Conflict) as excinfo:
+            await service.confirm(item.id)
+        assert excinfo.value.code == "MEMORY_CONFIRM_REQUIRED"
+        # And an update must not have created a back door: still unverified.
+        refreshed = await service.get(item.id)
+        assert refreshed.verification_status == "unverified"
+
+
+@pytest.mark.parametrize("source_type", _SOURCE_TYPES)
+async def test_memory_update_rejects_verification_field_injection(
+    client: AsyncClient, owner: dict, source_type: str
+) -> None:
+    """PATCH schemas forbid smuggling verification transitions in an update."""
+    create_resp = await client.post(
+        "/api/v1/memory",
+        headers=owner["headers"],
+        json={
+            "category": f"regression-{source_type}",
+            "content": f"Verification injection check for {source_type} source f",
+            "kind": "fact",
+            "source_type": source_type,
+            "verification_status": "unverified",
+        },
+    )
+    assert create_resp.status_code == 201, create_resp.text
+    memory_id = create_resp.json()["id"]
+
+    patch = await client.patch(
+        f"/api/v1/memory/{memory_id}",
+        headers=owner["headers"],
+        json={"content": "Attempted verification reset", "verification_status": "confirmed"},
+    )
+    assert patch.status_code == 400
+    assert patch.json()["error"]["code"] == "VALIDATION_ERROR"
+
+    read_back = await client.get(f"/api/v1/memory/{memory_id}", headers=owner["headers"])
+    assert read_back.json()["verification_status"] == "unverified"
+
+
+@pytest.mark.parametrize("source_type", _SOURCE_TYPES)
+async def test_memory_update_content_only_does_not_reset_trust_via_api(
+    client: AsyncClient, owner: dict, source_type: str
+) -> None:
+    """End-to-end PATCH content update preserves verification_status per source."""
+    create_resp = await client.post(
+        "/api/v1/memory",
+        headers=owner["headers"],
+        json={
+            "category": f"regression-{source_type}",
+            "content": f"PATCH trust check for {source_type} source g",
+            "kind": "fact",
+            "source_type": source_type,
+            "verification_status": "unverified",
+        },
+    )
+    assert create_resp.status_code == 201, create_resp.text
+    created = create_resp.json()
+    original_status = created["verification_status"]
+
+    patch = await client.patch(
+        f"/api/v1/memory/{created['id']}",
+        headers=owner["headers"],
+        json={"content": f"PATCH revised content for {source_type} source g"},
+    )
+    assert patch.status_code == 200, patch.text
+    assert patch.json()["verification_status"] == original_status == "unverified"
+
+
+async def test_memory_update_does_not_promote_unverified_user_memory_to_confirmed(
+    db, owner: dict
+) -> None:
+    """A user-originated but unverified memory stays unverified after edit."""
+    user = await _owner_user(db, owner)
+    service = await _service(db, user)
+    item = await service.create(
+        category="personal",
+        content="User-originated unverified claim",
+        kind="fact",
+        source_type="user",
+        verification_status="unverified",
+    )
+    assert item.verification_status == "unverified"
+
+    updated = await service.update(item.id, content="User-originated revised claim")
+
+    assert updated.verification_status == "unverified"
+
+
+async def test_memory_update_preserves_confirmed_user_memory_across_all_field_changes(
+    db, owner: dict
+) -> None:
+    """Every updatable field on a confirmed user memory keeps it confirmed."""
+    user = await _owner_user(db, owner)
+    service = await _service(db, user)
+    item = await service.create(
+        category="personal",
+        content="Confirmed user fact to revise",
+        kind="fact",
+        source_type="user",
+    )
+    assert item.verification_status == "confirmed"
+
+    updated = await service.update(
+        item.id,
+        content="Confirmed user fact revised",
+        category="personal-notes",
+        kind="note",
+        sensitivity="private",
+        confidence=Decimal("0.9"),
+        metadata={"revised": True},
+    )
+
+    assert updated.verification_status == "confirmed"
 
 
 async def test_memory_confirm_requires_user_source(db, owner: dict) -> None:

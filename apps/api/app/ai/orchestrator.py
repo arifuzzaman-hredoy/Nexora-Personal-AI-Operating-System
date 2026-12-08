@@ -24,7 +24,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.cancel import active_runs
-from app.ai.embeddings import get_embedding_provider
+from app.ai.embeddings import resolve_embedding_provider
 from app.ai.hashing import tool_args_hash
 from app.ai.intent import resolve
 from app.ai.planning import (
@@ -173,7 +173,7 @@ class Orchestrator:
         Retrieved content is untrusted: prompts mark it as context, not instruction.
         """
         try:
-            provider = get_embedding_provider(self.settings)
+            provider = await resolve_embedding_provider(self.db, self.settings)
             results = await search_memory(
                 self.db,
                 user_id=self.user.id,

@@ -289,7 +289,13 @@ with httpx.Client(base_url=BASE, timeout=30.0, follow_redirects=False) as c:
     tools = {row.get("name") for row in r.json()} if r.status_code == 200 else set()
     check(
         "tool-catalogue",
-        {"system.health", "settings.get", "settings.update_preferences", "conversation.rename"}
+        {
+            "system.health",
+            "settings.get",
+            "settings.update_preferences",
+            "conversation.rename",
+            "memory.search",
+        }
         <= tools,
         f"tools={sorted(tools)}",
     )
@@ -308,6 +314,162 @@ with httpx.Client(base_url=BASE, timeout=30.0, follow_redirects=False) as c:
         and providers.get("fake", {}).get("configured") is True
         and "api_key" not in r.text,
         f"status={r.status_code}",
+    )
+
+    # --- Central Memory & Knowledge Intelligence ---------------------------
+    r = c.get("/memory")
+    check("memory-page-renders", r.status_code == 200 and "Memory" in r.text, f"status={r.status_code}")
+    r = c.get("/memory/conflicts")
+    check("memory-conflicts-page-renders", r.status_code == 200, f"status={r.status_code}")
+    r = c.get("/memory/documents")
+    check("memory-documents-page-renders", r.status_code == 200, f"status={r.status_code}")
+
+    r = c.post(
+        "/api/v1/memory",
+        json={
+            "category": "preferences",
+            "content": "The user prefers dark mode editor",
+            "kind": "preference",
+            "source_type": "user",
+            "source_ref": "smoke-test",
+        },
+        headers=auth,
+    )
+    mem_a = r.json() if r.status_code == 201 else {}
+    mem_a_id = mem_a.get("id", "")
+    check(
+        "memory-create-provenance",
+        r.status_code == 201
+        and mem_a.get("verification_status") == "confirmed"
+        and mem_a.get("confidence") == 1.0,
+        f"status={r.status_code}",
+    )
+
+    r = c.get("/api/v1/memory/search?q=dark%20mode%20editor")
+    check(
+        "memory-search",
+        r.status_code == 200 and any(row.get("memory_id") == mem_a_id for row in r.json()),
+        f"status={r.status_code}",
+    )
+
+    r = c.patch(
+        f"/api/v1/memory/{mem_a_id}",
+        json={"content": "The user prefers dark mode editor with monospace font"},
+        headers=auth,
+    )
+    check(
+        "memory-update-version",
+        r.status_code == 200 and r.json().get("version") == 2,
+        f"status={r.status_code}",
+    )
+    r = c.get(f"/api/v1/memory/{mem_a_id}/versions")
+    check("memory-versions-list", r.status_code == 200 and len(r.json()) == 2, f"status={r.status_code}")
+
+    # Conflict creation & merged resolution
+    c.post(
+        "/api/v1/memory",
+        json={
+            "category": "career",
+            "content": "The user currently works in the city Dhaka",
+            "source_type": "user",
+        },
+        headers=auth,
+    )
+    r_conf_b = c.post(
+        "/api/v1/memory",
+        json={
+            "category": "career",
+            "content": "The user currently works in the city Berlin",
+            "source_type": "user",
+        },
+        headers=auth,
+    )
+    check(
+        "memory-conflict-detected",
+        r_conf_b.status_code == 201 and r_conf_b.json().get("verification_status") == "disputed",
+        f"status={r_conf_b.status_code}",
+    )
+    conflicts = c.get("/api/v1/memory/conflicts?status=open").json()
+    conflict_id = conflicts[0]["id"] if conflicts else ""
+    r_res = c.post(
+        f"/api/v1/memory/conflicts/{conflict_id}/resolve",
+        json={
+            "resolution": "merged",
+            "merged_content": "The user works between Dhaka and Berlin",
+            "note": "E2E approved merge",
+        },
+        headers=auth,
+    )
+    check(
+        "memory-conflict-resolved",
+        r_res.status_code == 200 and r_res.json().get("status") == "resolved",
+        f"status={r_res.status_code}",
+    )
+
+    # Archive & restore
+    r_arch = c.post(f"/api/v1/memory/{mem_a_id}/archive", headers=auth)
+    r_rest = c.post(f"/api/v1/memory/{mem_a_id}/restore", headers=auth)
+    check(
+        "memory-archive-restore",
+        r_arch.status_code == 200
+        and r_arch.json().get("status") == "archived"
+        and r_rest.status_code == 200
+        and r_rest.json().get("status") == "active",
+        f"arch={r_arch.status_code} rest={r_rest.status_code}",
+    )
+
+    # Sensitive memory restriction
+    r_sens = c.post(
+        "/api/v1/memory",
+        json={
+            "category": "health",
+            "content": "Smoke test sensitive prescription secret",
+            "sensitivity": "sensitive",
+            "source_type": "user",
+        },
+        headers=auth,
+    )
+    sens_id = r_sens.json().get("id", "")
+    r_sens_denied = c.get(f"/api/v1/memory/{sens_id}")
+    r_sens_ok = c.get(f"/api/v1/memory/{sens_id}?include_sensitive=true")
+    check(
+        "memory-sensitive-access-control",
+        r_sens_denied.status_code == 403 and r_sens_ok.status_code == 200,
+        f"denied={r_sens_denied.status_code} ok={r_sens_ok.status_code}",
+    )
+
+    # Document upload + duplicate detection
+    r_doc = c.post(
+        "/api/v1/memory/documents",
+        files={"file": ("smoke.txt", b"NEXORA smoke document content", "text/plain")},
+        headers=auth,
+    )
+    r_doc_dup = c.post(
+        "/api/v1/memory/documents",
+        files={"file": ("smoke2.txt", b"NEXORA smoke document content", "text/plain")},
+        headers=auth,
+    )
+    check(
+        "memory-document-ingest-and-dedupe",
+        r_doc.status_code == 201 and r_doc_dup.status_code == 409,
+        f"doc={r_doc.status_code} dup={r_doc_dup.status_code}",
+    )
+
+    # Embedding config endpoint
+    r_emb = c.get("/api/v1/ai/embeddings")
+    check(
+        "embedding-config-endpoint",
+        r_emb.status_code == 200 and r_emb.json().get("dimension") == 384,
+        f"status={r_emb.status_code}",
+    )
+
+    # Orchestrator with memory context
+    ok, events = chat("What editor theme do I prefer?")
+    done = find(events, "done")
+    check(
+        "orchestrator-with-memory",
+        ok and done.get("status") == "completed",
+        f"status={done.get('status')}",
     )
 
     # --- TOTP enrollment ---------------------------------------------------

@@ -18,13 +18,13 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any, cast
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.embeddings import EmbeddingProvider, get_embedding_provider
 from app.core.config import Settings
 from app.core.crypto import SecretBox
-from app.core.errors import Conflict, NotFound, ValidationFailed
+from app.core.errors import Conflict, NotFound, PermissionDenied, ValidationFailed
 from app.core.logging import get_logger, redact
 from app.db.base import utcnow
 from app.modules.audit import service as audit
@@ -286,13 +286,7 @@ class MemoryService:
         )
         if sensitivity in categories.ENCRYPTED_SENSITIVITIES:
             item.content_enc = _crypto(self.settings).encrypt_text(content)
-        self.db.add(item)
-        await self.db.flush()
-        await self._snapshot(item, reason="create")
-
-        # Contradiction: similar-but-different item in the same category. The
-        # dedup check above already rejected near-identical content, so anything
-        # above the conflict threshold here is a genuinely conflicting claim.
+        contender: MemoryItem | None = None
         if verification_status != "disputed":
             contender = await self._nearest(
                 vector,
@@ -301,7 +295,14 @@ class MemoryService:
             )
             if contender is not None and contender.content.strip() != content:
                 item.verification_status = "disputed"
-                await self._record_conflict(contender, item)
+
+        self.db.add(item)
+        await self.db.flush()
+        await self.db.refresh(item, attribute_names=["search"])
+        await self._snapshot(item, reason="create")
+
+        if item.verification_status == "disputed" and contender is not None:
+            await self._record_conflict(contender, item)
 
         await self._audit(
             "memory.created",
@@ -318,8 +319,29 @@ class MemoryService:
         return item
 
     # ---- read ------------------------------------------------------------
-    async def get(self, memory_id: uuid.UUID) -> MemoryItem:
-        return await self._owned(memory_id)
+    async def get(self, memory_id: uuid.UUID, *, include_sensitive: bool = False) -> MemoryItem:
+        item = await self._owned(memory_id)
+        if item.sensitivity == "sensitive":
+            if not include_sensitive:
+                await self._audit(
+                    "memory.read.sensitive",
+                    target_id=str(item.id),
+                    level=1,
+                    outcome="denied",
+                    meta={"reason": "explicit_authorization_required"},
+                )
+                raise PermissionDenied(
+                    "Sensitive memory requires explicit authorization (include_sensitive=true)",
+                    code="SENSITIVE_ACCESS_REQUIRED",
+                )
+            await self._audit(
+                "memory.read.sensitive",
+                target_id=str(item.id),
+                level=1,
+                outcome="allowed",
+                meta={"category": item.category},
+            )
+        return item
 
     async def list_items(
         self,
@@ -330,14 +352,50 @@ class MemoryService:
         verification_status: str | None = None,
         sensitivity: str | None = None,
         status: str = "active",
+        confidence_min: float | None = None,
+        confidence_max: float | None = None,
+        include_sensitive: bool = False,
+        allowed_categories: set[str] | None = None,
         cursor: datetime | None = None,
         limit: int = 50,
     ) -> list[MemoryItem]:
+        if sensitivity == "sensitive" and not include_sensitive:
+            await self._audit(
+                "memory.list.sensitive",
+                target_id=str(self.user.id),
+                level=1,
+                outcome="denied",
+                meta={"reason": "explicit_authorization_required"},
+            )
+            raise PermissionDenied(
+                "Listing sensitive memories requires explicit authorization "
+                "(include_sensitive=true)",
+                code="SENSITIVE_ACCESS_REQUIRED",
+            )
+        if (
+            allowed_categories is not None
+            and category is not None
+            and category not in allowed_categories
+        ):
+            await self._audit(
+                "memory.list.domain_denied",
+                target_id=str(self.user.id),
+                level=2,
+                outcome="denied",
+                meta={"requested_category": category},
+            )
+            raise PermissionDenied(
+                "Cross-domain memory access denied",
+                code="DOMAIN_ACCESS_DENIED",
+            )
+
         stmt = select(MemoryItem).where(MemoryItem.user_id == self.user.id)
         if status:
             stmt = stmt.where(MemoryItem.status == status)
         if category:
             stmt = stmt.where(MemoryItem.category == category)
+        elif allowed_categories is not None:
+            stmt = stmt.where(MemoryItem.category.in_(sorted(allowed_categories)))
         if kind:
             stmt = stmt.where(MemoryItem.kind == kind)
         if source_type:
@@ -346,13 +404,50 @@ class MemoryService:
             stmt = stmt.where(MemoryItem.verification_status == verification_status)
         if sensitivity:
             stmt = stmt.where(MemoryItem.sensitivity == sensitivity)
+        if not include_sensitive:
+            stmt = stmt.where(MemoryItem.sensitivity != "sensitive")
+        if confidence_min is not None:
+            stmt = stmt.where(MemoryItem.confidence >= Decimal(str(confidence_min)))
+        if confidence_max is not None:
+            stmt = stmt.where(MemoryItem.confidence <= Decimal(str(confidence_max)))
         if cursor is not None:
             stmt = stmt.where(MemoryItem.created_at < cursor)
         stmt = stmt.order_by(MemoryItem.created_at.desc()).limit(max(1, min(limit, 100)))
-        return list((await self.db.scalars(stmt)).all())
+        items = list((await self.db.scalars(stmt)).all())
+        if include_sensitive:
+            await self._audit(
+                "memory.list.sensitive",
+                target_id=str(self.user.id),
+                level=1,
+                outcome="allowed",
+                meta={"count": len(items), "category": category},
+            )
+        return items
 
-    async def versions(self, memory_id: uuid.UUID) -> list[MemoryVersion]:
-        await self._owned(memory_id)
+    async def versions(
+        self, memory_id: uuid.UUID, *, include_sensitive: bool = False
+    ) -> list[MemoryVersion]:
+        item = await self._owned(memory_id)
+        if item.sensitivity == "sensitive":
+            if not include_sensitive:
+                await self._audit(
+                    "memory.versions.sensitive",
+                    target_id=str(item.id),
+                    level=1,
+                    outcome="denied",
+                    meta={"reason": "explicit_authorization_required"},
+                )
+                raise PermissionDenied(
+                    "Sensitive memory requires explicit authorization (include_sensitive=true)",
+                    code="SENSITIVE_ACCESS_REQUIRED",
+                )
+            await self._audit(
+                "memory.versions.sensitive",
+                target_id=str(item.id),
+                level=1,
+                outcome="allowed",
+                meta={"category": item.category},
+            )
         rows = await self.db.scalars(
             select(MemoryVersion)
             .where(MemoryVersion.memory_id == memory_id)
@@ -421,7 +516,12 @@ class MemoryService:
         # version of the state it records (unique on (memory_id, version)).
         item.version += 1
         await self._snapshot(item, reason="update")
-        item.verification_status = "confirmed"
+        # Updating content or metadata never establishes or resets trust:
+        # verification_status is only changed by explicit verification actions
+        # (confirm / dispute / reject) or by conflict resolution, under the
+        # established source-type policy. Confirmed memories keep their legitimate
+        # verified state; AI / import / document / integration memories remain
+        # unverified unless explicitly verified.
         await self.db.flush()
         await self._audit(
             "memory.updated",
@@ -546,8 +646,28 @@ class MemoryService:
         stmt = stmt.order_by(MemoryConflict.created_at.desc())
         return list((await self.db.scalars(stmt)).all())
 
+    async def conflicts_for(self, memory_id: uuid.UUID) -> list[MemoryConflict]:
+        await self._owned(memory_id)
+        stmt = (
+            select(MemoryConflict)
+            .where(
+                MemoryConflict.user_id == self.user.id,
+                or_(
+                    MemoryConflict.memory_a_id == memory_id,
+                    MemoryConflict.memory_b_id == memory_id,
+                ),
+            )
+            .order_by(MemoryConflict.created_at.desc())
+        )
+        return list((await self.db.scalars(stmt)).all())
+
     async def resolve_conflict(
-        self, conflict_id: uuid.UUID, resolution: str, *, note: str | None = None
+        self,
+        conflict_id: uuid.UUID,
+        resolution: str,
+        *,
+        note: str | None = None,
+        merged_content: str | None = None,
     ) -> MemoryConflict:
         conflict = await self.db.scalar(
             select(MemoryConflict).where(
@@ -557,15 +677,27 @@ class MemoryService:
         if conflict is None:
             raise NotFound("Conflict not found")
         resolution = _require_in(resolution, categories.RESOLUTIONS, "resolution")
-        a = await self._owned(conflict.memory_a_id)
-        b = await self._owned(conflict.memory_b_id)
+        a = await self._owned(conflict.memory_a_id, lock=True)
+        b = await self._owned(conflict.memory_b_id, lock=True)
 
         if resolution == "kept_a":
             await self._promote(a, b)
         elif resolution == "kept_b":
             await self._promote(b, a)
         elif resolution == "merged":
-            await self._promote(a, b)
+            cleaned_merge = (merged_content or "").strip()
+            if not cleaned_merge:
+                raise ValidationFailed(
+                    "Merged content must be explicitly provided and approved by the user"
+                )
+            a.content = cleaned_merge
+            a.content_redacted = redact(cleaned_merge)
+            if a.sensitivity in categories.ENCRYPTED_SENSITIVITIES:
+                a.content_enc = _crypto(self.settings).encrypt_text(cleaned_merge)
+            a.embedding, a.search = await self._embed(a.content_redacted)
+            a.embedding_model = self.provider.model
+            a.embedding_dim = EMBEDDING_DIMENSION
+            await self._promote(a, b, reason="merge")
         # dismissed: both stay, no promotion
 
         conflict.status = "resolved"
@@ -578,14 +710,21 @@ class MemoryService:
             "memory.conflict.resolved",
             target_id=str(conflict.id),
             level=1,
-            meta={"resolution": resolution, "a": str(a.id), "b": str(b.id)},
+            meta={
+                "resolution": resolution,
+                "a": str(a.id),
+                "b": str(b.id),
+                "merged": resolution == "merged",
+            },
         )
         return conflict
 
-    async def _promote(self, keep: MemoryItem, drop: MemoryItem) -> None:
+    async def _promote(
+        self, keep: MemoryItem, drop: MemoryItem, *, reason: str = "resolve"
+    ) -> None:
         keep.verification_status = "confirmed"
         keep.version += 1
-        await self._snapshot(keep, reason="resolve")
+        await self._snapshot(keep, reason=reason)
         drop.verification_status = "rejected"
         drop.superseded_by = keep.id
         drop.status = "archived"

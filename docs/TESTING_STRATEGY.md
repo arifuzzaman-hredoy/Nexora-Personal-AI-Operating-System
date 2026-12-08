@@ -97,17 +97,17 @@ Additional security tests:
 
 ## 5. Memory evaluation harness
 
-`tests/eval/golden_memory.jsonl` — 100 queries over a synthetic persona with known answers.
+`apps/api/tests/eval/golden_memory.jsonl` — reproducible golden-set queries over a synthetic persona covering exact-match, semantic, full-text, hybrid, unverified vs. confirmed, conflict ranking, sensitive exclusion, cross-domain isolation, token-budget truncation, and provenance preservation.
 
-```python
-# tests/eval/test_memory_quality.py
-def test_precision_at_5(eval_index):
-    results = [search(q) for q in eval_index.queries]
-    p5 = mean(precision_at_k(r, q.expected_ids, 5) for r, q in zip(results, eval_index.queries))
-    assert p5 >= 0.85, f"precision@5 regressed to {p5:.3f}"
+Run standalone:
+
+```bash
+apps/api/.venv/bin/python scripts/eval_memory.py
 ```
 
-Tracked metrics: precision@5, recall@10, provenance accuracy, contradiction recall, cross-scope leakage (must be 0). Results are written to `tests/eval/report.json` for trend comparison.
+This writes `apps/api/tests/eval/report.json` and enforces `precision@5 >= 0.85`, `recall@10 >= 0.80`, `sensitive_leaks == 0`, and `cross_domain_leaks == 0`. The same gate runs in pytest via `apps/api/tests/eval/test_memory_quality.py`.
+
+Frontend memory UI & client tests run via `npm --prefix apps/web test` (`apps/web/tests/memory.test.mjs`). Live E2E verification runs via `scripts/smoke_e2e.py`.
 
 ---
 

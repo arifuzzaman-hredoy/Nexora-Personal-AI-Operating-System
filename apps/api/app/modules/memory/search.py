@@ -25,6 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.embeddings import EmbeddingProvider
 from app.core.config import Settings
+from app.core.errors import PermissionDenied
 from app.core.logging import get_logger
 from app.modules.audit import service as audit
 from app.modules.memory.models import EMBEDDING_DIMENSION, MemoryItem
@@ -108,22 +109,66 @@ async def search_memory(
     kind: str | None = None,
     source_type: str | None = None,
     verification_status: str | None = None,
+    sensitivity: str | None = None,
     include_sensitive: bool = False,
+    allowed_categories: set[str] | None = None,
     top_k: int | None = None,
 ) -> list[MemorySearchResult]:
     query = query.strip()
     if not query:
         return []
 
+    if sensitivity == "sensitive" and not include_sensitive:
+        await audit.record(
+            db,
+            actor_type="system",
+            actor_id=str(user_id),
+            action="memory.search.sensitive",
+            outcome="denied",
+            target_type="memory_query",
+            target_id=query[:40],
+            level=1,
+            meta={"reason": "explicit_authorization_required"},
+        )
+        raise PermissionDenied(
+            "Searching sensitive memories requires explicit authorization (include_sensitive=true)",
+            code="SENSITIVE_ACCESS_REQUIRED",
+        )
+
+    if (
+        allowed_categories is not None
+        and category is not None
+        and category not in allowed_categories
+    ):
+        await audit.record(
+            db,
+            actor_type="system",
+            actor_id=str(user_id),
+            action="memory.search.domain_denied",
+            outcome="denied",
+            target_type="memory_query",
+            target_id=query[:40],
+            level=2,
+            meta={"requested_category": category},
+        )
+        raise PermissionDenied(
+            "Cross-domain memory access denied",
+            code="DOMAIN_ACCESS_DENIED",
+        )
+
     filters: list[Any] = []
     if category:
         filters.append(MemoryItem.category == category)
+    elif allowed_categories is not None:
+        filters.append(MemoryItem.category.in_(sorted(allowed_categories)))
     if kind:
         filters.append(MemoryItem.kind == kind)
     if source_type:
         filters.append(MemoryItem.source_type == source_type)
     if verification_status:
         filters.append(MemoryItem.verification_status == verification_status)
+    if sensitivity:
+        filters.append(MemoryItem.sensitivity == sensitivity)
     if not include_sensitive:
         filters.append(MemoryItem.sensitivity != "sensitive")
 
@@ -247,8 +292,11 @@ def render_context(results: list[MemorySearchResult]) -> str:
         confidence = (
             f" conf={float(item.confidence):.2f}" if item.confidence is not None else ""
         )
+        source = f" src={item.source_type}"
+        if item.source_ref:
+            source += f" ref={item.source_ref}"
         lines.append(
-            f"- [{item.category}/{item.kind}] ({status}{confidence}) "
+            f"- [{item.category}/{item.kind}] ({status}{confidence}{source}) "
             f"{item.content_redacted}"
         )
     return "\n".join(lines)

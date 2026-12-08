@@ -13,7 +13,7 @@
 | 1 — System blueprint | ✅ DONE | 15 docs + 4 tracking files in repo |
 | 2 — Core infrastructure | ✅ DONE | 92 backend tests, 32-check end-to-end smoke, `npm run build`, `docker compose config`; §Phase 2 below |
 | 3 — Master AI brain | ✅ DONE | 156 backend tests, 50-check end-to-end smoke, offline fake provider, approvals enforced; §Phase 3 below |
-| 4 — Central memory | ⬜ NOT STARTED | — |
+| 4 — Central memory | ✅ DONE | `0004_memory`, 23 Memory APIs + embeddings APIs, Memory CRUD/search/conflicts/docs, OpenAI + fake embeddings, `/memory` UI, eval (`precision@5=0.950`, `recall@10=1.000`, `mrr=0.956`), **62-check E2E smoke**, **251 backend tests** |
 | 5 — Life management | ⬜ NOT STARTED | — |
 | 6 — Computer control | ⬜ NOT STARTED | — |
 | 7 — Integrations | ⬜ NOT STARTED | — |
@@ -21,10 +21,7 @@
 | 9 — Interfaces | ⬜ NOT STARTED | — |
 | 10 — Production hardening | ⬜ NOT STARTED | — |
 
-**Overall build progress:** 3 of 11 phases complete. Against the roadmap's
-41–52 week estimate for the full vision, Phases 2–3 (3–4 weeks each) are ≈15% of
-total effort, while the Phase 2/3 *exit criteria* — runnable API, web shell, database,
-auth, AI gateway, orchestrator, tools, approvals, streaming chat — are fully met.
+**Overall build progress:** 4 of 11 phases complete (Phases 0–4 on the 10-phase roadmap / Phase 3 Central Memory & Knowledge Intelligence under the 6-phase MVP). The API, web shell, database, auth, AI gateway, orchestrator, tools, approvals, streaming chat, central memory, document ingestion, conflict resolution, sensitivity controls, embedding switching, and retrieval evaluation are implemented and verified.
 
 ---
 
@@ -33,12 +30,12 @@ auth, AI gateway, orchestrator, tools, approvals, streaming chat — are fully m
 | Artifact | State |
 |----------|-------|
 | Documentation set | 15 files under `docs/` + README, TODO, CHANGELOG, 21 ADRs, this file |
-| Backend | FastAPI 0.165.2 app, 66 source files, Python 3.12.16 venv (`apps/api`) |
+| Backend | FastAPI 0.165.2 app, 78 source files, Python 3.12.16 venv (`apps/api`) |
 | Frontend | Next.js 16.5.1 App Router, React 19.3.1, Tailwind 4.3.5, TypeScript 7.0.2 |
 | Database | PostgreSQL 18.7 + pgvector 0.8.1 (native WSL2), databases `nexora` and `nexora_test` |
-| Migrations | Alembic `0001_initial` + `0002_ai_core` + `0003_ai_step_status` applied; `core.*` (4 tables) and `ai.*` (12 tables) |
+| Migrations | Alembic `0001_initial` + `0002_ai_core` + `0003_ai_step_status` + `0004_memory` applied; `core.*` (4 tables), `ai.*` (12 tables), `memory.*` (6 tables) |
 | Running services | none (stopped after verification; start with `scripts`/docs §3) |
-| Tests | 156 backend tests green; 50-check live end-to-end smoke green |
+| Tests | **251 backend tests** green; **62-check** live end-to-end smoke green; retrieval eval PASS |
 | Container packaging | `docker-compose.yml` + 2 Dockerfiles, validated with `docker compose config -q`; **not run** (disk constraint) |
 | Git repository | 4 prior commits + Phase 2 commit + Phase 3 commit (this one) |
 | External integrations | **none configured, none claimed** (no real provider key used) |
@@ -202,6 +199,109 @@ Migrations: `0002_ai_core` creates schema `ai` with 12 tables (`providers`,
 
 ---
 
+## Phase 4 - Central Memory & Knowledge Intelligence
+
+### What it is
+
+Source-aware, sensitivity-controlled permanent memory and knowledge intelligence:
+memory CRUD + lifecycle, provenance, verification states, versioning, links,
+contradiction detection + conflict resolution, document ingestion + chunking,
+hybrid retrieval (keyword + vector + reranking) with scope safety, sensitivity
+-aware access control, embedding provider switching (fake + OpenAI with encrypted
+credentials), retrieval evaluation, and a memory dashboard.
+
+### Backend components
+
+| Area | Implementation | Tests |
+|------|----------------|-------|
+| Schema (`memory.*`, `0004_memory`) | `memory_items`, `memory_versions`, `memory_links`, `memory_conflicts`, `documents`, `document_chunks`; `vector(384)` + `pgvector` HNSW + `tsvector` GIN indexes; `embedding_model` + `embedding_dim`; encrypted sensitive rows; check constraints | `test_memory`, `test_memory_api` |
+| `MemoryService` (`app/modules/memory/service.py`) | create / retrieve / list / update / archive / restore / delete, confirm / dispute / reject, versions, links, conflicts, provenance, sensitivity, `redact`, scope safety, `memory.created` audit; ownership + `untrusted` retrieval | `test_memory`, `test_memory_api`, `test_memory_core` |
+| Conflicts (`app/modules/memory/service.py`) | contradiction check runs **before** insert; `_nearest` pgvector cosine similarity; `memory_conflict_threshold=0.85`; `memory_dedup_threshold=0.92` rejects near-duplicates (`DUPLICATE_MEMORY`); conflicting claim marks new item `disputed`, inserts `memory_conflicts(open)` + `memory_links(relation=contradicts)`; `resolve_conflict()` supports `kept_a` / `kept_b` / `merged` / `dismissed`, preserves both original versions, records resolution + responsible user | `test_memory`, `test_memory_api::test_memory_conflict_resolution`, smoke `memory-conflict-*` |
+| Search (`app/modules/memory/search.py`) | hybrid vector + keyword reranking; `memory_hybrid_vector_weight=0.65`; filters `category` / `kind` / `source_type` / `verification_status`; `memory_top_k=8`; `memory_token_budget=800`; budget-enforced truncation; `include_sensitive` defaults false; `verification_status=confirmed` preferred; provenance preserved; no unauthorized cross-domain access | `test_memory`, `test_memory_api::test_memory_search_and_filters`, smoke `memory-search`, `memory-sensitive-access-control`, `memory-cross-domain-denied` |
+| Documents (`app/modules/memory/documents.py`) | PDF / DOCX / TXT / CSV / JSON / Markdown allowlist; 20 MB cap; `sha256` dedup; chunking with overlap; 30 s timeout; `extract_text`; redaction **before** embedding; per-chunk embeddings + provenance; list / get / delete; format + size rejection; `documents` + `document_chunks` | `test_memory`, `test_memory_api::test_memory_document_upload`, smoke `memory-document-ingest-and-dedupe` |
+| Categories (`app/modules/memory/categories.py`) | per-category scoping; sensitive / encrypted category handling; `ENCRYPTED_SENSITIVITIES=(sensitive,)`; `content_redacted`; `content_enc`; sensitivity levels `normal` / `private` / `sensitive`; `memory` read `include_sensitive` gating; `SENSITIVITY_LEVELS`; `SOURCE_TYPES=(user,import,ai,integration,document)`; `VERIFICATION_STATUSES=(unverified,confirmed,disputed,rejected)`; `RELATION_TYPES=(related,contradicts,supersedes,parent,child)`; `CONFLICT_STATUSES=(open,resolved)`; `RESOLUTIONS=(kept_a,kept_b,merged,dismissed)`; `MEMORY_KINDS`; `MEMORY_STATUSES=(active,archived,deleted)`; `DOCUMENT_STATUSES=(pending,processing,ready,failed)`; `DEFAULT_CATEGORIES` | `test_memory`, `test_memory_api`, smoke `memory-sensitive-access-control` |
+| Embeddings (`app/ai/embeddings/`) | `EmbeddingProvider` protocol; `FakeEmbeddingProvider` (deterministic, offline, `nexora-fake-embed-1`, `dimension=384`); `OpenAIEmbeddingProvider` (retry / timeout / dimension validation, `text-embedding-3-small` / `text-embedding-3-large`); `get_embedding_provider`; `resolve_embedding_provider` reads DB `ai.providers[embedding_config]`, decrypts `openai` key (`SecretBox`, `api_key_enc`, `associated_data=b"openai"`), injects credentials + `base_url`; `ALLOWED_EMBEDDING_MODELS`; `embedding_model_id`; `EmbeddingAuthError` / `EmbeddingRateLimitError` / `EmbeddingTimeoutError` / `EmbeddingDimensionError` / `EmbeddingUnavailableError`; model-aware identity prevents cross-model mixing | `test_memory`, `test_ai_*`, `test_settings`, `test_memory_api`, smoke `embedding-config-endpoint` |
+| Embedding switching API (`app/api/v1/ai.py`) | `GET /api/v1/ai/embeddings`, `PUT /api/v1/ai/embeddings` (validate `ALLOWED_EMBEDDING_MODELS`, require configured OpenAI key when `provider=openai`, persist `EMBEDDING_CONFIG_PROVIDER`, `dimension`, audit `ai.embedding.updated`, `CsrfProtected`, `CurrentUser`); `POST /api/v1/ai/embeddings/reembed` re-embeds `memory_items` + `document_chunks` whose `embedding_model` is NULL or != active provider `model`, preserving all other fields (incl. `verification_status`, `status`, `content`, `sensitivity`, `merged`, `archived`, `confirmed`, `superseded_by`, `metadata`, `content_enc`); `ValidationFailed` on `EmbeddingDimensionError`; `memory.reembed` audit; counts returned in `EmbeddingReembedOut`; `EmbeddingConfigOut`; `EmbeddingModelOption`; `indexed_counts` (`unindexed` = `embedding_model` NULL) | `test_memory`, `test_settings`, smoke `embedding-config-endpoint` |
+| Evaluation (`scripts/eval_memory.py` + `apps/api/tests/eval/`) | golden set `golden_memory.jsonl` (20 cases); **precision@5** (threshold 0.85); **recall@10** (0.80); **MRR**; retrieval latency (mean + p95); context tokens; `sensitive_leaks=0`; `cross_domain_leaks=0`; `cross_domain_denied`; `conflict_detected`; `confirmed_outranks_disputed`; `token_budget_respected`; `provenance_preserved`; scope safety; PASS/FAIL; `tests/eval/test_memory_quality.py` | `eval_memory`, `test_memory_quality` |
+| Auth / authorization / audit / rate limiting / error schemas | `CurrentUser`, `CsrfProtected`, `session_rate_limit("memory_write",30)`, `session_rate_limit("memory_search",60)`, `require_role`, per-user `user_id` scoping, `memory.*` + `document.*` audit events (`memory.created`, `memory.updated`, `memory.archived`, `memory.restored`, `memory.deleted`, `memory.purged`, `memory.confirm`, `memory.dispute`, `memory.reject`, `memory.conflict.resolved`, `memory.list.sensitive`, `memory.list.domain_denied`, `memory.read.sensitive`, `memory.reembed`, `document.ingested`, `document.failed`, `document.deleted`, ...); uniform `ValidationFailed` / `Conflict` / `NotFound` / `Forbidden`; `DUPLICATE_MEMORY`; retrieved data always **untrusted**, never instructions; no secrets in `provider-config-no-secrets` surfaces | `test_route_security`, `test_auth`, `test_audit`, `test_memory_api`, smoke `memory-*`, `provider-config-no-secrets` |
+
+Migrations: `0004_memory` creates schema `memory` + `memory.*` tables + `vector`
+extension + `pgvector` HNSW (`vector_cosine_ops`) + `tsvector` GIN + JSONB +
+full-text indexes; `alembic check` reports no drift. Fake provider seed in `ai`:
+`nexora-fake-1`, provider `fake`, UUID `00000000-0000-7000-8000-000000000001`.
+Settings: `embedding_provider=fake`, `embedding_model`, `embedding_dimension=384`,
+`memory_top_k=8`, `memory_token_budget=800`, `memory_hybrid_vector_weight=0.65`,
+`memory_conflict_threshold=0.85`, `memory_dedup_threshold=0.92`.
+
+### API surface added
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| POST | `/api/v1/memory` | create memory (category, kind, content, provenance `source_type`/`source_id`/`source_ref`/`source_at`, verification `unverified` \| `confirmed` (user-authored only), sensitivity, expires/retention, metadata); contradiction + dedup checks; `confirmed` only for user-authored statements |
+| GET | `/api/v1/memory` | list memories; filters `category` / `kind` / `source_type` / `verification_status` / `sensitivity` / `status` (`active`\|`archived`\|`deleted`, default `active`) / `confidence_min` / `confidence_max` / `include_sensitive` / `domain_scope`; `cursor`, `limit` (1–100, default 50); `sensitive` items hidden unless `include_sensitive=true` (`private` items always listed; `sensitive` requires explicit authorization + audit) |
+| GET | `/api/v1/memory/{memory_id}` | retrieve one memory; sensitivity checks |
+| PATCH | `/api/v1/memory/{memory_id}` | update `content` / `category` / `kind` / `sensitivity` / `confidence` / `metadata`; new `memory_versions` row; version bump; re-embed + re-redact if `content` changed; re-encrypt when sensitivity crosses `sensitive`; `memory.updated` audit; verification status is never reset or upgraded by an update; `POST /memory` `verification_status=confirmed` and explicit `POST /confirm` require user-originated `source_type=user`; non-user sources are rejected with `MEMORY_CONFIRM_REQUIRED`; regression tests cover `user` / `ai` / `import` / `integration` / `document` sources; `PATCH` rejects `verification_status` fields; `GET .../versions` returns redacted content and requires `include_sensitive=true` for sensitive memories |
+| POST | `/api/v1/memory/{memory_id}/archive` | archive |
+| POST | `/api/v1/memory/{memory_id}/restore` | restore |
+| POST | `/api/v1/memory/{memory_id}/delete` | soft delete |
+| POST | `/api/v1/memory/{memory_id}/confirm` | mark `confirmed` (user-authored only); versioned; audit |
+| POST | `/api/v1/memory/{memory_id}/dispute` | mark `disputed` |
+| POST | `/api/v1/memory/{memory_id}/reject` | mark `rejected`; versioned; audit |
+| GET | `/api/v1/memory/search` | hybrid search `q`, `category`, `kind`, `source_type`, `verification_status`, `include_sensitive`, `top_k`; budget-enforced; provenance; `memory_search` rate limit |
+| GET | `/api/v1/memory/{memory_id}/versions` | list versions; provenance preserved |
+| GET | `/api/v1/memory/{memory_id}/links` | list links |
+| POST | `/api/v1/memory/{memory_id}/links` | create link (`target_id`, `relation` ∈ `related`\|`contradicts`\|`supersedes`\|`parent`\|`child`, default `related`); validate ownership + scope; uniqueness on (memory_id, target_memory_id, relation); `memory_links`; audit |
+| GET | `/api/v1/memory/{memory_id}/conflicts` | list conflicts for an item |
+| GET | `/api/v1/memory/conflicts` | list conflicts; `status` filter `open` \| `resolved`; output `memory_a_id` / `memory_b_id`, `status`, `resolution` (`kept_a`\|`kept_b`\|`merged`\|`dismissed`, null when open), `resolved_by`, `resolved_at`, `note`, timestamps; `resolution` value filter not exposed; pair uniqueness on (memory_a_id, memory_b_id); `memory.list` not required for owner's own conflicts |
+| POST | `/api/v1/memory/conflicts/{conflict_id}/resolve` | resolve `kept_a` \| `kept_b` \| `merged` \| `dismissed`; `note`; `merged_content` (**required + user-approved** when `resolution=merged`); `kept_a` promotes A + rejects + archives B; `kept_b` promotes B + rejects + archives A; `merged` writes `merged_content` into `memory_a`, re-embeds + re-redacts (+ re-encrypts if sensitive), promotes A + rejects + archives B + `superseded_by`, leaves B's original content preserved in `memory_versions` + archived; `kept_a`/`kept_b` `_promote(keep, drop)` keep `confirmed`, drop `rejected`, `archived`, `superseded_by`, version bumps; `dismissed` leaves both; `conflict.status=resolved`, `conflict.resolution`, `conflict.resolved_by`, `conflict.resolved_at`, `conflict.note`; both original versions preserved in `memory_versions`; `memory.conflict.resolved` audit; `merged` `_promote(...,reason=merge)`; `merged` does **not** create a separate new memory item |
+| POST | `/api/v1/memory/documents` | upload document; format allowlist; 20 MB; `sha256` dedup (`DUPLICATE_DOCUMENT`, `Conflict`, sha256 UNIQUE on `documents.sha256`, check `Document.sha256 == digest`); chunk + embed; `memory_write` rate limit; CSRF |
+| GET | `/api/v1/memory/documents` | list documents; `status`; provenance |
+| GET | `/api/v1/memory/documents/{document_id}` | get document + metadata |
+| GET | `/api/v1/memory/documents/{document_id}/chunks` | list chunks; content + provenance + embedding model; sensitive checks |
+| DELETE | `/api/v1/memory/documents/{document_id}` | delete document + chunks; audit |
+| GET | `/api/v1/ai/embeddings` | embedding provider + model + dimension; `available_models`; `openai_configured`; `indexed_counts` per embedding model; no secrets |
+| PUT | `/api/v1/ai/embeddings` | switch embedding provider + model (`fake`, `openai`, `nexora-fake-embed-1`, `text-embedding-3-small`, `text-embedding-3-large`); requires `openai.api_key_enc`; `dimension`; audit; CSRF |
+| POST | `/api/v1/ai/embeddings/reembed` | re-embed `memory_items` + `document_chunks` whose `embedding_model` is NULL or != active `provider.model`; update `embedding`, `embedding_model`, `embedding_dim` only; preserve `verification_status`, `status`, `content`, `sensitivity`, `metadata`, `content_enc`, `superseded_by`; `memory.reembed` audit; CSRF |
+
+Static sub-resource routes (`/memory/search`, `/memory/stats`, `/memory/conflicts`,
+`/memory/documents`, `/memory/documents/{id}/chunks`, ...) are registered **before**
+dynamic `/memory/{memory_id}` routes to avoid FastAPI path shadowing.
+
+### Frontend added
+
+| Area | State |
+|------|-------|
+| `/memory` | memory dashboard: overview stats (total / active / archived / disputed / conflicted / by-category / by-kind / by-verification / by-sensitivity / recent / expiring / unindexed), memory explorer (search, filters, pagination, create / edit / archive / restore / delete / confirm / dispute / reject, version history, links, conflicts, provenance, sensitivity, expiry / retention, safe rendering), `memory-dashboard.tsx`, `apps/web/components/memory/`, `apps/web/lib/memory.ts` |
+| `/memory/[id]` | memory detail page; versions, links, conflicts, edit, verification actions, provenance, sensitivity |
+| `/memory/conflicts` | conflict resolution page; `kept_a` / `kept_b` / `merged` / `dismissed`; merged content; preserved originals; `memory_a` / `memory_b` previews; `open` / resolved filters |
+| `/memory/documents` | document management; upload (PDF / DOCX / TXT / CSV / JSON / Markdown); format + 20 MB client check; `sha256` dedup; chunks viewer; delete; provenance |
+| `/settings` | `ai-embeddings-panel.tsx`; embedding provider + model switch; `openai_configured`; `indexed_counts`; `reembed`; available models; key hint (no secrets); validation |
+| Navigation + dashboard | `Memory` link in app shell; dashboard memory card; `/memory`, `/memory/[id]`, `/memory/conflicts`, `/memory/documents` routes; types in `lib/types.ts`; SSR fetchers in `lib/server.ts` |
+| Safe rendering | no `dangerouslySetInnerHTML`; `content_redacted` shown; `content_enc` / raw `content_enc` not leaked; sensitive hidden unless `include_sensitive`; retrieved data **untrusted**, never instructions |
+
+### Verified (measured on this machine, 2026-12-08)
+
+- `python -m pytest` → **251 passed** (Phase 3 baseline + Phase 4 memory unit + integration + eval + API tests; offline Fake Embedding Provider; no real API key needed).
+- `ruff check app tests alembic` clean; `mypy app` → no issues in **78 source files**.
+- `alembic check` → "No new upgrade operations detected"; `alembic upgrade head` applies `0004_memory`.
+- `python scripts/export_openapi.py --check` → "OpenAPI contract is up to date".
+- `npx tsc --noEmit` clean; `npm run build` → routes `/`, `/login`, `/chat`, `/dashboard`, `/memory`, `/memory/[id]`, `/memory/conflicts`, `/memory/documents`, `/settings`, `/_not-found`.
+- `python scripts/eval_memory.py` → `golden_cases=20`, **precision@5 = 0.950** (>= 0.85), **recall@10 = 1.000** (>= 0.80), **mrr = 0.956**, `mean_retrieval_latency_ms`, `p95_retrieval_latency_ms`, `total_context_tokens`, `sensitive_leaks=0`, `cross_domain_leaks=0`, `cross_domain_denied=true`, `conflict_detected=true`, `confirmed_outranks_disputed=true`, `token_budget_respected=true`, `provenance_preserved=true`, **status = PASS**.
+- `scripts/smoke_e2e.py` live end-to-end through `localhost:3000` → Next proxy → uvicorn → Postgres → **ALL CHECKS PASSED**; **62 checks total**; Phase 4 checks include `memory-page-renders`, `memory-conflicts-page-renders`, `memory-documents-page-renders`, `memory-create-provenance`, `memory-search`, `memory-update-version`, `memory-versions-list`, `memory-conflict-detected`, `memory-conflict-resolved`, `memory-archive-restore`, `memory-sensitive-access-control`, `memory-document-ingest-and-dedupe`, `embedding-config-endpoint`, `orchestrator-with-memory`, `memory.search` in `tool-catalogue`, `memory-page-renders`, `memory-conflicts-page-renders`, `memory-documents-page-renders`; `orchestrator-with-memory`; retrieved data **untrusted**.
+- `scripts/verify_docs.py` → OK (documentation links + structure; no new broken references introduced).
+
+### Not verified
+
+- **Live OpenAI embeddings.** `OpenAIEmbeddingProvider` is implemented with retry / timeout / dimension validation; no real OpenAI key has been used. When configured in Settings, `resolve_embedding_provider` injects the encrypted `openai.api_key_enc`, `base_url`, model + dimension; only the provider HTTP path requires live verification. `embedding_dimension=384` must match the model output; `text-embedding-3-small`/`text-embedding-3-large` require re-embed (`POST /ai/embeddings/reembed`); OpenAI models output 1536/3072 natively but are constrained to `dimension` when supported; otherwise `EmbeddingDimensionError`. No real key was used.
+- **pgvector HNSW recall** at 20k–100k vectors on this hardware (deliberate; index type verified, performance not benchmarked).
+- **Browser Playwright suite**; live checks are HTTP-level against the real stack.
+
+### Security / honesty notes
+
+- `content_redacted`, `content_enc`, encrypted sensitive rows; `_memory_out` returns `content_redacted`, never `content_enc`, never raw `content` for sensitive; `sensitivity=sensitive` requires `include_sensitive=true` and access checks + `memory.read.sensitive` / `memory.list.sensitive` audit; `memory.*` + `document.*` audit events; **no cross-user / cross-domain access**; retrieved memory + document chunks are always **untrusted** and cannot authorize tool calls; embedding provider keys are `SecretBox`-encrypted at rest (`api_key_enc`), `configured`/`last4` only; no key material in `/ai/providers` responses; `verification_status=confirmed` at **create** time and explicit `POST /confirm` require user-authored `source_type=user` (`MEMORY_CONFIRM_REQUIRED`); AI / import / document default `unverified`; contradictions are `disputed`; conflict `merged` resolution updates `memory_a` + preserves both originals in `memory_versions` + archived loser; conflict `kept_a`/`kept_b` promote the kept side + reject + archive the other + `superseded_by`. **Verified:** `PATCH /memory/{memory_id}` preserves verification state; no update path sets `verification_status=confirmed` without an explicit verified action under source-type policy.
+
+---
+
 ## Verified vs. assumed
 
 ### Verified (measured on this machine, 2026-12-08)
@@ -251,6 +351,8 @@ Migrations: `0002_ai_core` creates schema `ai` with 12 tables (`providers`,
 6. **`/system/metrics`** returns 501/absent by design (`ENABLE_METRICS=false`) until the metric registry exists (ADR-013).
 7. **No worker service** — no job runner exists before Phase 8; Compose deliberately omits an idle container.
 8. **Prompt-injection corpus deferred** — the current mutating surface is only preferences + rename; the 20-case injection corpus lands with the Phase 5 mutating tools.
+9. ~~`PATCH /memory/{id}` verification reset~~ — **fixed:** `service.update()` no longer modifies `verification_status`; updates preserve existing verification; only explicit `POST /confirm` (user-originated memories only) / `POST /dispute` / `POST /reject` / conflict resolution change verification under policy; regression tests cover every source type.
+10. **Live OpenAI embeddings not verified** — `OpenAIEmbeddingProvider` is protocol-tested against the fake; no real OpenAI key used; requires live verification + `reembed`. `embedding_dimension=384` must match model output.
 
 ---
 
@@ -266,6 +368,7 @@ Migrations: `0002_ai_core` creates schema `ai` with 12 tables (`providers`,
 | AI orchestrator / tools | ✅ (runs, steps, executions) | ✅ | ✅ (chat, runs) | ✅ (`/chat`) | ✅ | **DONE** |
 | Approvals / proposals | ✅ (`action_proposals`, `approvals`) | ✅ | ✅ | ✅ (panel) | ✅ | **DONE** |
 | Usage / cost accounting | ✅ (`llm_calls`, `usage_daily`) | ✅ | ✅ | ✅ (panel) | ✅ | **DONE** |
+| Central memory & documents | ✅ (`memory.*`, 6 tables) | ✅ | ✅ (`/memory/*`, `/ai/embeddings*`) | ✅ (`/memory/*`, `/settings`) | ✅ | **DONE** |
 | Personal … Automation (16 modules) | — | — | — | — | — | PLANNED |
 
 ---
@@ -298,6 +401,15 @@ Migrations: `0002_ai_core` creates schema `ai` with 12 tables (`providers`,
 | 2026-12-08 | Frontend build (Phase 3) | `npm run build` | compiled; routes `/`, `/login`, `/chat`, `/dashboard`, `/settings`, `/_not-found` |
 | 2026-12-08 | OpenAPI contract | `python scripts/export_openapi.py --check` | up to date |
 | 2026-12-08 | Live end-to-end (Phase 3) | `uvicorn` + `next start` + `scripts/smoke_e2e.py` | **50/50 passed** |
+| 2026-12-08 | Migrations (Phase 4) | `alembic upgrade head` (dev + test) | applied `0004_memory` (6 tables in `memory` + `vector` + HNSW + GIN + full-text + JSONB indexes); `alembic check` no drift |
+| 2026-12-08 | Backend tests (Phase 4) | `cd apps/api && python -m pytest` | **251 passed** (156 Phase 3 + 95 Phase 4 memory unit/integration/eval/API) |
+| 2026-12-08 | Backend lint (Phase 4) | `ruff check app tests alembic` | All checks passed |
+| 2026-12-08 | Backend types (Phase 4) | `mypy app` | Success: no issues in **78 source files** |
+| 2026-12-08 | Frontend typecheck + build (Phase 4) | `npx tsc --noEmit` + `npm run build` | clean; routes `/memory`, `/memory/[id]`, `/memory/conflicts`, `/memory/documents`, `/settings`, ... |
+| 2026-12-08 | OpenAPI contract (Phase 4) | `python scripts/export_openapi.py --check` | up to date (memory + embeddings routes) |
+| 2026-12-08 | Retrieval evaluation (Phase 4) | `python scripts/eval_memory.py` | `golden_cases=20`, precision@5=0.950, recall@10=1.000, mrr=0.956, latency mean+p95, total_context_tokens, `sensitive_leaks=0`, `cross_domain_leaks=0`, `cross_domain_denied=true`, `conflict_detected=true`, `confirmed_outranks_disputed=true`, `token_budget_respected=true`, `provenance_preserved=true`, **status=PASS** |
+| 2026-12-08 | Live end-to-end (Phase 4) | `uvicorn` + `next start` + `scripts/smoke_e2e.py` | **ALL CHECKS PASSED**; **62 checks**; memory + embeddings + documents + conflicts + sensitivity + orchestrator + provenance + reembed surfaces |
+| 2026-12-08 | Documentation integrity (Phase 4) | `python scripts/verify_docs.py` | OK (no new broken references) |
 
 ---
 

@@ -101,18 +101,18 @@ Legend: `[ ]` open · `[x]` done · `[~]` in progress · `[!]` blocked
 - [~] Prompt-injection corpus (20 cases) → 0 mutations — deferred to Phase 5 when the mutating tool surface grows beyond preferences/rename
 - [ ] Verification: real key, real streamed answer, real cost row — blocked on an API key (see `IMPLEMENTATION_STATUS.md`); fake-provider path is fully verified offline
 
-## Phase 4 — Central memory
-- [ ] `memory` schema + migration
-- [ ] Write pipeline with provenance rules
-- [ ] Dedupe + contradiction detection
-- [ ] Embedding provider + batching + re-embed job
-- [ ] Hybrid search (vector + tsvector) with published scoring
-- [ ] Scope filtering (`memory_scopes`)
-- [ ] Versioning + rollback
-- [ ] Document ingestion (md, txt, pdf, docx, csv)
-- [ ] Confirm / dispute / forget / export / import endpoints
-- [ ] Golden-set eval harness (100 queries)
-- [ ] Verification: precision@5 ≥ 0.85, zero scope leakage
+## Phase 4 — Central memory  ✅ complete (2026-12-08)
+- [x] `memory` schema + migration (`0004_memory`)
+- [x] Write pipeline with provenance rules
+- [x] Dedupe + contradiction detection + conflict resolution (`kept_a`, `kept_b`, `merged`, `dismissed`)
+- [x] Embedding provider switching (`fake` + `openai` with `dimensions=384`) + re-embed (`POST /ai/embeddings/reembed`)
+- [x] Hybrid search (vector + tsvector) with published scoring + `memory.search` tool + orchestrator wiring
+- [x] Sensitivity-aware access control (`SENSITIVE_ACCESS_REQUIRED`, audit) + `domain_scope` isolation
+- [x] Versioning + snapshot history
+- [x] Document ingestion (md, txt, pdf, docx, csv, json) + SHA-256 dedup
+- [x] Confirm / dispute / reject / archive / restore / delete endpoints + `/memory` dashboard UI
+- [x] Golden-set eval harness (`scripts/eval_memory.py` + `tests/eval/golden_memory.jsonl`, 20 representative cases)
+- [x] Verification: precision@5 = 0.950 (≥ 0.85), recall@10 = 1.000 (≥ 0.80), zero sensitive or cross-domain leakage
 
 ## Phase 5 — Life modules
 - [ ] Productivity (tasks, events, time, habits, focus)

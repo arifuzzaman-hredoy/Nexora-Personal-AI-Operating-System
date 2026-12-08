@@ -2,8 +2,8 @@
 
 **A personal AI operating system — one system, one intelligence, your entire life.**
 
-> **Status: Phases 0–3 complete.**
-> The API, web shell, authentication, audit log, database, and the AI brain (provider gateway, typed planner, tool registry, approvals, streaming chat) run and are tested on this machine — 156 backend tests and a 50-check end-to-end smoke. Memory and life-management packs are still design-only — see [Implementation Status](IMPLEMENTATION_STATUS.md) for the evidence.
+> **Status: Central Memory & Knowledge Intelligence complete (Phases 0–4 on the 10-phase roadmap / Phase 3 under the 6-phase MVP).**
+> The API, web shell, authentication, audit log, PostgreSQL 18 + pgvector 0.8.1 database, AI brain (provider gateway, typed planner, tool registry, approvals, streaming chat), and Central Memory (versioned CRUD, conflict resolution, document ingestion, hybrid search, sensitivity/domain access control, embedding provider switching, `/memory` dashboard, retrieval evaluation) run and are verified on this machine. Life-management packs (Phase 5+) remain planned — see [Implementation Status](IMPLEMENTATION_STATUS.md) for the evidence.
 
 ---
 

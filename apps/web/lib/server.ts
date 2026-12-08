@@ -1,8 +1,11 @@
 import { cookies } from "next/headers";
 
 import type {
+  AIProviderRecord,
   ConversationSummary,
+  EmbeddingConfigRecord,
   HealthResponse,
+  MemoryStats,
   SessionResponse,
   SettingsResponse,
   SetupStatus,
@@ -41,3 +44,7 @@ export const getSetupStatus = () => serverGet<SetupStatus>("/api/v1/auth/setup-s
 export const getServerConversations = () =>
   serverGet<ConversationSummary[]>("/api/v1/conversations?limit=50");
 export const getServerUsage = () => serverGet<UsageResponse>("/api/v1/ai/usage");
+export const getServerMemoryStats = () => serverGet<MemoryStats>("/api/v1/memory/stats");
+export const getServerAIProviders = () => serverGet<AIProviderRecord[]>("/api/v1/ai/providers");
+export const getServerEmbeddingConfig = () =>
+  serverGet<EmbeddingConfigRecord>("/api/v1/ai/embeddings");

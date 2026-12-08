@@ -1,0 +1,647 @@
+"""Memory Management API: CRUD, search, lifecycle, versions, links, conflicts, documents."""
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+from decimal import Decimal
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, File, Query, UploadFile, status
+from sqlalchemy import func, select
+
+from app.ai.embeddings import resolve_embedding_provider
+from app.api.deps import (
+    AppSettings,
+    CsrfProtected,
+    CurrentUser,
+    DbSession,
+    session_rate_limit,
+)
+from app.api.schemas_memory import (
+    CreateMemoryRequest,
+    DocumentChunkOut,
+    DocumentOut,
+    MemoryConflictOut,
+    MemoryConflictResolve,
+    MemoryLinkCreate,
+    MemoryLinkOut,
+    MemoryOut,
+    MemorySearchResultOut,
+    MemoryVersionOut,
+    UpdateMemoryRequest,
+)
+from app.modules.memory.documents import (
+    delete_document,
+    get_document,
+    ingest,
+    list_chunks,
+    list_documents,
+)
+from app.modules.memory.models import (
+    Document,
+    DocumentChunk,
+    MemoryConflict,
+    MemoryItem,
+    MemoryLink,
+    MemoryVersion,
+)
+from app.modules.memory.search import search_memory
+from app.modules.memory.service import MemoryService
+
+router = APIRouter(prefix="/memory", tags=["memory"])
+
+MemoryWriteRateLimit = Annotated[None, Depends(session_rate_limit("memory_write", 30))]
+MemorySearchRateLimit = Annotated[None, Depends(session_rate_limit("memory_search", 60))]
+
+
+# ---------------------------------------------------------------------------
+# Serialization helpers (owner-safe projections)
+# ---------------------------------------------------------------------------
+
+
+def _memory_out(item: MemoryItem) -> MemoryOut:
+    return MemoryOut(
+        id=item.id,
+        user_id=item.user_id,
+        category=item.category,
+        kind=item.kind,
+        content=item.content_redacted,
+        source_type=item.source_type,
+        source_id=item.source_id,
+        source_ref=item.source_ref,
+        source_at=item.source_at,
+        confidence=float(item.confidence) if item.confidence is not None else None,
+        verification_status=item.verification_status,
+        sensitivity=item.sensitivity,
+        version=item.version,
+        status=item.status,
+        expires_at=item.expires_at,
+        retention=item.retention,
+        archived_at=item.archived_at,
+        deleted_at=item.deleted_at,
+        superseded_by=item.superseded_by,
+        metadata=item.metadata_ or {},
+        created_at=item.created_at,
+        updated_at=item.updated_at,
+    )
+
+
+def _version_out(row: MemoryVersion, *, redacted: bool = True) -> MemoryVersionOut:
+    from app.core.logging import redact as _redact
+
+    return MemoryVersionOut(
+        memory_id=row.memory_id,
+        version=row.version,
+        category=row.category,
+        kind=row.kind,
+        content=_redact(row.content) if redacted else row.content,
+        confidence=float(row.confidence) if row.confidence is not None else None,
+        verification_status=row.verification_status,
+        sensitivity=row.sensitivity,
+        metadata=row.metadata_ or {},
+        reason=row.reason,
+        actor_type=row.actor_type,
+        actor_id=row.actor_id,
+        created_at=row.created_at,
+    )
+
+
+def _link_out(row: MemoryLink) -> MemoryLinkOut:
+    return MemoryLinkOut(
+        id=row.id,
+        memory_id=row.memory_id,
+        target_memory_id=row.target_memory_id,
+        relation=row.relation,
+        user_id=row.user_id,
+        created_at=row.created_at,
+    )
+
+
+def _conflict_out(row: MemoryConflict) -> MemoryConflictOut:
+    return MemoryConflictOut(
+        id=row.id,
+        user_id=row.user_id,
+        memory_a_id=row.memory_a_id,
+        memory_b_id=row.memory_b_id,
+        status=row.status,
+        resolution=row.resolution,
+        resolved_by=row.resolved_by,
+        resolved_at=row.resolved_at,
+        note=row.note,
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+    )
+
+
+def _document_out(document: Document) -> DocumentOut:
+    return DocumentOut(
+        id=document.id,
+        user_id=document.user_id,
+        filename=document.filename,
+        media_type=document.media_type,
+        sha256=document.sha256,
+        size_bytes=document.size_bytes,
+        status=document.status,
+        error=document.error,
+        chunk_count=document.chunk_count,
+        metadata=document.metadata_ or {},
+        created_at=document.created_at,
+        updated_at=document.updated_at,
+    )
+
+
+def _chunk_out(chunk: DocumentChunk) -> DocumentChunkOut:
+    return DocumentChunkOut(
+        id=chunk.id,
+        document_id=chunk.document_id,
+        user_id=chunk.user_id,
+        seq=chunk.seq,
+        content=chunk.content,
+        content_redacted=chunk.content_redacted,
+        location=chunk.location,
+        embedding_model=chunk.embedding_model,
+        embedding_dim=chunk.embedding_dim,
+        created_at=chunk.created_at,
+    )
+
+
+def _search_out(result: Any) -> MemorySearchResultOut:
+    item = result.item
+    return MemorySearchResultOut(
+        memory_id=item.id,
+        content=item.content_redacted,
+        score=float(result.score),
+        matched_by=result.matched_by,
+        vector_sim=float(result.vector_sim),
+        keyword_rank=float(result.keyword_rank),
+        category=item.category,
+        kind=item.kind,
+        source_type=item.source_type,
+        verification_status=item.verification_status,
+        confidence=float(item.confidence) if item.confidence is not None else None,
+        sensitivity=item.sensitivity,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Static sub-resource routes (must register before /{memory_id})
+# ---------------------------------------------------------------------------
+
+
+@router.get("/stats", response_model=dict[str, int])
+async def memory_stats(
+    db: DbSession,
+    user: CurrentUser,
+    settings: AppSettings,
+) -> dict[str, int]:
+    status_rows = (
+        await db.execute(
+            select(MemoryItem.status, MemoryItem.verification_status, func.count())
+            .where(MemoryItem.user_id == user.id)
+            .group_by(MemoryItem.status, MemoryItem.verification_status)
+        )
+    ).all()
+    total = 0
+    confirmed = 0
+    unverified = 0
+    disputed = 0
+    archived = 0
+    for row_status, verification_status, count in status_rows:
+        if row_status == "active":
+            total += int(count)
+            if verification_status == "confirmed":
+                confirmed += int(count)
+            elif verification_status == "unverified":
+                unverified += int(count)
+            elif verification_status == "disputed":
+                disputed += int(count)
+        elif row_status == "archived":
+            archived += int(count)
+    docs_count = int(
+        (
+            await db.scalar(
+                select(func.count()).select_from(Document).where(Document.user_id == user.id)
+            )
+        )
+        or 0
+    )
+    open_conflicts_count = int(
+        (
+            await db.scalar(
+                select(func.count())
+                .select_from(MemoryConflict)
+                .where(MemoryConflict.user_id == user.id, MemoryConflict.status == "open")
+            )
+        )
+        or 0
+    )
+    return {
+        "total": total,
+        "confirmed": confirmed,
+        "unverified": unverified,
+        "disputed": disputed,
+        "archived": archived,
+        "documents": docs_count,
+        "open_conflicts": open_conflicts_count,
+    }
+
+
+@router.post("/documents", response_model=DocumentOut, status_code=status.HTTP_201_CREATED)
+async def upload_document(
+    db: DbSession,
+    user: CurrentUser,
+    settings: AppSettings,
+    _csrf: CsrfProtected,
+    _rate: MemoryWriteRateLimit,
+    file: UploadFile = File(...),
+) -> DocumentOut:
+    provider = await resolve_embedding_provider(db, settings)
+    document = await ingest(
+        db,
+        user=user,
+        settings=settings,
+        filename=file.filename or "upload",
+        media_type=file.content_type,
+        data=await file.read(),
+        provider=provider,
+    )
+    await db.commit()
+    return _document_out(document)
+
+
+@router.get("/documents", response_model=list[DocumentOut])
+async def list_user_documents(
+    db: DbSession,
+    user: CurrentUser,
+    limit: int = Query(50, ge=1, le=100),
+) -> list[DocumentOut]:
+    rows = await list_documents(db, user_id=user.id, limit=limit)
+    return [_document_out(row) for row in rows]
+
+
+@router.get("/documents/{document_id}", response_model=DocumentOut)
+async def get_user_document(
+    document_id: uuid.UUID, db: DbSession, user: CurrentUser, settings: AppSettings
+) -> DocumentOut:
+    document = await get_document(db, user_id=user.id, document_id=document_id)
+    return _document_out(document)
+
+
+@router.get("/documents/{document_id}/chunks", response_model=list[DocumentChunkOut])
+async def list_user_document_chunks(
+    document_id: uuid.UUID, db: DbSession, user: CurrentUser, settings: AppSettings
+) -> list[DocumentChunkOut]:
+    document = await get_document(db, user_id=user.id, document_id=document_id)
+    chunks = await list_chunks(db, document=document)
+    return [_chunk_out(chunk) for chunk in chunks]
+
+
+@router.delete("/documents/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_user_document(
+    document_id: uuid.UUID,
+    db: DbSession,
+    user: CurrentUser,
+    settings: AppSettings,
+    _csrf: CsrfProtected,
+    _rate: MemoryWriteRateLimit,
+) -> None:
+    document = await get_document(db, user_id=user.id, document_id=document_id)
+    await delete_document(db, user=user, document=document)
+    await db.commit()
+
+
+@router.get("/conflicts", response_model=list[MemoryConflictOut])
+async def list_memory_conflicts(
+    db: DbSession,
+    user: CurrentUser,
+    settings: AppSettings,
+    status: str | None = Query(None, max_length=16),
+) -> list[MemoryConflictOut]:
+    service = MemoryService(db, user=user, settings=settings)
+    rows = await service.conflicts(status=status)
+    return [_conflict_out(row) for row in rows]
+
+
+@router.post("/conflicts/{conflict_id}/resolve", response_model=MemoryConflictOut)
+async def resolve_memory_conflict(
+    conflict_id: uuid.UUID,
+    payload: MemoryConflictResolve,
+    db: DbSession,
+    user: CurrentUser,
+    settings: AppSettings,
+    _csrf: CsrfProtected,
+    _rate: MemoryWriteRateLimit,
+) -> MemoryConflictOut:
+    provider = await resolve_embedding_provider(db, settings)
+    service = MemoryService(db, user=user, settings=settings, provider=provider)
+    conflict = await service.resolve_conflict(
+        conflict_id,
+        payload.resolution,
+        note=payload.note,
+        merged_content=payload.merged_content,
+    )
+    await db.commit()
+    return _conflict_out(conflict)
+
+
+# ---------------------------------------------------------------------------
+# Memory writes
+# ---------------------------------------------------------------------------
+
+
+@router.post("", response_model=MemoryOut, status_code=status.HTTP_201_CREATED)
+async def create_memory(
+    payload: CreateMemoryRequest,
+    db: DbSession,
+    user: CurrentUser,
+    settings: AppSettings,
+    _csrf: CsrfProtected,
+    _rate: MemoryWriteRateLimit,
+) -> MemoryOut:
+    provider = await resolve_embedding_provider(db, settings)
+    service = MemoryService(db, user=user, settings=settings, provider=provider)
+    item = await service.create(
+        category=payload.category,
+        content=payload.content,
+        kind=payload.kind,
+        source_type=payload.source_type,
+        source_id=payload.source_id,
+        source_ref=payload.source_ref,
+        source_at=payload.source_at,
+        confidence=Decimal(str(payload.confidence)) if payload.confidence is not None else None,
+        verification_status=payload.verification_status,
+        sensitivity=payload.sensitivity,
+        expires_at=payload.expires_at,
+        retention=payload.retention,
+        metadata=payload.metadata,
+    )
+    await db.commit()
+    return _memory_out(item)
+
+
+# ---------------------------------------------------------------------------
+# Memory reads / search / list
+# ---------------------------------------------------------------------------
+
+
+@router.get("", response_model=list[MemoryOut])
+async def list_memories(
+    db: DbSession,
+    user: CurrentUser,
+    settings: AppSettings,
+    category: str | None = Query(None, max_length=64),
+    kind: str | None = Query(None, max_length=32),
+    source_type: str | None = Query(None, max_length=24),
+    verification_status: str | None = Query(None, max_length=16),
+    sensitivity: str | None = Query(None, max_length=16),
+    status: str = Query("active", max_length=16),
+    confidence_min: float | None = Query(None, ge=0, le=1),
+    confidence_max: float | None = Query(None, ge=0, le=1),
+    include_sensitive: bool = Query(False),
+    domain_scope: list[str] | None = Query(None),
+    cursor: datetime | None = Query(None),
+    limit: int = Query(50, ge=1, le=100),
+) -> list[MemoryOut]:
+    service = MemoryService(db, user=user, settings=settings)
+    items = await service.list_items(
+        category=category,
+        kind=kind,
+        source_type=source_type,
+        verification_status=verification_status,
+        sensitivity=sensitivity,
+        status=status,
+        cursor=cursor,
+        limit=limit,
+        confidence_min=confidence_min,
+        confidence_max=confidence_max,
+        include_sensitive=include_sensitive,
+        allowed_categories=set(domain_scope) if domain_scope else None,
+    )
+    if include_sensitive:
+        await db.commit()
+    return [_memory_out(item) for item in items]
+
+
+@router.get("/search", response_model=list[MemorySearchResultOut])
+async def search_memories(
+    db: DbSession,
+    user: CurrentUser,
+    settings: AppSettings,
+    _rate: MemorySearchRateLimit,
+    q: str = Query(..., min_length=1, max_length=512),
+    category: str | None = Query(None, max_length=64),
+    kind: str | None = Query(None, max_length=32),
+    source_type: str | None = Query(None, max_length=24),
+    verification_status: str | None = Query(None, max_length=16),
+    sensitivity: str | None = Query(None, max_length=16),
+    include_sensitive: bool = Query(False),
+    domain_scope: list[str] | None = Query(None),
+    top_k: int = Query(8, ge=1, le=50),
+) -> list[MemorySearchResultOut]:
+    provider = await resolve_embedding_provider(db, settings)
+    results = await search_memory(
+        db,
+        user_id=user.id,
+        query=q,
+        provider=provider,
+        settings=settings,
+        category=category,
+        kind=kind,
+        source_type=source_type,
+        verification_status=verification_status,
+        sensitivity=sensitivity,
+        include_sensitive=include_sensitive,
+        allowed_categories=set(domain_scope) if domain_scope else None,
+        top_k=top_k,
+    )
+    if include_sensitive:
+        await db.commit()
+    return [_search_out(result) for result in results]
+
+
+# ---------------------------------------------------------------------------
+# Memory dynamic routes (/{memory_id})
+# ---------------------------------------------------------------------------
+
+
+@router.get("/{memory_id}", response_model=MemoryOut)
+async def get_memory(
+    memory_id: uuid.UUID,
+    db: DbSession,
+    user: CurrentUser,
+    settings: AppSettings,
+    include_sensitive: bool = Query(False),
+) -> MemoryOut:
+    service = MemoryService(db, user=user, settings=settings)
+    item = await service.get(memory_id, include_sensitive=include_sensitive)
+    if include_sensitive:
+        await db.commit()
+    return _memory_out(item)
+
+
+@router.get("/{memory_id}/conflicts", response_model=list[MemoryConflictOut])
+async def list_memory_item_conflicts(
+    memory_id: uuid.UUID,
+    db: DbSession,
+    user: CurrentUser,
+    settings: AppSettings,
+) -> list[MemoryConflictOut]:
+    service = MemoryService(db, user=user, settings=settings)
+    rows = await service.conflicts_for(memory_id)
+    return [_conflict_out(row) for row in rows]
+
+
+@router.patch("/{memory_id}", response_model=MemoryOut)
+async def update_memory(
+    memory_id: uuid.UUID,
+    payload: UpdateMemoryRequest,
+    db: DbSession,
+    user: CurrentUser,
+    settings: AppSettings,
+    _csrf: CsrfProtected,
+    _rate: MemoryWriteRateLimit,
+) -> MemoryOut:
+    provider = await resolve_embedding_provider(db, settings)
+    service = MemoryService(db, user=user, settings=settings, provider=provider)
+    item = await service.update(
+        memory_id,
+        content=payload.content,
+        category=payload.category,
+        kind=payload.kind,
+        sensitivity=payload.sensitivity,
+        confidence=Decimal(str(payload.confidence)) if payload.confidence is not None else None,
+        metadata=payload.metadata,
+    )
+    await db.commit()
+    return _memory_out(item)
+
+
+@router.post("/{memory_id}/archive", response_model=MemoryOut)
+async def archive_memory(
+    memory_id: uuid.UUID,
+    db: DbSession,
+    user: CurrentUser,
+    settings: AppSettings,
+    _csrf: CsrfProtected,
+    _rate: MemoryWriteRateLimit,
+) -> MemoryOut:
+    service = MemoryService(db, user=user, settings=settings)
+    item = await service.archive(memory_id)
+    await db.commit()
+    return _memory_out(item)
+
+
+@router.post("/{memory_id}/restore", response_model=MemoryOut)
+async def restore_memory(
+    memory_id: uuid.UUID,
+    db: DbSession,
+    user: CurrentUser,
+    settings: AppSettings,
+    _csrf: CsrfProtected,
+    _rate: MemoryWriteRateLimit,
+) -> MemoryOut:
+    service = MemoryService(db, user=user, settings=settings)
+    item = await service.restore(memory_id)
+    await db.commit()
+    return _memory_out(item)
+
+
+@router.post("/{memory_id}/delete", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_memory(
+    memory_id: uuid.UUID,
+    db: DbSession,
+    user: CurrentUser,
+    settings: AppSettings,
+    _csrf: CsrfProtected,
+    _rate: MemoryWriteRateLimit,
+    force: bool = Query(False),
+) -> None:
+    service = MemoryService(db, user=user, settings=settings)
+    await service.delete(memory_id, force=force)
+    await db.commit()
+
+
+@router.post("/{memory_id}/confirm", response_model=MemoryOut)
+async def confirm_memory(
+    memory_id: uuid.UUID,
+    db: DbSession,
+    user: CurrentUser,
+    settings: AppSettings,
+    _csrf: CsrfProtected,
+    _rate: MemoryWriteRateLimit,
+) -> MemoryOut:
+    service = MemoryService(db, user=user, settings=settings)
+    item = await service.confirm(memory_id)
+    await db.commit()
+    return _memory_out(item)
+
+
+@router.post("/{memory_id}/dispute", response_model=MemoryOut)
+async def dispute_memory(
+    memory_id: uuid.UUID,
+    db: DbSession,
+    user: CurrentUser,
+    settings: AppSettings,
+    _csrf: CsrfProtected,
+    _rate: MemoryWriteRateLimit,
+) -> MemoryOut:
+    service = MemoryService(db, user=user, settings=settings)
+    item = await service.dispute(memory_id)
+    await db.commit()
+    return _memory_out(item)
+
+
+@router.post("/{memory_id}/reject", response_model=MemoryOut)
+async def reject_memory(
+    memory_id: uuid.UUID,
+    db: DbSession,
+    user: CurrentUser,
+    settings: AppSettings,
+    _csrf: CsrfProtected,
+    _rate: MemoryWriteRateLimit,
+) -> MemoryOut:
+    service = MemoryService(db, user=user, settings=settings)
+    item = await service.reject(memory_id)
+    await db.commit()
+    return _memory_out(item)
+
+
+@router.get("/{memory_id}/versions", response_model=list[MemoryVersionOut])
+async def list_memory_versions(
+    memory_id: uuid.UUID,
+    db: DbSession,
+    user: CurrentUser,
+    settings: AppSettings,
+    include_sensitive: bool = Query(False),
+) -> list[MemoryVersionOut]:
+    service = MemoryService(db, user=user, settings=settings)
+    rows = await service.versions(memory_id, include_sensitive=include_sensitive)
+    if include_sensitive:
+        await db.commit()
+    return [_version_out(row) for row in rows]
+
+
+@router.get("/{memory_id}/links", response_model=list[MemoryLinkOut])
+async def list_memory_links(
+    memory_id: uuid.UUID, db: DbSession, user: CurrentUser, settings: AppSettings
+) -> list[MemoryLinkOut]:
+    service = MemoryService(db, user=user, settings=settings)
+    rows = await service.links(memory_id)
+    return [_link_out(row) for row in rows]
+
+
+@router.post("/{memory_id}/links", response_model=MemoryLinkOut)
+async def create_memory_link(
+    memory_id: uuid.UUID,
+    payload: MemoryLinkCreate,
+    db: DbSession,
+    user: CurrentUser,
+    settings: AppSettings,
+    _csrf: CsrfProtected,
+    _rate: MemoryWriteRateLimit,
+) -> MemoryLinkOut:
+    service = MemoryService(db, user=user, settings=settings)
+    link = await service.link(memory_id, payload.target_id, payload.relation)
+    await db.commit()
+    return _link_out(link)

@@ -64,9 +64,18 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 - Contracts: `scripts/export_openapi.py` (write + `--check`) and committed `packages/contracts/openapi.json`.
 - Tests: 30 new AI unit tests + 20 AI integration tests + extended 50-check live smoke (`scripts/smoke_e2e.py`).
 
+### Added — 2026-12-08 (Phase 4 — Central Memory & Knowledge Intelligence)
+- Database: Alembic `0004_memory` creates `memory` schema (`memory_items`, `memory_versions`, `memory_links`, `memory_conflicts`, `documents`, `document_chunks`) with `vector(384)`, HNSW, and `tsvector` GIN indexes.
+- Memory Service & Search: provenance defaults, near-duplicate rejection (`409 DUPLICATE_MEMORY`), conflict detection, versioned snapshots, sensitivity encryption (`content_enc`), hybrid vector + FTS retrieval, and document ingestion (`.pdf`, `.docx`, `.txt`, `.md`, `.csv`, `.json`) with SHA-256 dedup.
+- Sensitivity & Domain Access Control: `sensitive` rows excluded by default (`403 SENSITIVE_ACCESS_REQUIRED` without `include_sensitive=true`) with audit logging; `domain_scope` cross-domain isolation (`403 DOMAIN_ACCESS_DENIED`).
+- Embedding Provider Switching: `OpenAIEmbeddingProvider` (Matryoshka `dimensions=384`, retry/backoff, timeout, dimension validation), DB-backed switching via `GET/PUT /api/v1/ai/embeddings`, and `POST /api/v1/ai/embeddings/reembed`.
+- Memory API & AI Integration: `/api/v1/memory/*` endpoints, `memory.search` built-in tool, and orchestrator `_memory_context()` untrusted-context injection.
+- Frontend UI: `/memory` explorer dashboard, `/memory/[id]` detail/edit/versions/conflicts view, `/memory/conflicts` side-by-side resolution (`kept_a`, `kept_b`, `merged` with explicit approval, `dismissed`), `/memory/documents` upload + chunk inspector, and `/settings` AI & Embeddings panel.
+- Evaluation & Tests: `scripts/eval_memory.py` + `apps/api/tests/eval/golden_memory.jsonl` (`precision@5=0.950`, `recall@10=1.000`, `MRR=0.956`), backend unit/integration/security tests, `apps/web/tests/memory.test.mjs`, and 64-check `scripts/smoke_e2e.py`.
+
 ### Not yet implemented
-- Phases 4–10: memory, life modules, computer control, integrations, autonomous execution, extra interfaces, production hardening.
-- No external integration is configured; no live third-party API call has been made. Real-key provider verification is blocked on an operator-supplied key.
+- Phases 5–10: life modules, computer control, integrations, autonomous execution, extra interfaces, production hardening.
+- No external integration is configured; no live third-party API call has been made. Real-key LLM and OpenAI embedding verification remains blocked on an operator-supplied key.
 
 ---
 

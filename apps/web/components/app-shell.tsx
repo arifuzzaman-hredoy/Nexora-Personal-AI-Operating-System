@@ -10,6 +10,7 @@ import type { User } from "@/lib/types";
 
 const NAV = [
   { href: "/chat", label: "Chat" },
+  { href: "/memory", label: "Memory" },
   { href: "/dashboard", label: "Dashboard" },
   { href: "/settings", label: "Settings" },
 ];

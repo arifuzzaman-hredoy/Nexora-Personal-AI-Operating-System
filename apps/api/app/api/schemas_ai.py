@@ -259,3 +259,34 @@ class UsageResponse(BaseModel):
     totals_30_days: UsageTotalsOut
     daily_budget_usd: float
     run_budget_usd: float
+
+
+class EmbeddingModelOption(BaseModel):
+    provider: str
+    model: str
+    dimension: int
+    requires_key: bool
+
+
+class EmbeddingConfigOut(BaseModel):
+    provider: str
+    model: str
+    dimension: int
+    openai_configured: bool
+    available_models: list[EmbeddingModelOption]
+    indexed_counts: dict[str, int]
+
+
+class EmbeddingConfigUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    provider: Literal["fake", "openai"]
+    model: str = Field(min_length=1, max_length=120)
+
+
+class EmbeddingReembedOut(BaseModel):
+    provider: str
+    model: str
+    dimension: int
+    memories_updated: int
+    chunks_updated: int

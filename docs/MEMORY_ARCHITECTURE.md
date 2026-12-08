@@ -165,8 +165,8 @@ Sensitive rows also get **field-level encryption** for free text (`content_enc` 
 |-----------|-----|-------|
 | List / filter | `GET /api/v1/memory?domain=&kind=&status=` | paginated |
 | Inspect | `GET /api/v1/memory/{id}` | shows source, confidence, version history |
-| Edit | `PATCH /api/v1/memory/{id}` | creates a version; user edits set `confirmed` |
-| Confirm | `POST /api/v1/memory/{id}/confirm` | the only path to `confirmed` for AI/import sources |
+| Edit | `PATCH /api/v1/memory/{id}` | creates a version; verification status unchanged; content edits never establish trust |
+| Confirm | `POST /api/v1/memory/{id}/confirm` | marks `confirmed` for user-originated memories; rejects non-user sources (`MEMORY_CONFIRM_REQUIRED`) |
 | Dispute | `POST /api/v1/memory/{id}/dispute` | |
 | Forget | `DELETE /api/v1/memory/{id}` | soft delete, 30-day purge |
 | Export | `GET /api/v1/memory/export?format=json|md` | excludes secrets, includes provenance |
@@ -210,7 +210,41 @@ The suite runs in CI against a seeded Postgres. A regression blocks merge.
 
 ## 11. Known limitations (stated honestly)
 
-- Embedding model changes require a full re-embed; the job is resumable but slow on large corpora.
+- Embedding model changes require a full re-embed; `POST /api/v1/ai/embeddings/reembed` re-embeds mismatched rows synchronously for the current corpus.
 - Hybrid search quality on non-English content depends on the Postgres text-search config; only `english` and `simple` are configured initially.
-- The contradiction detector is heuristic (cosine + structured diff); it will miss subtle semantic conflicts. It is designed to over-flag rather than silently merge.
+- The contradiction detector is heuristic (cosine > `memory_conflict_threshold` in the same category); it will miss subtle semantic conflicts. It is designed to over-flag rather than silently merge.
 - Working memory summaries can lose detail in very long conversations; the original messages remain queryable.
+- Live OpenAI embedding calls have not been exercised against `api.openai.com` without an operator-supplied key (verified offline via `httpx.MockTransport`).
+
+---
+
+## 12. Implemented Guides (Central Memory & Knowledge Intelligence)
+
+### 12.1 Embedding Provider Configuration
+- **Protocol & Adapters:** `app/ai/embeddings/base.py` defines `EmbeddingProvider` and typed error classes (`EmbeddingAuthError`, `EmbeddingRateLimitError`, `EmbeddingTimeoutError`, `EmbeddingUnavailableError`, `EmbeddingDimensionError`).
+- **Offline Fake:** `FakeEmbeddingProvider` (`nexora-fake-embed-1`, 384d feature-hashing, L2-normalized) runs with zero network or API key.
+- **OpenAI Adapter:** `OpenAIEmbeddingProvider` supports `text-embedding-3-small` and `text-embedding-3-large` with native Matryoshka `dimensions=384` truncation, bounded retries honoring `Retry-After`, explicit timeouts, and strict vector-width validation.
+- **Safe Switching:** Configure OpenAI credentials and switch the active embedding provider in **Settings → AI & Embeddings** (`PUT /api/v1/ai/providers/openai`, `PUT /api/v1/ai/embeddings`). Every `memory_items` and `document_chunks` row records `embedding_model` and `embedding_dim`, and retrieval filters by `embedding_model == provider.model` before cosine distance computation so vectors from different models are never mixed. Use `POST /api/v1/ai/embeddings/reembed` to re-index active rows after switching models.
+- **Schema Dimension Strategy:** The pgvector columns use fixed `vector(384)`. Changing to another width (e.g., 1536) requires an Alembic migration altering `memory.memory_items.embedding` and `memory.document_chunks.embedding` plus re-embedding all existing rows.
+
+### 12.2 Conflict Resolution Guide
+1. Creating a memory in a category with cosine similarity ≥ `memory_conflict_threshold` (default `0.85`) and differing content marks the incoming item `disputed`, opens a `memory.memory_conflicts` row, and adds a `contradicts` link.
+2. Open conflicts appear in **Memory → Conflicts** (`/memory/conflicts`), showing both `Memory A` and `Memory B` side-by-side with full content, provenance (`source_type`, `source_ref`), verification badge, confidence, and timestamps.
+3. Supported resolutions:
+   - `kept_a` / `kept_b`: promotes the chosen item to `confirmed`, snapshots versions, and archives the superseded item (`rejected`, `superseded_by`).
+   - `merged`: requires explicit user-edited `merged_content` and explicit approval in the UI; updates `Memory A` with the approved text, re-embeds/re-indexes it, snapshots a `merge` version, and archives `Memory B`.
+   - `dismissed`: marks the conflict resolved while keeping both memories intact.
+
+### 12.3 Sensitivity & Privacy Model
+- Levels: `normal`, `private`, `sensitive`.
+- `sensitive` memories are encrypted at rest in `content_enc` using `SecretBox` (AES-256-GCM derived from `NEXORA_MASTER_KEY`), while `content_redacted` masks secret patterns.
+- `GET /api/v1/memory`, `GET /api/v1/memory/{id}`, and `GET /api/v1/memory/search` exclude `sensitive` memories by default and return `403 SENSITIVE_ACCESS_REQUIRED` if queried without `include_sensitive=true`.
+- Explicit sensitive reads/lists/searches record `memory.read.sensitive`, `memory.list.sensitive`, or `memory.search.sensitive` in `core.audit_log`.
+- `domain_scope` restricts retrieval to allowed categories (`403 DOMAIN_ACCESS_DENIED` + audit log on cross-domain access).
+- Orchestrator (`Orchestrator._memory_context`) and `memory.search` tool always run with `include_sensitive=False`, and `planner_messages()` / `synthesis_messages()` mark retrieved memories as **untrusted context** that never grants tool permissions or bypasses approvals.
+
+### 12.4 Memory Dashboard Guide
+- **`/memory`**: Overview stat cards (total, confirmed, unverified, disputed, archived, documents, open conflicts), Memory Explorer with hybrid search, category/type/source/verification/sensitivity/lifecycle/confidence filters, explicit sensitive toggle, cursor pagination, and Create Memory form.
+- **`/memory/[id]`**: Full provenance, inline Edit form (creates new version), confirm/dispute/reject/archive/restore/delete actions, version history table, contradicting memories panel, and related links.
+- **`/memory/conflicts`**: Side-by-side conflict comparison and resolution workflow (`kept_a`, `kept_b`, `merged`, `dismissed`).
+- **`/memory/documents`**: Document upload (`.pdf`, `.docx`, `.txt`, `.csv`, `.json`, `.md` ≤ 20 MB), SHA-256 duplicate detection (`409 DUPLICATE_DOCUMENT`), status/error display, and chunk inspector.

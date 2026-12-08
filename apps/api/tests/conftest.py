@@ -107,6 +107,15 @@ async def _truncate_core_tables() -> None:
                 "RESTART IDENTITY CASCADE"
             )
         )
+        await conn.execute(
+            text("DELETE FROM ai.providers WHERE name = 'embedding_config'")
+        )
+        await conn.execute(
+            text(
+                "UPDATE ai.providers SET api_key_enc = NULL, base_url = NULL, "
+                "notes = NULL, is_enabled = (name = 'fake'), health_status = 'unknown'"
+            )
+        )
 
 
 @pytest.fixture

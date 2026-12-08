@@ -74,7 +74,7 @@ def strip_code_blocks(text: str) -> str:
 def check_links() -> int:
     count = 0
     for md in ROOT.rglob("*.md"):
-        if any(part in {".git", "node_modules", ".venv"} for part in md.parts):
+        if any(part in {".git", "node_modules", ".venv", ".VSCodeCounter"} for part in md.parts):
             continue
         text = strip_code_blocks(md.read_text(encoding="utf-8"))
         for target in LINK_RE.findall(text):
@@ -114,7 +114,7 @@ def check_code_fences() -> int:
     """Every markdown file must have balanced ``` fences, or rendering breaks."""
     count = 0
     for md in ROOT.rglob("*.md"):
-        if any(part in {".git", "node_modules", ".venv"} for part in md.parts):
+        if any(part in {".git", "node_modules", ".venv", ".VSCodeCounter"} for part in md.parts):
             continue
         fences = sum(
             1 for line in md.read_text(encoding="utf-8").splitlines() if line.lstrip().startswith("```")

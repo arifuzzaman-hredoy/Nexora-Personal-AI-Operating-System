@@ -18,7 +18,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.ai.embeddings import EmbeddingProvider, get_embedding_provider
+from app.ai.embeddings import EmbeddingProvider, resolve_embedding_provider
 from app.core.config import Settings
 from app.core.errors import Conflict, ValidationFailed
 from app.core.logging import get_logger, redact
@@ -164,7 +164,7 @@ async def ingest(
     if not filename or len(filename) > 255:
         raise ValidationFailed("Invalid filename")
 
-    provider = provider or get_embedding_provider(settings)
+    provider = provider or await resolve_embedding_provider(db, settings)
     media_type = media_type or media_type_for(filename)
     digest = hashlib.sha256(data).hexdigest()
 

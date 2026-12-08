@@ -326,3 +326,30 @@ GET /system/metrics  → Prometheus text (Phase 10; `ENABLE_METRICS` is false)
 - Public third-party API access.
 - Multi-tenant API keys.
 - WebSocket chat (SSE is sufficient and simpler to secure).
+
+---
+
+## 10. Memory & Embedding Endpoints (Implemented)
+
+All `/api/v1/memory/*` and `/api/v1/ai/embeddings*` routes require an authenticated session cookie; mutating routes require `X-CSRF-Token` and are rate-limited.
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| GET | `/memory/stats` | Overview counts (total, confirmed, unverified, disputed, archived, documents, open_conflicts) |
+| POST | `/memory` | Create memory (provenance defaults, dedup `409 DUPLICATE_MEMORY`, conflict detection) |
+| GET | `/memory` | List memories (cursor pagination, category/kind/source/verification/sensitivity/confidence/status filters; excludes `sensitive` unless `include_sensitive=true`; `domain_scope` enforcement) |
+| GET | `/memory/search` | Hybrid vector + FTS search (`q`, filters, `include_sensitive`, `domain_scope`, `top_k`) |
+| GET | `/memory/{id}` | Retrieve single memory (`403 SENSITIVE_ACCESS_REQUIRED` on `sensitive` without `include_sensitive=true`) |
+| PATCH | `/memory/{id}` | Update memory (writes `memory_versions` snapshot first) |
+| POST | `/memory/{id}/archive` · `/restore` · `/delete` | Lifecycle management (soft or `force=true` purge) |
+| POST | `/memory/{id}/confirm` · `/dispute` · `/reject` | Verification transitions (`confirm` restricted to `source_type='user'`) |
+| GET | `/memory/{id}/versions` | Snapshot history |
+| GET / POST | `/memory/{id}/links` | Relationship links |
+| GET | `/memory/{id}/conflicts` | Conflicts involving this memory |
+| GET | `/memory/conflicts` | List conflicts (`status=open\|resolved`) |
+| POST | `/memory/conflicts/{id}/resolve` | Resolve conflict (`kept_a`, `kept_b`, `merged` requiring `merged_content`, `dismissed`) |
+| POST / GET | `/memory/documents` | Ingest document (`409 DUPLICATE_DOCUMENT` on SHA-256 match) / list documents |
+| GET / DELETE | `/memory/documents/{id}` | Document metadata / delete document + chunks |
+| GET | `/memory/documents/{id}/chunks` | Document chunks with embedding model metadata |
+| GET / PUT | `/ai/embeddings` | Read / switch active embedding provider (`fake` \| `openai`) & model |
+| POST | `/ai/embeddings/reembed` | Re-embed active memories & chunks whose `embedding_model` differs from active provider |

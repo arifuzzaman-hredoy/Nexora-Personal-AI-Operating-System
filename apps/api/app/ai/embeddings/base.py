@@ -19,6 +19,26 @@ class EmbeddingError(Exception):
     """Base class for embedding failures."""
 
 
+class EmbeddingAuthError(EmbeddingError):
+    """Authentication or authorization with the embedding provider failed."""
+
+
+class EmbeddingRateLimitError(EmbeddingError):
+    """The embedding provider rate-limited the request."""
+
+    def __init__(self, message: str, *, retry_after: float | None = None) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+class EmbeddingTimeoutError(EmbeddingError):
+    """The embedding provider timed out."""
+
+
+class EmbeddingUnavailableError(EmbeddingError):
+    """The embedding provider is temporarily unavailable."""
+
+
 class EmbeddingDimensionError(EmbeddingError):
     """The provider returned vectors of the wrong width."""
 

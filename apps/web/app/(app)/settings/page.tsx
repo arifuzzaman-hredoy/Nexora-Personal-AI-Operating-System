@@ -1,21 +1,31 @@
 import { redirect } from "next/navigation";
 
 import { ApiUnreachable } from "@/components/api-unreachable";
+import { AIEmbeddingsPanel } from "@/components/settings/ai-embeddings-panel";
 import { AutonomyPanel } from "@/components/settings/autonomy-panel";
 import { PreferencesForm } from "@/components/settings/preferences-form";
 import { SecurityPanel } from "@/components/settings/security-panel";
 import { SessionsPanel } from "@/components/settings/sessions-panel";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
-import { getServerSession, getServerSessions, getServerSettings } from "@/lib/server";
+import {
+  getServerAIProviders,
+  getServerEmbeddingConfig,
+  getServerSession,
+  getServerSessions,
+  getServerSettings,
+} from "@/lib/server";
 
 export const dynamic = "force-dynamic";
 
 export default async function SettingsPage() {
-  const [settingsResult, sessionsResult, sessionResult] = await Promise.all([
-    getServerSettings(),
-    getServerSessions(),
-    getServerSession(),
-  ]);
+  const [settingsResult, sessionsResult, sessionResult, providersResult, embeddingResult] =
+    await Promise.all([
+      getServerSettings(),
+      getServerSessions(),
+      getServerSession(),
+      getServerAIProviders(),
+      getServerEmbeddingConfig(),
+    ]);
 
   if (!settingsResult.reachable) {
     return <ApiUnreachable />;
@@ -63,6 +73,19 @@ export default async function SettingsPage() {
           </CardBody>
         </Card>
       </div>
+
+      <Card>
+        <CardHeader
+          title="AI & Embeddings"
+          description="Configure provider credentials and switch memory embedding models safely."
+        />
+        <CardBody>
+          <AIEmbeddingsPanel
+            initialProviders={providersResult.data ?? []}
+            initialEmbedding={embeddingResult.data ?? null}
+          />
+        </CardBody>
+      </Card>
 
       <Card>
         <CardHeader title="Sessions" description="Devices currently signed in to this account." />
