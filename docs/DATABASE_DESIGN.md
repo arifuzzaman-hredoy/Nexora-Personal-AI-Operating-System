@@ -1,6 +1,6 @@
 # NEXORA — Database Design
 
-**Engine:** PostgreSQL 17 + pgvector 0.8.7 · **Access:** SQLAlchemy 2.1 async + Alembic · **Status:** Proposed
+**Engine:** PostgreSQL 18 + pgvector 0.8.x (0.8.1 native, 0.8.7 image — ADR-015) · **Access:** SQLAlchemy 2.1 async + Alembic · **Status:** In progress
 
 ---
 

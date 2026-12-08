@@ -2,8 +2,8 @@
 
 **A personal AI operating system — one system, one intelligence, your entire life.**
 
-> **Status: Phase 0 & Phase 1 complete (design). Phase 2 not started.**
-> Nothing in this repository is running yet. This README describes the intended system and the verified design; it does not claim working features.
+> **Status: Phases 0–2 complete. Phase 3 not started.**
+> The API, web shell, authentication, audit log, and database run and are tested on this machine (92 backend tests, 32-check end-to-end smoke). Everything beyond core infrastructure is still design-only — see [Implementation Status](IMPLEMENTATION_STATUS.md) for the evidence.
 
 ---
 
@@ -19,7 +19,7 @@ It is built as a **modular monolith** with one orchestrator and 20 declarative c
 |-------|--------|-----|
 | Backend | Python 3.12 · FastAPI · SQLAlchemy 2.1 · Alembic | Typed, async, mature ecosystem |
 | Frontend | Next.js 16 · React 19 · TypeScript 7 · Tailwind 4 | SSR + typed contracts |
-| Data | PostgreSQL 17 + pgvector 0.8.7 | One store for relational + semantic |
+| Data | PostgreSQL 18 + pgvector 0.8.x | One store for relational + semantic |
 | AI | Provider gateway (OpenAI · Anthropic · Gemini · OpenAI-compatible) | No vendor lock-in, cost-aware fallback |
 | Agents | 1 orchestrator + 20 capability packs | Specialization without 20 runtimes |
 | Automation | APScheduler worker · Playwright · outbound-only local agent | Works on a laptop |
@@ -49,32 +49,49 @@ It is built as a **modular monolith** with one orchestrator and 20 declarative c
 | [Decisions](ARCHITECTURE_DECISIONS.md) | ADRs |
 | [Roadmap TODO](TODO.md) · [Changelog](CHANGELOG.md) | Work tracking |
 
-## Repository layout (planned)
+## Repository layout
 
 ```
 apps/
-  api/            FastAPI backend + worker
-  web/            Next.js dashboard
-  local-agent/    Outbound-only Windows automation agent
+  api/            FastAPI backend (app/, alembic/, tests/, Dockerfile)
+  web/            Next.js dashboard (app/, components/, lib/, Dockerfile)
+  local-agent/    Outbound-only Windows automation agent      (Phase 6)
 packages/
-  contracts/      Generated OpenAPI types + shared schemas
+  contracts/      Generated OpenAPI types + shared schemas    (Phase 3)
 infra/
-  docker/         Dockerfiles, compose, init SQL
+  docker/         Reserved for compose helpers / init SQL
 docs/             Architecture and operations documentation
-scripts/          dev, migrate, seed, backup, verify
+scripts/          setup_postgres_wsl.sh, verify_docs.py
 ```
 
-## Quickstart
+## Quickstart (native, verified on 2026-12-08)
 
-**Not available yet.** The commands below are the target for Phase 2 and will be verified before this section claims they work.
+Prerequisites: WSL2 Ubuntu with Python 3.12 and Node 22 on the Windows host.
 
 ```bash
-# Prerequisite: Docker Desktop running, .env created from .env.example
-docker compose up -d --build
-docker compose exec api alembic upgrade head
-docker compose exec api python -m scripts.seed
-# open http://localhost:3000
+# 1. Database: PostgreSQL 18 + pgvector, role, nexora + nexora_test, extension
+bash scripts/setup_postgres_wsl.sh
+
+# 2. API
+cd apps/api
+uv venv --python 3.12 && source .venv/bin/activate
+uv pip install -e ".[dev]"
+alembic upgrade head
+uvicorn app.main:app --reload --port 8000
+
+# 3. Web (second terminal, repository root)
+npm install
+npm run dev            # http://localhost:3000
 ```
+
+Open `http://localhost:3000` and create the owner account on first run. Secrets live in
+`.env` (copy `.env.example`); the app refuses to start with a missing or short master key.
+
+**Docker Compose** is prepared (`docker compose up -d --build`) but not run here: the Docker
+disk image is on `C:` with ~11.6 GB free. See `docs/DEPLOYMENT_GUIDE.md` §1 before using it.
+
+Tests: `cd apps/api && python -m pytest` (backend, real Postgres) ·
+`npm run typecheck` and `npm run build` (frontend).
 
 ## Principles (enforced, not aspirational)
 

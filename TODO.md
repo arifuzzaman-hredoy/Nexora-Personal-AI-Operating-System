@@ -48,28 +48,36 @@ Legend: `[ ]` open · `[x]` done · `[~]` in progress · `[!]` blocked
 
 ---
 
-## Phase 2 — Core infrastructure
-- [ ] Root `package.json` workspaces + `pyproject.toml`
-- [ ] `apps/api` app factory, lifespan, middleware chain
-- [ ] `core/config.py` (pydantic-settings, fail-fast, `SecretStr`)
-- [ ] `core/db.py` (async engine, session, transaction helper)
-- [ ] `core/logging.py` (JSON logs + secret redaction)
-- [ ] `core/errors.py` (error registry + handlers)
-- [ ] `core/security.py` (Argon2id, token hashing, CSRF, AES-GCM)
-- [ ] Alembic baseline: `users`, `sessions`, `user_settings`, `audit_log`, `idempotency_keys`
-- [ ] Auth endpoints (login, logout, session, reauth)
-- [ ] Session middleware + CSRF enforcement
-- [ ] Rate limiter (token bucket, per-IP + per-session)
-- [ ] Audit service with hash chain
-- [ ] `GET /system/health`, `GET /system/info`
-- [ ] Dockerfiles (api, web) + `docker-compose.yml`
-- [ ] `.env.example` finalized and validated at startup
-- [ ] Next.js shell: login, dashboard, settings, dark/light theme
-- [ ] Typed API client generated from OpenAPI
-- [ ] Backend tests: auth, authz, CSRF, rate limit, audit, health
-- [ ] Frontend tests: login flow, protected route redirect
-- [ ] CI: lint, typecheck, unit, integration, contract
-- [ ] Verification: full quickstart from a clean clone, evidence recorded
+## Phase 2 — Core infrastructure  ✅ complete (2026-12-08)
+- [x] Root `package.json` workspaces + `apps/api/pyproject.toml`
+- [x] `apps/api/app/main.py` app factory, lifespan, middleware chain
+- [x] `core/config.py` (pydantic-settings, fail-fast, `SecretStr`)
+- [x] `db/session.py` (async engine, session factory, `check_database`, UTC connections)
+- [x] `core/logging.py` (JSON logs + secret redaction)
+- [x] `core/errors.py` (error registry + handlers)
+- [x] `core/security.py` (Argon2id, token hashing, CSRF, AES-GCM, RFC 6238 TOTP)
+- [x] Alembic baseline: `users`, `sessions`, `user_settings`, `audit_log`
+- [ ] `idempotency_keys` table — deferred to Phase 3 with the first idempotent mutations
+- [x] Auth endpoints (setup-status, bootstrap, login, logout, logout-all, session, reauth, password, sessions, TOTP)
+- [x] Session handling + CSRF enforcement (dependency on every mutating route, verified by an introspection test)
+- [x] Rate limiter (in-process fixed window, per-IP + per-session) — Redis deferred (ADR-017)
+- [x] Audit service with hash chain + tamper detection + redaction
+- [x] `GET /system/health`, `GET /system/info`, `GET /system/ping`
+- [x] Dockerfiles (api, web) + `docker-compose.yml` — validated with `docker compose config -q`, not run (disk constraint)
+- [x] `.env.example` finalized; startup rejects a missing or short master key
+- [x] Next.js shell: login/first-run, dashboard, settings, dark/light theme, error pages
+- [ ] Typed client generated from OpenAPI — `lib/types.ts` is hand-written for now; generation + drift check in Phase 3
+- [x] Backend tests: auth, authz, CSRF, rate limit, audit, health, settings (92 passing)
+- [~] Frontend tests: covered by a 32-check live HTTP end-to-end script; Playwright journeys in Phase 10
+- [ ] CI pipeline (no remote yet) — local gates: ruff, mypy, pytest, tsc, next build
+- [x] Verification: native quickstart run end to end, evidence in `IMPLEMENTATION_STATUS.md`
+
+## Carried-forward gaps (tracked, not hidden)
+- [ ] ESLint for the web app (typescript-eslint lacks native TS 7 support; use the Next.js documented TS6 alias or wait for upstream)
+- [ ] Playwright chromium suite for first-run, login, settings journeys
+- [ ] OpenAPI export to `packages/contracts` + `openapi-typescript` + drift check
+- [ ] CI workflow file once a remote exists
+- [ ] Move rate limiting to Redis/Postgres before running more than one API worker
 
 ## Phase 3 — Master AI brain
 - [ ] `ai/` provider Protocol + registry

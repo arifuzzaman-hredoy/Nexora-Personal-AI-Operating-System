@@ -121,7 +121,7 @@ Technology/  AI & Automation, Cloud & DevOps, Cyber Security, FDE, Programming, 
 
 | Service | RAM | Disk | Verdict |
 |---------|-----|------|---------|
-| PostgreSQL 17 + pgvector | ~250 MB | ~300 MB + data | ✅ Fits |
+| PostgreSQL 18 + pgvector | ~250 MB | ~300 MB + data | ✅ Fits |
 | FastAPI (uvicorn, 2 workers) | ~200 MB | ~150 MB | ✅ Fits |
 | Next.js dev server | ~600 MB | ~500 MB `node_modules` | ✅ Fits |
 | Redis (optional, Phase 8) | ~50 MB | ~30 MB | ✅ Fits |

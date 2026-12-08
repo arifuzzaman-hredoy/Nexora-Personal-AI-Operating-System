@@ -1,0 +1,79 @@
+# NEXORA — local Docker Compose topology (ADR-010).
+#
+# Prepared and validated, but NOT run on this machine: the Docker disk image
+# lives on C:, which has ~11.6 GB free (see docs/ENVIRONMENT_AUDIT.md). Native
+# development in WSL2 is the default path; this file is the reproducible
+# fallback and the shape a VPS deployment reuses.
+#
+#   cp .env.example .env        # fill POSTGRES_PASSWORD + NEXORA_MASTER_KEY
+#   docker compose up -d --build
+#   docker compose exec api pytest
+#
+# Compose reads .env for interpolation; the api service also receives the file
+# so optional settings (provider keys, budgets) flow through unchanged.
+name: nexora
+
+services:
+  db:
+    image: pgvector/pgvector:0.8.7-pg18
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-nexora}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-nexora}
+      TZ: UTC
+      PGTZ: UTC
+    ports:
+      # Loopback only: the database is never exposed to the LAN.
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      # PostgreSQL 18+ images keep PGDATA under /var/lib/postgresql.
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${POSTGRES_USER:-nexora} -d ${POSTGRES_DB:-nexora}",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    restart: unless-stopped
+
+  api:
+    build:
+      context: ./apps/api
+      dockerfile: Dockerfile
+    env_file:
+      - .env
+    environment:
+      # Inside the network the database is reachable as "db", not 127.0.0.1.
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-nexora}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-nexora}
+      API_PORT: "8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+    restart: unless-stopped
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      HOSTNAME: 0.0.0.0
+      # Server-side rendering and /api rewrites use the Compose service name.
+      API_INTERNAL_URL: http://api:8000
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${WEB_PORT:-3000}:3000"
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+    # Named volume: survives `docker compose down`, deleted only by `down -v`.

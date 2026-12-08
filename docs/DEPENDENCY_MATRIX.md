@@ -10,8 +10,8 @@
 |-----------|---------|--------|--------------------|
 | Node.js | 22.22.x (LTS) | local | Next.js 16 requires ≥ 20.9 |
 | Python (backend) | **3.12** (pinned in image) | Docker | FastAPI/SQLAlchemy require ≥ 3.11; 3.12 has the broadest wheel coverage. Local 3.14 exists but is not the pinned target. |
-| PostgreSQL | **17** | Docker image | 18 exists; 17 chosen for extension/ecosystem maturity |
-| pgvector | **0.8.7** | `pgvector/pgvector:0.8.7-pg17` | HNSW + `vector` type |
+| PostgreSQL | **18** | native 18.7 (WSL) / image | 18 is the native package on Ubuntu 26.04; Compose pins the same major |
+| pgvector | **0.8.1** native · **0.8.7** image | `postgresql-18-pgvector` / `pgvector/pgvector:0.8.7-pg18` | HNSW + `vector` type (ADR-015) |
 | Docker Engine | 29.x | local | Compose v2 syntax |
 | TypeScript | **7.0.2** | npm `latest` | Native compiler. Fallback pin `5.9.3` if any plugin breaks (documented in ADR-009). |
 | Next.js | **16.5.1** | npm `latest` | App Router, React 19 |
@@ -109,8 +109,8 @@ The agent is a **separate venv** so its heavier deps never enter the API image.
 | FastAPI 0.165 + Pydantic 2.14 | ✅ |
 | SQLAlchemy 2.1 + psycopg 3.3 (async) | ✅ |
 | Alembic 1.20 + SQLAlchemy 2.1 | ✅ |
-| pgvector 0.8.7 (server) + pgvector 0.5.1 (python) | ✅ client supports `vector`/`halfvec` |
-| PostgreSQL 17 + pgvector 0.8.7 | ✅ official image |
+| pgvector 0.8.x (server, 0.8.1 native / 0.8.7 image) + pgvector 0.5.1 (python) | ✅ client supports `vector`/`halfvec` |
+| PostgreSQL 18 + pgvector 0.8.x | ✅ native 18.7 verified; image `0.8.7-pg18` |
 | Python 3.12 + all backend pins | ✅ (3.14 not guaranteed for every wheel) |
 
 ---
@@ -136,5 +136,5 @@ Fits in the 26.6 GB free on `G:`. Does **not** fit comfortably on `C:` — see t
 npm view next version
 npm view typescript version
 curl -s https://pypi.org/pypi/fastapi/json | jq -r .info.version
-docker manifest inspect pgvector/pgvector:0.8.7-pg17 > /dev/null && echo ok
+docker manifest inspect pgvector/pgvector:0.8.7-pg18 > /dev/null && echo ok
 ```

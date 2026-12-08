@@ -1,0 +1,27 @@
+# Build context: repository root (web image).
+.git
+.gitattributes
+node_modules
+**/node_modules
+.next
+**/.next
+.venv
+**/.venv
+__pycache__
+**/__pycache__
+.pytest_cache
+.mypy_cache
+.ruff_cache
+.env
+.env.*
+!.env.example
+data
+backups
+logs
+tmp
+*.log
+coverage.xml
+htmlcov
+dist
+build
+*.tsbuildinfo

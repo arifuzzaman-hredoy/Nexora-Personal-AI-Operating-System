@@ -147,3 +147,40 @@ Format: `ADR-NNN · Title · Status · Date`. Status: `accepted` | `proposed` | 
 **Decision.** These domains default to `local_only` sync policy, deny-by-default scopes, and AES-GCM field encryption for free text.
 
 **Consequences.** Cloud sync of these domains requires an explicit opt-in plus a new ADR covering the transport and key management.
+
+---
+
+## ADR-015 — Native runtime: PostgreSQL 18 + pgvector 0.8.1
+**Status:** accepted · **2026-12-08**
+
+**Context.** Phase 2 was planned against PostgreSQL 17 + pgvector 0.8.7, which is what `pgvector/pgvector:0.8.7-pg17` ships. This machine has no room for the Docker image (see `docs/ENVIRONMENT_AUDIT.md`), so development runs natively in WSL2 Ubuntu, where Ubuntu 26.04 provides `postgresql-18` and `postgresql-18-pgvector` 0.8.1.
+
+**Decision.** Development and tests run on native PostgreSQL 18.7 + pgvector 0.8.1. Docker Compose uses `pgvector/pgvector:0.8.7-pg18`, keeping the major version aligned. Migrations and queries may use only features present in both (pgvector 0.8.x, HNSW, `halfvec`, `vector`; no 0.9-only functions).
+
+**Consequences.** Both paths are PostgreSQL 18, so SQL and extension behaviour match; only the pgvector patch level differs (0.8.1 native, 0.8.7 in the image). `docs/DEPENDENCY_MATRIX.md`, `docs/DATABASE_DESIGN.md`, and `docs/DEPLOYMENT_GUIDE.md` are updated to say so. Upgrading the native pgvector package is a distro action, not a repo change.
+
+**Alternatives rejected.** Installing PostgreSQL 17 from a third-party repository on WSL (extra APT surface, no functional gain); moving the Docker disk image to `G:` without approval.
+
+---
+
+## ADR-016 — Browser uses the Next.js origin; `/api` is rewritten to FastAPI
+**Status:** accepted · **2026-12-08**
+
+**Context.** The session cookie is `HttpOnly` + `SameSite=Lax` (ADR-006). A browser calling `http://127.0.0.1:8000` directly from a page served at `http://localhost:3000` is cross-origin, which drops the cookie and forces CORS plus a second origin in the cookie policy.
+
+**Decision.** The browser only ever calls its own origin. `apps/web/next.config.ts` rewrites `/api/:path*` to `${API_INTERNAL_URL}/api/:path*` (default `http://127.0.0.1:8000`), and server components fetch `API_INTERNAL_URL` directly, forwarding the incoming cookie. The client bundle therefore has no absolute API URL, and `lib/api.ts` uses same-origin paths.
+
+**Consequences.** Cookies stay same-origin, CORS is unnecessary in the browser, and CSRF defence is meaningful because the token can live in the response body. The proxy must not strip `X-CSRF-Token`; Compose sets `API_INTERNAL_URL=http://api:8000`. Running the API on a different port requires updating that variable, not the frontend code.
+
+**Alternatives rejected.** `SameSite=None` cookies with CORS (weaker CSRF posture, more config); storing the session token in `localStorage` (XSS-exfiltratable).
+
+---
+
+## ADR-017 — Rate limiting is in-process for Phase 2
+**Status:** accepted · **2026-12-08**
+
+**Context.** The API runs as a single uvicorn process on one laptop. A distributed limiter needs Redis, which costs memory and an extra service to keep alive.
+
+**Decision.** Fixed-window counters live in an `asyncio`-safe in-process store (`app/core/rate_limit.py`), keyed by bucket + IP for login and by session for authenticated buckets. Limits are documented in `docs/API_SPECIFICATION.md`.
+
+**Consequences.** Correct for the current single-worker deployment and restart-resets counters, which is acceptable for local use. If the deployment ever runs more than one worker or replica, the limiter must move to Redis or Postgres **before** it is relied on; this is recorded as a Phase 10 task, not a silent limitation.

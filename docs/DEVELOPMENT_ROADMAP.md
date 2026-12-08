@@ -1,6 +1,6 @@
 # NEXORA — Development Roadmap
 
-**Status:** Phase 0 and Phase 1 complete on paper. Phase 2 not started.
+**Status:** Phases 0–2 complete; Phase 3 next. Phase 2 exit criteria were verified on 2026-12-08 (see `IMPLEMENTATION_STATUS.md`).
 **Estimation basis:** one developer, part-time (~20 h/week), production-quality bar, no pre-built scaffolding.
 
 ---

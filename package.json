@@ -1,0 +1,19 @@
+{
+  "name": "nexora",
+  "version": "0.1.0",
+  "private": true,
+  "description": "NEXORA — Personal AI Operating System (monorepo root)",
+  "workspaces": [
+    "apps/web"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace @nexora/web",
+    "build": "npm run build --workspace @nexora/web",
+    "start": "npm run start --workspace @nexora/web",
+    "typecheck": "npm run typecheck --workspace @nexora/web",
+    "lint": "npm run lint --workspace @nexora/web"
+  },
+  "engines": {
+    "node": ">=20.9"
+  }
+}

@@ -1,0 +1,38 @@
+import { cookies } from "next/headers";
+
+import type {
+  HealthResponse,
+  SessionResponse,
+  SettingsResponse,
+  SetupStatus,
+} from "./types";
+
+// Server-to-server calls go straight to the API, forwarding the cookie that
+// the browser sent to the Next.js origin (the /api rewrite path is browser-facing).
+const SERVER_API_URL = process.env.API_INTERNAL_URL ?? "http://127.0.0.1:8000";
+
+type ServerResult<T> =
+  | { data: T | null; reachable: true }
+  | { data: null; reachable: false };
+
+export async function serverGet<T>(path: string): Promise<ServerResult<T>> {
+  const cookieStore = await cookies();
+  try {
+    const response = await fetch(`${SERVER_API_URL}${path}`, {
+      headers: { cookie: cookieStore.toString(), accept: "application/json" },
+      cache: "no-store",
+    });
+    if (!response.ok) {
+      return { data: null, reachable: true };
+    }
+    return { data: (await response.json()) as T, reachable: true };
+  } catch {
+    return { data: null, reachable: false };
+  }
+}
+
+export const getServerSession = () => serverGet<SessionResponse>("/api/v1/auth/session");
+export const getServerHealth = () => serverGet<HealthResponse>("/api/v1/system/health");
+export const getServerSettings = () => serverGet<SettingsResponse>("/api/v1/settings");
+export const getServerSessions = () => serverGet<import("./types").SessionInfo[]>("/api/v1/auth/sessions");
+export const getSetupStatus = () => serverGet<SetupStatus>("/api/v1/auth/setup-status");

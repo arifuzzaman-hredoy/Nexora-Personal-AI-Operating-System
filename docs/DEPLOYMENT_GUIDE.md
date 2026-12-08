@@ -56,12 +56,17 @@ docker compose up -d --build
 docker compose ps
 ```
 
-### 2.2 Migrations and seed
+### 2.2 Migrations
 
 ```bash
+# Applied automatically by the api entrypoint on start (RUN_MIGRATIONS=0 disables it).
+# Run manually to inspect or repair:
 docker compose exec api alembic upgrade head
-docker compose exec api python -m scripts.seed
+docker compose exec api alembic current
 ```
+
+There is no seed script: the first-run screen creates the single owner account, and
+preference rows are created on demand. No demo data is inserted into a real database.
 
 ### 2.3 First login
 
@@ -84,34 +89,48 @@ docker compose down -v              # stop and DELETE data (asks for confirmatio
 
 ## 3. Native development (no Docker for the app)
 
-Useful when Docker is unavailable or for fast iteration. **Requires a running Postgres** (Docker container is fine: `docker compose up -d db`).
+Two supported variants. In both, the browser only talks to the Next.js origin and `/api/*` is proxied to FastAPI (ADR-016), so no CORS setup is needed.
 
-**WSL Ubuntu:**
+### 3.1 Backend + Postgres in WSL2, frontend on Windows (verified path)
+
+This is what Phase 2 was built and tested on: native PostgreSQL keeps the Docker disk image untouched (see the note in §1).
 
 ```bash
-cd /mnt/g/My\ Skill\ Learn\ Plan/Technology/FDE/apps/api
+# One-time, idempotent: installs PostgreSQL 18 + pgvector, creates the role,
+# both databases, and enables the vector extension.
+bash scripts/setup_postgres_wsl.sh
 
-# Install uv once (user-local, no sudo)
-curl -LsSf https://astral.sh/uv/install.sh | sh
-
-uv venv --python 3.12
-source .venv/bin/activate
+cd apps/api
+uv venv --python 3.12 && source .venv/bin/activate
 uv pip install -e ".[dev]"
-
-cp ../../.env.example ../../.env    # then edit DATABASE_URL to 127.0.0.1
 alembic upgrade head
 uvicorn app.main:app --reload --port 8000
 ```
 
-**Second terminal (web):**
+```powershell
+# Second terminal, Windows, repository root
+npm install
+npm run dev        # http://localhost:3000
+```
+
+`apps/web` defaults `API_INTERNAL_URL` to `http://127.0.0.1:8000`, and WSL forwards loopback, so nothing else needs configuring. If port 3000 is occupied, run `$env:PORT=3002; npm run dev`.
+
+### 3.2 Everything inside WSL
+
+```bash
+cd /mnt/g/My\ Skill\ Learn\ Plan/Technology/FDE/apps/api
+source .venv/bin/activate
+uvicorn app.main:app --reload --port 8000
+```
 
 ```bash
 cd /mnt/g/My\ Skill\ Learn\ Plan/Technology/FDE
 npm install
-npm run dev --workspace apps/web
+npm run dev
 ```
 
 > Windows-native Python is **not** the recommended path (3.14 is too new for a few pinned wheels). Use WSL or Docker.
+> Backend tests run from `apps/api` with `python -m pytest` and use `<POSTGRES_DB>_test`; they refuse to run against the development database.
 
 ---
 
@@ -138,19 +157,24 @@ npm run dev --workspace apps/web
 ## 5. Docker Compose topology
 
 ```yaml
+# docker-compose.yml (repository root) — validated with `docker compose config`
 services:
-  db:      pgvector/pgvector:0.8.7-pg17   # 127.0.0.1:5432 only
-  api:     build ./apps/api               # 127.0.0.1:8000, depends_on db healthy
-  worker:  build ./apps/api (cmd: worker) # no published ports
-  web:     build ./apps/web               # 127.0.0.1:3000
+  db:      pgvector/pgvector:0.8.7-pg18      # 127.0.0.1:5432 only
+  api:     build ./apps/api                  # 127.0.0.1:8000, depends_on db healthy
+  web:     build . (apps/web/Dockerfile)     # 127.0.0.1:3000, depends_on api healthy
 volumes:
   pgdata:  # named volume, backed up nightly
 ```
 
 - No service publishes to `0.0.0.0` by default.
-- Containers run as non-root.
-- `api` and `worker` share an image, different entrypoints.
-- Healthchecks: `pg_isready`, `GET /system/health`.
+- Containers run as non-root (`nexora`, uid 10001).
+- The `api` image runs `alembic upgrade head` in its entrypoint before uvicorn, so
+  `docker compose up -d` is a single command; `RUN_MIGRATIONS=0` disables it.
+- No `worker` service yet: there is no job runner until Phase 3, and an idle
+  container would only consume memory. It reuses the `api` image when it lands.
+- Healthchecks: `pg_isready`, `GET /api/v1/system/ping` in both app images.
+- Verified on 2026-12-08 with `docker compose config -q` (daemon not started, per
+  the disk constraint above); native WSL2 development is the path that was run.
 
 ---
 

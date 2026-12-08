@@ -68,16 +68,19 @@ Headers: `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`.
 
 | Method | Path | Body | Result |
 |--------|------|------|--------|
-| POST | `/auth/login` | `{email, password}` | sets session cookie; returns `{user, csrf_token}` |
-| POST | `/auth/logout` | — | revokes session |
-| POST | `/auth/logout-all` | — | revokes all sessions |
-| GET | `/auth/session` | — | `{user, mode, csrf_token}` |
-| POST | `/auth/reauth` | `{password, totp?}` | `{reauth_token, expires_at}` (5 min) |
-| POST | `/auth/totp/setup` | — | `{secret, otpauth_url}` (once) |
+| GET | `/auth/setup-status` | — | `{setup_completed}` — the only unauthenticated read besides health/ping |
+| POST | `/auth/bootstrap` | `{email, password}` | creates the single owner and starts a session; `409` once an owner exists |
+| POST | `/auth/login` | `{email, password, totp_code?}` | sets session cookie; returns `{user, csrf_token, mode}` |
+| POST | `/auth/logout` | — | revokes the current session (`204`) |
+| POST | `/auth/logout-all` | — | revokes every session of the user |
+| GET | `/auth/session` | — | `{user, mode, csrf_token, expires_at}` |
+| POST | `/auth/reauth` | `{password, totp_code?}` | `{reauth_token, expires_at}` (5 min) |
+| POST | `/auth/totp/setup` | — | `{secret, otpauth_url}` (shown once; not yet enabled) |
 | POST | `/auth/totp/enable` | `{code}` | `{enabled: true}` |
-| POST | `/auth/password` | `{current, new}` | `204` |
-| GET | `/auth/sessions` | — | list active sessions |
-| DELETE | `/auth/sessions/{id}` | — | revoke one |
+| POST | `/auth/totp/disable` | `{password, totp_code?}` | `{enabled: false}` |
+| POST | `/auth/password` | `{current_password, new_password}` | `204`; revokes other sessions |
+| GET | `/auth/sessions` | — | list active sessions (id, created, last seen, ip, user agent) |
+| DELETE | `/auth/sessions/{id}` | — | revoke one session (`204`) |
 
 ```http
 POST /api/v1/auth/login
@@ -178,7 +181,7 @@ All follow the same CRUD shape: `GET /{resource}` (filters + cursor), `POST /{re
 | Memory | `/memory` | `domain`, `kind`, `status`; `/confirm`, `/dispute`, `/export`, `/import` |
 | Reports | `/reports` | `POST /reports/generate {type, period}`; `GET /reports/{id}/export?format=md|json` |
 | Automation | `/automations`, `/jobs` | `POST /automations/{id}/run-now`, `/pause` |
-| Settings | `/settings` | typed key/value; `GET /settings/providers` returns masked keys |
+| Settings | `/settings` (implemented: `GET`, `PATCH`, `/settings/autonomy/pause`, `/settings/autonomy/resume`) | typed preference object, not arbitrary key/value |
 | Devices | `/devices` | `POST /devices/pair/start`, `/pair/confirm`, `DELETE /devices/{id}` |
 | Audit | `/audit` | `actor`, `action`, `from`, `to`; read-only |
 | System | `/system/health`, `/system/info`, `/system/metrics` | |
@@ -268,9 +271,13 @@ Webhook handlers must be idempotent (dedupe by delivery ID) and must never trust
 ## 7. Health and system
 
 ```http
-GET /system/health   → 200 {"status":"ok","db":"ok","worker":"ok","version":"0.1.0"}
-GET /system/info     → {"version","commit","built_at","features":{…},"deployment_scope":"local"}
-GET /system/metrics  → Prometheus text (if metrics enabled)
+GET /system/health   → 200 {"status":"ok","version":"0.1.0","environment":"development",
+                             "uptime_seconds":19.3,
+                             "dependencies":{"database":{"status":"ok","detail":"PostgreSQL 18.7 …"},
+                                             "pgvector":{"status":"ok","detail":"v0.8.1"}}}
+GET /system/info     → {"version","environment","deployment_scope","features":{…}}
+GET /system/ping     → {"status":"ok","app":"NEXORA"}   (liveness; excluded from OpenAPI)
+GET /system/metrics  → Prometheus text (Phase 10; `ENABLE_METRICS` is false)
 ```
 
 `/system/health` returns `503` with per-dependency detail when any critical dependency is down. It never returns stack traces or secrets.

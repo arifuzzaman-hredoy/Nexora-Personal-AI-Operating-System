@@ -1,0 +1,120 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --color-canvas: #f5f6f7;
+  --color-surface: #ffffff;
+  --color-elevated: #fbfbfc;
+  --color-line: #e2e6e8;
+  --color-ink: #14191b;
+  --color-muted: #5d696e;
+  --color-accent: #1f5f54;
+  --color-accent-hover: #184b42;
+  --color-accent-soft: #e7f0ed;
+  --color-danger: #a13b32;
+  --color-danger-soft: #fbeceb;
+  --color-warn: #8a6417;
+  --color-warn-soft: #fbf3e3;
+  --color-ok: #2c6e49;
+  --color-ok-soft: #e9f3ec;
+
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue",
+    Arial, sans-serif;
+  --font-mono: ui-monospace, "Cascadia Code", "SF Mono", Menlo, Consolas, monospace;
+
+  --radius-card: 0.75rem;
+}
+
+:root {
+  color-scheme: light;
+}
+
+.dark {
+  color-scheme: dark;
+  --color-canvas: #0c1012;
+  --color-surface: #12181b;
+  --color-elevated: #161d21;
+  --color-line: #232c31;
+  --color-ink: #e7ecee;
+  --color-muted: #97a4a9;
+  --color-accent: #4fa894;
+  --color-accent-hover: #63bda8;
+  --color-accent-soft: #16302b;
+  --color-danger: #e07a70;
+  --color-danger-soft: #2a1917;
+  --color-warn: #d8ae5c;
+  --color-warn-soft: #2a2214;
+  --color-ok: #79c194;
+  --color-ok-soft: #14251a;
+}
+
+@layer base {
+  * {
+    border-color: var(--color-line);
+  }
+
+  html {
+    -webkit-text-size-adjust: 100%;
+  }
+
+  body {
+    background-color: var(--color-canvas);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  ::selection {
+    background: var(--color-accent-soft);
+    color: var(--color-ink);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+}
+
+@layer components {
+  .card {
+    background-color: var(--color-surface);
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-card);
+  }
+
+  .label {
+    display: block;
+    font-size: 0.8125rem;
+    font-weight: 550;
+    color: var(--color-muted);
+    margin-bottom: 0.375rem;
+  }
+
+  .input {
+    width: 100%;
+    border-radius: 0.5rem;
+    border: 1px solid var(--color-line);
+    background-color: var(--color-surface);
+    padding: 0.5rem 0.75rem;
+    font-size: 0.875rem;
+    color: var(--color-ink);
+  }
+
+  .input::placeholder {
+    color: var(--color-muted);
+  }
+
+  .input:disabled {
+    opacity: 0.6;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
