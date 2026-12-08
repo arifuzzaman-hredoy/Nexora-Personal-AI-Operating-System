@@ -35,7 +35,11 @@ async def transcribe(
 ) -> dict:
     data = await audio.read()
     result = await voice_service.transcribe(
-        db, settings=settings, audio=data, filename=audio.filename or "audio.webm", language=language
+        db,
+        settings=settings,
+        audio=data,
+        filename=audio.filename or "audio.webm",
+        language=language,
     )
     await audit.record(
         db, actor_type="user", actor_id=audit_actor(user), action="voice.transcribe",

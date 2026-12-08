@@ -68,7 +68,7 @@ async def unlink(
 
 
 @router.post("/webhook")
-async def webhook(
+async def telegram_webhook(
     request: Request,
     response: Response,
     db: DbSession,

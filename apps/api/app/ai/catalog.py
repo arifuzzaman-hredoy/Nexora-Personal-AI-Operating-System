@@ -278,7 +278,10 @@ MODEL_CATALOG: dict[str, list[dict[str, Any]]] = {
             "billing": "free_local",
             "hosting": "local",
             "is_enabled": True,
-            "quota_note": "CPU-sized for 6-core/15 GB host; download ~2 GB. Not installed by default.",
+            "quota_note": (
+                "CPU-sized for 6-core/15 GB host; download ~2 GB. "
+                "Not installed by default."
+            ),
         },
         {
             "model_id": "qwen2.5-coder:7b",
@@ -316,7 +319,11 @@ MODEL_CATALOG: dict[str, list[dict[str, Any]]] = {
 CATALOG_META: dict[str, Any] = {
     "catalog": "nexora-phase6-2026-12",
     "pricing": "unset",
-    "note": "Capabilities are conservative defaults; free-tier status is unverified until a live key test stamps last_verified_at. Set prices before relying on cost budgets.",
+    "note": (
+        "Capabilities are conservative defaults; free-tier status is unverified "
+        "until a live key test stamps last_verified_at. Set prices before "
+        "relying on cost budgets."
+    ),
 }
 
 

@@ -16,7 +16,6 @@ import io
 import wave
 from typing import Any
 
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import DependencyUnavailable, ValidationFailed

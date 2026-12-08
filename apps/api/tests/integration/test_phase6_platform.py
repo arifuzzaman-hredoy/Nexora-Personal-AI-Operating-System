@@ -8,7 +8,7 @@ Live-provider claims are never made here: hosted free-tier models stay
 from __future__ import annotations
 
 import base64
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from httpx import AsyncClient
@@ -42,7 +42,7 @@ def _model(provider: str, model_id: str, *, billing="unknown", verified=False, *
         tier=kw.pop("tier", "standard"),
         billing=billing,
         hosting=kw.pop("hosting", "hosted"),
-        last_verified_at=datetime.now(timezone.utc) if verified else None,
+        last_verified_at=datetime.now(UTC) if verified else None,
         **kw,
     )
 
@@ -306,7 +306,7 @@ async def test_devices_require_auth(client: AsyncClient) -> None:
 async def test_notification_quiet_hours_and_delivery_blocking(
     client: AsyncClient, owner: dict
 ) -> None:
-    # Enable telegram channel + always-on quiet window (00:00–23:59 UTC).
+    # Enable telegram channel + always-on quiet window (00:00-23:59 UTC).
     prefs = await client.put(
         "/api/v1/notifications/preferences",
         headers=owner["headers"],
@@ -386,7 +386,9 @@ async def test_telegram_link_flow_and_unlinked_refusal(db, owner: dict) -> None:
     )
     assert link.user_id == user_id and link.revoked_at is None
     # Codes are single-use.
-    with pytest.raises(Exception):
+    from app.core.errors import ValidationFailed
+
+    with pytest.raises(ValidationFailed):
         await telegram_service.redeem_link_code(
             db, code=code, telegram_user_id=999999, chat_id=999999, username="x"
         )

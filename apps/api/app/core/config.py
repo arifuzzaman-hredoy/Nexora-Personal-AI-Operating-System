@@ -73,8 +73,8 @@ class Settings(BaseSettings):
     # ---- Phase 6 platform (Telegram credentials; voice provider selection) ----
     # Bot token may alternatively be stored encrypted as an integration
     # connection; the env value is the webhook deployment fallback.
-    telegram_bot_token: SecretStr = Field("", alias="TELEGRAM_BOT_TOKEN")
-    telegram_webhook_secret: SecretStr = Field("", alias="TELEGRAM_WEBHOOK_SECRET")
+    telegram_bot_token: SecretStr = Field(SecretStr(""), alias="TELEGRAM_BOT_TOKEN")
+    telegram_webhook_secret: SecretStr = Field(SecretStr(""), alias="TELEGRAM_WEBHOOK_SECRET")
     voice_provider_mode: Literal["auto", "fake", "live"] = Field(
         "auto", alias="VOICE_PROVIDER_MODE"
     )

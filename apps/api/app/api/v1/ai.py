@@ -987,16 +987,18 @@ async def discover_models(
             resp = await client.get(f"{base}/models", headers=headers)
             resp.raise_for_status()
             data = resp.json()
-    except Exception as exc:  # noqa: BLE001 - surfaced as honest blocked status
+    except Exception as exc:
         return {"status": "blocked", "error": type(exc).__name__, "created": 0, "seen": 0}
-    raw = data.get("data") if isinstance(data, dict) else None
-    if not isinstance(raw, list):
-        raw = data.get("models") if isinstance(data, dict) else []
+    raw_data: Any = data.get("data") if isinstance(data, dict) else None
+    if not isinstance(raw_data, list):
+        raw_data = data.get("models") if isinstance(data, dict) else []
+    entries: list[Any] = raw_data if isinstance(raw_data, list) else []
+    seen = len(entries)
     existing = set(
         (await db.scalars(select(AIModel.model_id).where(AIModel.provider_name == name))).all()
     )
     created = 0
-    for entry in raw[:100]:
+    for entry in entries[:100]:
         if not isinstance(entry, dict):
             continue
         mid = str(entry.get("id") or entry.get("name") or "")
@@ -1032,10 +1034,10 @@ async def discover_models(
         target_type="ai_provider",
         target_id=name,
         level=2,
-        meta={"created": created, "seen": len(raw) if isinstance(raw, list) else 0},
+        meta={"created": created, "seen": seen},
     )
     await db.commit()
-    return {"status": "ok", "created": created, "seen": len(raw) if isinstance(raw, list) else 0}
+    return {"status": "ok", "created": created, "seen": seen}
 
 
 async def _live_route_for_model(
@@ -1119,7 +1121,7 @@ async def verify_model(
 _BENCH_CASES: tuple[tuple[str, str, str], ...] = (
     ("math", "What is 17 + 25? Answer with only the number.", "42"),
     ("json", 'Return exactly this JSON object: {"ok": true}', '"ok"'),
-    ("bangla", "বাংলায় উত্তর দিন: ২ + ২ = কত?", "৪"),
+    ("bangla", "বাংলায় উত্তর দিন: ২ + ২ = কত?", "৪"),  # noqa: RUF001 - intentional Bengali digit needle
     ("code", "Write a Python function that returns the square of its argument. Code only.", "def"),
 )
 
@@ -1168,7 +1170,7 @@ async def benchmark_model(
             passed_count += int(ok)
         except ProviderError as exc:
             detail["cases"][case_id] = {"passed": False, "error": exc.code}
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             detail["cases"][case_id] = {"passed": False, "error": type(exc).__name__}
     latency = int((_time.perf_counter() - started) * 1000)
     score = round(passed_count / len(_BENCH_CASES), 4)
@@ -1246,7 +1248,13 @@ async def list_agent_assignments(db: DbSession, user: CurrentUser) -> list[Agent
             )
         else:
             out.append(existing)
-    return [x if isinstance(x, AgentAssignmentOut) else AgentAssignmentOut.model_validate(x) for x in out]  # type: ignore[return-value]
+    result: list[AgentAssignmentOut] = []
+    for item in out:
+        if isinstance(item, AgentAssignmentOut):
+            result.append(item)
+        else:
+            result.append(AgentAssignmentOut.model_validate(item))
+    return result
 
 
 @router.put("/ai/agent-models/{role}", response_model=AgentAssignmentOut)

@@ -16,8 +16,12 @@ from fastapi.routing import APIRoute
 MUTATING_METHODS = {"POST", "PATCH", "PUT", "DELETE"}
 
 # These routes legitimately have no session yet (they create one), or are liveness.
-EXEMPT_ENDPOINTS = {"login", "bootstrap_owner"}
-PUBLIC_ENDPOINTS = {"root", "health", "info", "ping", "setup_status"}
+# telegram_webhook (Phase 6): authenticated by the Telegram secret-token header
+# instead of a session (fail-closed 401/503); it must never accept session auth.
+EXEMPT_ENDPOINTS = {"login", "bootstrap_owner", "telegram_webhook"}
+# readiness mirrors health: unauthenticated probes must reach it; it exposes
+# only version/status aggregates, no user data.
+PUBLIC_ENDPOINTS = {"root", "health", "info", "ping", "setup_status", "readiness"}
 
 
 def _iter_api_routes(routes) -> Iterator[APIRoute]:

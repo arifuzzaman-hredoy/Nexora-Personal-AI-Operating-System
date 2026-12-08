@@ -167,7 +167,7 @@ class ProviderRegistry:
             return OpenAICompatibleProvider(api_key, base_url=row.base_url, timeout=timeout)
         builder = COMPAT_BUILDERS.get(row.name)
         if builder is not None:
-            return builder(api_key, base_url=row.base_url, timeout=timeout)  # type: ignore[operator]
+            return builder(api_key, base_url=row.base_url, timeout=timeout)
         logger.warning("provider_unknown", provider=row.name)
         return None
 
@@ -215,9 +215,7 @@ class ProviderRegistry:
                 return False
             if needs_reasoning and not model.supports_reasoning:
                 return False
-            if needs_audio and not model.supports_audio:
-                return False
-            return True
+            return not (needs_audio and not model.supports_audio)
 
         fitted = [route for route in candidates if capable(route)]
         if fitted:
@@ -229,7 +227,7 @@ class ProviderRegistry:
             name = route.model.qualified_name
             return requested in {name, route.model.model_id}
 
-        def sort_key(route: Route):
+        def sort_key(route: Route) -> tuple[int, int, int, int, str]:
             return (
                 0 if matches(route) else 1,
                 chain_rank.get(route.model.qualified_name, len(chain_rank) + 1),

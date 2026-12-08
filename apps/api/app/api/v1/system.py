@@ -5,7 +5,6 @@ from __future__ import annotations
 import time
 
 from fastapi import APIRouter, Request, Response, status
-
 from fastapi.responses import PlainTextResponse
 
 from app.api.deps import AppSettings, CurrentUser

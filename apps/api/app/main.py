@@ -67,7 +67,7 @@ def create_app() -> FastAPI:
         openapi_url=None if settings.is_production else "/api/v1/openapi.json",
     )
     app.state.metrics_requests_total = 0
-    app.state.metrics_by_status: dict[str, int] = {}
+    app.state.metrics_by_status = {}
 
     app.add_middleware(
         CORSMiddleware,

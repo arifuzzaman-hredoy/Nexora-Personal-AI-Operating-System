@@ -11,43 +11,45 @@ prompts never leave the machine (binary absent on this host until installed).
 
 from __future__ import annotations
 
+from typing import Any
+
 from app.ai.providers.openai import OpenAICompatibleProvider
 
 
-class GroqProvider(OpenAICompatibleProvider):
+class _CompatBase(OpenAICompatibleProvider):
+    """Shared constructor: vendor default base URL, overridable per-row."""
+
+    default_base_url = ""
+
+    def __init__(
+        self,
+        api_key: str,
+        *,
+        base_url: str | None = None,
+        timeout: float = 60.0,
+        transport: Any = None,
+    ) -> None:
+        super().__init__(
+            api_key,
+            base_url=base_url or self.default_base_url,
+            timeout=timeout,
+            transport=transport,
+        )
+
+
+class GroqProvider(_CompatBase):
     name = "groq"
-
-    def __init__(self, api_key: str, *, base_url: str | None = None, timeout: float = 60.0, transport=None) -> None:  # type: ignore[no-untyped-def]
-        super().__init__(
-            api_key,
-            base_url=base_url or "https://api.groq.com/openai/v1",
-            timeout=timeout,
-            transport=transport,
-        )
+    default_base_url = "https://api.groq.com/openai/v1"
 
 
-class CerebrasProvider(OpenAICompatibleProvider):
+class CerebrasProvider(_CompatBase):
     name = "cerebras"
-
-    def __init__(self, api_key: str, *, base_url: str | None = None, timeout: float = 60.0, transport=None) -> None:  # type: ignore[no-untyped-def]
-        super().__init__(
-            api_key,
-            base_url=base_url or "https://api.cerebras.ai/v1",
-            timeout=timeout,
-            transport=transport,
-        )
+    default_base_url = "https://api.cerebras.ai/v1"
 
 
-class OpenRouterProvider(OpenAICompatibleProvider):
+class OpenRouterProvider(_CompatBase):
     name = "openrouter"
-
-    def __init__(self, api_key: str, *, base_url: str | None = None, timeout: float = 60.0, transport=None) -> None:  # type: ignore[no-untyped-def]
-        super().__init__(
-            api_key,
-            base_url=base_url or "https://openrouter.ai/api/v1",
-            timeout=timeout,
-            transport=transport,
-        )
+    default_base_url = "https://openrouter.ai/api/v1"
 
     def _headers(self) -> dict[str, str]:  # attribution headers recommended by OpenRouter
         headers = super()._headers()
@@ -56,40 +58,19 @@ class OpenRouterProvider(OpenAICompatibleProvider):
         return headers
 
 
-class HuggingFaceProvider(OpenAICompatibleProvider):
+class HuggingFaceProvider(_CompatBase):
     name = "huggingface"
-
-    def __init__(self, api_key: str, *, base_url: str | None = None, timeout: float = 60.0, transport=None) -> None:  # type: ignore[no-untyped-def]
-        super().__init__(
-            api_key,
-            base_url=base_url or "https://router.huggingface.co/v1",
-            timeout=timeout,
-            transport=transport,
-        )
+    default_base_url = "https://router.huggingface.co/v1"
 
 
-class GitHubModelsProvider(OpenAICompatibleProvider):
+class GitHubModelsProvider(_CompatBase):
     name = "github_models"
-
-    def __init__(self, api_key: str, *, base_url: str | None = None, timeout: float = 60.0, transport=None) -> None:  # type: ignore[no-untyped-def]
-        super().__init__(
-            api_key,
-            base_url=base_url or "https://models.github.ai/inference",
-            timeout=timeout,
-            transport=transport,
-        )
+    default_base_url = "https://models.github.ai/inference"
 
 
-class GoogleAIStudioProvider(OpenAICompatibleProvider):
+class GoogleAIStudioProvider(_CompatBase):
     name = "google_ai_studio"
-
-    def __init__(self, api_key: str, *, base_url: str | None = None, timeout: float = 60.0, transport=None) -> None:  # type: ignore[no-untyped-def]
-        super().__init__(
-            api_key,
-            base_url=base_url or "https://generativelanguage.googleapis.com/v1beta/openai",
-            timeout=timeout,
-            transport=transport,
-        )
+    default_base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
 
 
 class OllamaProvider(OpenAICompatibleProvider):
@@ -97,7 +78,14 @@ class OllamaProvider(OpenAICompatibleProvider):
 
     name = "ollama"
 
-    def __init__(self, api_key: str = "ollama", *, base_url: str | None = None, timeout: float = 120.0, transport=None) -> None:  # type: ignore[no-untyped-def]
+    def __init__(
+        self,
+        api_key: str = "ollama",
+        *,
+        base_url: str | None = None,
+        timeout: float = 120.0,
+        transport: Any = None,
+    ) -> None:
         super().__init__(
             api_key or "ollama",
             base_url=base_url or "http://127.0.0.1:11434/v1",

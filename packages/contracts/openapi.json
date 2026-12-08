@@ -1021,6 +1021,106 @@
         "title": "ActivityTrackingUpdate",
         "type": "object"
       },
+      "AgentAssignmentOut": {
+        "properties": {
+          "fallback_chain": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Fallback Chain",
+            "type": "array"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "is_enabled": {
+            "title": "Is Enabled",
+            "type": "boolean"
+          },
+          "model_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Id"
+          },
+          "provider_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Name"
+          },
+          "role": {
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "role",
+          "provider_name",
+          "model_id",
+          "fallback_chain",
+          "is_enabled"
+        ],
+        "title": "AgentAssignmentOut",
+        "type": "object"
+      },
+      "AgentAssignmentUpdate": {
+        "additionalProperties": false,
+        "properties": {
+          "fallback_chain": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 10,
+            "title": "Fallback Chain",
+            "type": "array"
+          },
+          "is_enabled": {
+            "default": true,
+            "title": "Is Enabled",
+            "type": "boolean"
+          },
+          "model_id": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Id"
+          },
+          "provider_name": {
+            "anyOf": [
+              {
+                "maxLength": 40,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Name"
+          }
+        },
+        "title": "AgentAssignmentUpdate",
+        "type": "object"
+      },
       "ApplicationsCreate": {
         "additionalProperties": false,
         "properties": {
@@ -1484,6 +1584,102 @@
           }
         },
         "title": "AssignmentsUpdate",
+        "type": "object"
+      },
+      "BenchmarkOut": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "detail": {
+            "additionalProperties": true,
+            "title": "Detail",
+            "type": "object"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "latency_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latency Ms"
+          },
+          "model_id": {
+            "title": "Model Id",
+            "type": "string"
+          },
+          "passed": {
+            "title": "Passed",
+            "type": "boolean"
+          },
+          "provider_name": {
+            "title": "Provider Name",
+            "type": "string"
+          },
+          "score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score"
+          },
+          "suite": {
+            "title": "Suite",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "provider_name",
+          "model_id",
+          "suite",
+          "score",
+          "passed",
+          "latency_ms",
+          "detail",
+          "created_at"
+        ],
+        "title": "BenchmarkOut",
+        "type": "object"
+      },
+      "Body_transcribe_api_v1_voice_transcribe_post": {
+        "properties": {
+          "audio": {
+            "contentMediaType": "application/octet-stream",
+            "format": "binary",
+            "title": "Audio",
+            "type": "string"
+          },
+          "language": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Language"
+          }
+        },
+        "required": [
+          "audio"
+        ],
+        "title": "Body_transcribe_api_v1_voice_transcribe_post",
         "type": "object"
       },
       "Body_upload_document_api_v1_knowledge_upload_post": {
@@ -4323,6 +4519,59 @@
         "title": "DebatesUpdate",
         "type": "object"
       },
+      "DeliveryOut": {
+        "properties": {
+          "attempts": {
+            "title": "Attempts",
+            "type": "integer"
+          },
+          "channel": {
+            "title": "Channel",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "notification_id": {
+            "format": "uuid",
+            "title": "Notification Id",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "notification_id",
+          "channel",
+          "status",
+          "attempts",
+          "error",
+          "created_at"
+        ],
+        "title": "DeliveryOut",
+        "type": "object"
+      },
       "DepartmentsCreate": {
         "additionalProperties": false,
         "properties": {
@@ -4779,6 +5028,40 @@
           }
         },
         "title": "DevelopmentEnvironmentsUpdate",
+        "type": "object"
+      },
+      "DeviceCreate": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "default": "web",
+            "pattern": "^(web|desktop|mobile|telegram|api)$",
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "platform": {
+            "anyOf": [
+              {
+                "maxLength": 120,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Platform"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "DeviceCreate",
         "type": "object"
       },
       "DevicesCreate": {
@@ -6811,6 +7094,60 @@
           }
         },
         "title": "FitnessGoalsUpdate",
+        "type": "object"
+      },
+      "FreePolicyOut": {
+        "properties": {
+          "blocked_models": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Blocked Models",
+            "type": "array"
+          },
+          "free_only": {
+            "title": "Free Only",
+            "type": "boolean"
+          },
+          "max_paid_spend_usd": {
+            "title": "Max Paid Spend Usd",
+            "type": "number"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          },
+          "paid_fallback_enabled": {
+            "title": "Paid Fallback Enabled",
+            "type": "boolean"
+          },
+          "paid_providers_enabled": {
+            "title": "Paid Providers Enabled",
+            "type": "boolean"
+          },
+          "paid_spend_allowed": {
+            "title": "Paid Spend Allowed",
+            "type": "boolean"
+          },
+          "routable_models": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Routable Models",
+            "type": "array"
+          }
+        },
+        "required": [
+          "free_only",
+          "paid_providers_enabled",
+          "paid_fallback_enabled",
+          "max_paid_spend_usd",
+          "paid_spend_allowed",
+          "routable_models",
+          "blocked_models",
+          "note"
+        ],
+        "title": "FreePolicyOut",
         "type": "object"
       },
       "GoalDependenciesCreate": {
@@ -11462,14 +11799,161 @@
         "title": "MessageOut",
         "type": "object"
       },
+      "ModelCreate": {
+        "additionalProperties": false,
+        "properties": {
+          "billing": {
+            "default": "unknown",
+            "enum": [
+              "free_local",
+              "free_tier",
+              "paid",
+              "unknown"
+            ],
+            "title": "Billing",
+            "type": "string"
+          },
+          "context_window": {
+            "default": 32768,
+            "maximum": 4000000.0,
+            "minimum": 1.0,
+            "title": "Context Window",
+            "type": "integer"
+          },
+          "display_name": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Display Name",
+            "type": "string"
+          },
+          "hosting": {
+            "default": "hosted",
+            "enum": [
+              "hosted",
+              "local"
+            ],
+            "title": "Hosting",
+            "type": "string"
+          },
+          "is_enabled": {
+            "default": true,
+            "title": "Is Enabled",
+            "type": "boolean"
+          },
+          "max_output": {
+            "default": 8192,
+            "maximum": 1000000.0,
+            "minimum": 1.0,
+            "title": "Max Output",
+            "type": "integer"
+          },
+          "model_id": {
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Model Id",
+            "type": "string"
+          },
+          "provider_name": {
+            "maxLength": 40,
+            "minLength": 1,
+            "title": "Provider Name",
+            "type": "string"
+          },
+          "quota_note": {
+            "anyOf": [
+              {
+                "maxLength": 400,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quota Note"
+          },
+          "supports_audio": {
+            "default": false,
+            "title": "Supports Audio",
+            "type": "boolean"
+          },
+          "supports_coding": {
+            "default": false,
+            "title": "Supports Coding",
+            "type": "boolean"
+          },
+          "supports_embedding": {
+            "default": false,
+            "title": "Supports Embedding",
+            "type": "boolean"
+          },
+          "supports_json": {
+            "default": true,
+            "title": "Supports Json",
+            "type": "boolean"
+          },
+          "supports_reasoning": {
+            "default": false,
+            "title": "Supports Reasoning",
+            "type": "boolean"
+          },
+          "supports_tools": {
+            "default": true,
+            "title": "Supports Tools",
+            "type": "boolean"
+          },
+          "supports_vision": {
+            "default": false,
+            "title": "Supports Vision",
+            "type": "boolean"
+          },
+          "tier": {
+            "default": "standard",
+            "enum": [
+              "fast",
+              "standard",
+              "reasoning"
+            ],
+            "title": "Tier",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider_name",
+          "model_id",
+          "display_name"
+        ],
+        "title": "ModelCreate",
+        "type": "object"
+      },
       "ModelOut": {
         "properties": {
+          "avg_latency_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avg Latency Ms"
+          },
+          "billing": {
+            "default": "unknown",
+            "title": "Billing",
+            "type": "string"
+          },
           "context_window": {
             "title": "Context Window",
             "type": "integer"
           },
           "display_name": {
             "title": "Display Name",
+            "type": "string"
+          },
+          "hosting": {
+            "default": "hosted",
+            "title": "Hosting",
             "type": "string"
           },
           "id": {
@@ -11496,6 +11980,23 @@
             "title": "Is Enabled",
             "type": "boolean"
           },
+          "is_verified_free": {
+            "default": false,
+            "title": "Is Verified Free",
+            "type": "boolean"
+          },
+          "last_verified_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Verified At"
+          },
           "max_output": {
             "title": "Max Output",
             "type": "integer"
@@ -11519,8 +12020,45 @@
             "title": "Provider Name",
             "type": "string"
           },
+          "quota_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quota Note"
+          },
+          "rate_limits": {
+            "additionalProperties": true,
+            "default": {},
+            "title": "Rate Limits",
+            "type": "object"
+          },
+          "supports_audio": {
+            "default": false,
+            "title": "Supports Audio",
+            "type": "boolean"
+          },
+          "supports_coding": {
+            "default": false,
+            "title": "Supports Coding",
+            "type": "boolean"
+          },
+          "supports_embedding": {
+            "default": false,
+            "title": "Supports Embedding",
+            "type": "boolean"
+          },
           "supports_json": {
             "title": "Supports Json",
+            "type": "boolean"
+          },
+          "supports_reasoning": {
+            "default": false,
+            "title": "Supports Reasoning",
             "type": "boolean"
           },
           "supports_tools": {
@@ -11558,6 +12096,38 @@
       "ModelUpdate": {
         "additionalProperties": false,
         "properties": {
+          "billing": {
+            "anyOf": [
+              {
+                "enum": [
+                  "free_local",
+                  "free_tier",
+                  "paid",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Billing"
+          },
+          "hosting": {
+            "anyOf": [
+              {
+                "enum": [
+                  "hosted",
+                  "local"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hosting"
+          },
           "input_cost_per_mtok": {
             "anyOf": [
               {
@@ -11605,6 +12175,62 @@
               }
             ],
             "title": "Output Cost Per Mtok"
+          },
+          "quota_note": {
+            "anyOf": [
+              {
+                "maxLength": 400,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quota Note"
+          },
+          "supports_audio": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supports Audio"
+          },
+          "supports_coding": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supports Coding"
+          },
+          "supports_embedding": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supports Embedding"
+          },
+          "supports_reasoning": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supports Reasoning"
           },
           "tier": {
             "anyOf": [
@@ -13470,6 +14096,119 @@
         "title": "PracticalProjectsUpdate",
         "type": "object"
       },
+      "PreferencesOut": {
+        "properties": {
+          "channels": {
+            "additionalProperties": true,
+            "default": {},
+            "title": "Channels",
+            "type": "object"
+          },
+          "dedup_window_minutes": {
+            "default": 60,
+            "title": "Dedup Window Minutes",
+            "type": "integer"
+          },
+          "enabled": {
+            "default": true,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "quiet_end": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quiet End"
+          },
+          "quiet_start": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quiet Start"
+          }
+        },
+        "title": "PreferencesOut",
+        "type": "object"
+      },
+      "PreferencesUpdate": {
+        "additionalProperties": false,
+        "properties": {
+          "channels": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "boolean"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Channels"
+          },
+          "dedup_window_minutes": {
+            "anyOf": [
+              {
+                "maximum": 10080.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dedup Window Minutes"
+          },
+          "enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled"
+          },
+          "quiet_end": {
+            "anyOf": [
+              {
+                "maxLength": 5,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quiet End"
+          },
+          "quiet_start": {
+            "anyOf": [
+              {
+                "maxLength": 5,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Quiet Start"
+          }
+        },
+        "title": "PreferencesUpdate",
+        "type": "object"
+      },
       "ProfessionalNetworkingCreate": {
         "additionalProperties": false,
         "properties": {
@@ -15046,12 +15785,44 @@
             ],
             "title": "Base Url"
           },
+          "billing_class": {
+            "default": "unknown",
+            "title": "Billing Class",
+            "type": "string"
+          },
           "configured": {
             "title": "Configured",
             "type": "boolean"
           },
+          "data_policy_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Data Policy Note"
+          },
+          "free_tier_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Free Tier Note"
+          },
           "health_status": {
             "title": "Health Status",
+            "type": "string"
+          },
+          "hosting": {
+            "default": "hosted",
+            "title": "Hosting",
             "type": "string"
           },
           "is_enabled": {
@@ -15143,6 +15914,79 @@
           }
         },
         "title": "ProviderUpdate",
+        "type": "object"
+      },
+      "ReadinessResponse": {
+        "properties": {
+          "database_primary": {
+            "title": "Database Primary",
+            "type": "string"
+          },
+          "dependencies": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/DependencyStatus"
+            },
+            "title": "Dependencies",
+            "type": "object"
+          },
+          "environment": {
+            "title": "Environment",
+            "type": "string"
+          },
+          "expected_head": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Head"
+          },
+          "free_only": {
+            "title": "Free Only",
+            "type": "boolean"
+          },
+          "migration_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Migration Version"
+          },
+          "neon_configured": {
+            "title": "Neon Configured",
+            "type": "boolean"
+          },
+          "ready": {
+            "title": "Ready",
+            "type": "boolean"
+          },
+          "uptime_seconds": {
+            "title": "Uptime Seconds",
+            "type": "number"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ready",
+          "version",
+          "environment",
+          "uptime_seconds",
+          "database_primary",
+          "neon_configured",
+          "free_only",
+          "dependencies"
+        ],
+        "title": "ReadinessResponse",
         "type": "object"
       },
       "ReauthRequest": {
@@ -19591,6 +20435,28 @@
           }
         },
         "title": "SyllabusUpdate",
+        "type": "object"
+      },
+      "SynthesizeRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "text": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          },
+          "voice": {
+            "default": "Fritz",
+            "maxLength": 60,
+            "title": "Voice",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "title": "SynthesizeRequest",
         "type": "object"
       },
       "TaskDependenciesCreate": {
@@ -31933,6 +32799,83 @@
         ]
       }
     },
+    "/api/v1/ai/agent-models": {
+      "get": {
+        "operationId": "list_agent_assignments_api_v1_ai_agent_models_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AgentAssignmentOut"
+                  },
+                  "title": "Response List Agent Assignments Api V1 Ai Agent Models Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Agent Assignments",
+        "tags": [
+          "ai"
+        ]
+      }
+    },
+    "/api/v1/ai/agent-models/{role}": {
+      "put": {
+        "operationId": "update_agent_assignment_api_v1_ai_agent_models__role__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "role",
+            "required": true,
+            "schema": {
+              "title": "Role",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgentAssignmentUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentAssignmentOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Agent Assignment",
+        "tags": [
+          "ai"
+        ]
+      }
+    },
     "/api/v1/ai/embeddings": {
       "get": {
         "operationId": "get_embedding_config_api_v1_ai_embeddings_get",
@@ -32014,6 +32957,27 @@
         ]
       }
     },
+    "/api/v1/ai/free-policy": {
+      "get": {
+        "operationId": "free_policy_api_v1_ai_free_policy_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FreePolicyOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Free Policy",
+        "tags": [
+          "ai"
+        ]
+      }
+    },
     "/api/v1/ai/models": {
       "get": {
         "operationId": "list_models_api_v1_ai_models_get",
@@ -32034,6 +32998,92 @@
           }
         },
         "summary": "List Models",
+        "tags": [
+          "ai"
+        ]
+      },
+      "post": {
+        "description": "Manual registration (discovery is impossible for some vendors).\n\n``free_tier`` rows stay unroutable under free-only mode until a live\nverify/benchmark stamps ``last_verified_at`` — registration alone never\nmakes a paid model free.",
+        "operationId": "create_model_api_v1_ai_models_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ModelCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Model",
+        "tags": [
+          "ai"
+        ]
+      }
+    },
+    "/api/v1/ai/models/discover": {
+      "post": {
+        "description": "Best-effort ``GET {base}/models`` discovery (OpenRouter/HF/Groq style).\n\nDiscovered rows are ``billing='unknown'`` + disabled: discovery lists what\nexists; it never classifies anything as free.",
+        "operationId": "discover_models_api_v1_ai_models_discover_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "title": "Payload",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Discover Models Api V1 Ai Models Discover Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Discover Models",
         "tags": [
           "ai"
         ]
@@ -32087,6 +33137,141 @@
           }
         },
         "summary": "Update Model",
+        "tags": [
+          "ai"
+        ]
+      }
+    },
+    "/api/v1/ai/models/{model_id}/benchmark": {
+      "post": {
+        "description": "Run the deterministic core suite against one model and record it.\n\nAgainst the fake provider this proves the harness, not any hosted claim.\nA passing hosted free-tier run stamps verification (same rule as verify).",
+        "operationId": "benchmark_model_api_v1_ai_models__model_id__benchmark_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "model_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Model Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BenchmarkOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Benchmark Model",
+        "tags": [
+          "ai"
+        ]
+      }
+    },
+    "/api/v1/ai/models/{model_id}/benchmarks": {
+      "get": {
+        "operationId": "list_benchmarks_api_v1_ai_models__model_id__benchmarks_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "model_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Model Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/BenchmarkOut"
+                  },
+                  "title": "Response List Benchmarks Api V1 Ai Models  Model Id  Benchmarks Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Benchmarks",
+        "tags": [
+          "ai"
+        ]
+      }
+    },
+    "/api/v1/ai/models/{model_id}/verify": {
+      "post": {
+        "description": "One tiny live completion. Success stamps ``last_verified_at`` so a\n\n``free_tier`` model becomes routable under free-only mode. Failure is an\nhonest 502/409 — never a silent pass.",
+        "operationId": "verify_model_api_v1_ai_models__model_id__verify_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "model_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Model Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Verify Model",
         "tags": [
           "ai"
         ]
@@ -37779,6 +38964,187 @@
         "summary": "List Messages",
         "tags": [
           "ai"
+        ]
+      }
+    },
+    "/api/v1/devices": {
+      "get": {
+        "operationId": "list_devices_api_v1_devices_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "additionalProperties": true,
+                    "type": "object"
+                  },
+                  "title": "Response List Devices Api V1 Devices Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Devices",
+        "tags": [
+          "devices"
+        ]
+      },
+      "post": {
+        "operationId": "register_api_v1_devices_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeviceCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Register Api V1 Devices Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Register",
+        "tags": [
+          "devices"
+        ]
+      }
+    },
+    "/api/v1/devices/sync-status": {
+      "get": {
+        "description": "Central-state summary: every surface reads/writes this same backend.",
+        "operationId": "sync_status_api_v1_devices_sync_status_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Sync Status Api V1 Devices Sync Status Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Sync Status",
+        "tags": [
+          "devices"
+        ]
+      }
+    },
+    "/api/v1/devices/{device_id}/heartbeat": {
+      "post": {
+        "operationId": "heartbeat_api_v1_devices__device_id__heartbeat_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Device Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Heartbeat Api V1 Devices  Device Id  Heartbeat Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Heartbeat",
+        "tags": [
+          "devices"
+        ]
+      }
+    },
+    "/api/v1/devices/{device_id}/revoke": {
+      "post": {
+        "operationId": "revoke_api_v1_devices__device_id__revoke_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Device Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Revoke Api V1 Devices  Device Id  Revoke Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Revoke",
+        "tags": [
+          "devices"
         ]
       }
     },
@@ -51083,6 +52449,126 @@
         ]
       }
     },
+    "/api/v1/integrations/telegram/link": {
+      "delete": {
+        "operationId": "unlink_api_v1_integrations_telegram_link_delete",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Unlink Api V1 Integrations Telegram Link Delete",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Unlink",
+        "tags": [
+          "telegram"
+        ]
+      },
+      "get": {
+        "operationId": "link_status_api_v1_integrations_telegram_link_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Link Status Api V1 Integrations Telegram Link Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Link Status",
+        "tags": [
+          "telegram"
+        ]
+      }
+    },
+    "/api/v1/integrations/telegram/link-code": {
+      "post": {
+        "description": "Mint a one-time code (shown once; send ``/link <code>`` to the bot).",
+        "operationId": "mint_link_code_api_v1_integrations_telegram_link_code_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Mint Link Code Api V1 Integrations Telegram Link Code Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Mint Link Code",
+        "tags": [
+          "telegram"
+        ]
+      }
+    },
+    "/api/v1/integrations/telegram/webhook": {
+      "post": {
+        "description": "Telegram Bot API webhook. Secret-verified; never session-authenticated.\n\nUnconfigured deployments fail closed (503) rather than accepting updates.",
+        "operationId": "telegram_webhook_api_v1_integrations_telegram_webhook_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Telegram-Bot-Api-Secret-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Telegram-Bot-Api-Secret-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Telegram Webhook Api V1 Integrations Telegram Webhook Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Telegram Webhook",
+        "tags": [
+          "telegram"
+        ]
+      }
+    },
     "/api/v1/integrations/{provider}": {
       "get": {
         "operationId": "get_provider_connection_api_v1_integrations__provider__get",
@@ -54857,6 +56343,141 @@
           }
         },
         "summary": "Create",
+        "tags": [
+          "notifications"
+        ]
+      }
+    },
+    "/api/v1/notifications/deliveries": {
+      "get": {
+        "operationId": "list_deliveries_api_v1_notifications_deliveries_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/DeliveryOut"
+                  },
+                  "title": "Response List Deliveries Api V1 Notifications Deliveries Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "List Deliveries",
+        "tags": [
+          "notifications"
+        ]
+      }
+    },
+    "/api/v1/notifications/deliveries/run": {
+      "post": {
+        "description": "Process due queued deliveries for the owner (bounded, single pass).",
+        "operationId": "run_deliveries_api_v1_notifications_deliveries_run_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "integer"
+                  },
+                  "title": "Response Run Deliveries Api V1 Notifications Deliveries Run Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Run Deliveries",
+        "tags": [
+          "notifications"
+        ]
+      }
+    },
+    "/api/v1/notifications/preferences": {
+      "get": {
+        "operationId": "read_preferences_api_v1_notifications_preferences_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreferencesOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Read Preferences",
+        "tags": [
+          "notifications"
+        ]
+      },
+      "put": {
+        "operationId": "update_preferences_api_v1_notifications_preferences_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreferencesUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreferencesOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Preferences",
         "tags": [
           "notifications"
         ]
@@ -68581,6 +70202,153 @@
         "summary": "Info",
         "tags": [
           "system"
+        ]
+      }
+    },
+    "/api/v1/system/metrics": {
+      "get": {
+        "description": "Prometheus text metrics (owner-authenticated; ENABLE_METRICS-gated).",
+        "operationId": "metrics_api_v1_system_metrics_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Metrics",
+        "tags": [
+          "system"
+        ]
+      }
+    },
+    "/api/v1/system/readiness": {
+      "get": {
+        "description": "Release gate: DB reachable + pgvector present + migrations at head.",
+        "operationId": "readiness_api_v1_system_readiness_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadinessResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Readiness",
+        "tags": [
+          "system"
+        ]
+      }
+    },
+    "/api/v1/voice/status": {
+      "get": {
+        "operationId": "status_api_v1_voice_status_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Status Api V1 Voice Status Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Status",
+        "tags": [
+          "voice"
+        ]
+      }
+    },
+    "/api/v1/voice/synthesize": {
+      "post": {
+        "operationId": "synthesize_api_v1_voice_synthesize_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SynthesizeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Synthesize",
+        "tags": [
+          "voice"
+        ]
+      }
+    },
+    "/api/v1/voice/transcribe": {
+      "post": {
+        "operationId": "transcribe_api_v1_voice_transcribe_post",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_transcribe_api_v1_voice_transcribe_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Transcribe Api V1 Voice Transcribe Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Transcribe",
+        "tags": [
+          "voice"
         ]
       }
     },

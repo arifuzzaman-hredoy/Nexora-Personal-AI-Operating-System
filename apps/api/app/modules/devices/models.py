@@ -37,7 +37,9 @@ class Device(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     name: Mapped[str] = mapped_column(
         String(160), nullable=False, default="Device", server_default="Device"
     )
-    kind: Mapped[str] = mapped_column(String(24), nullable=False, default="web", server_default="web")
+    kind: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="web", server_default="web"
+    )
     platform: Mapped[str | None] = mapped_column(String(120), nullable=True)
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_ip: Mapped[str | None] = mapped_column(String(80), nullable=True)  # metadata only

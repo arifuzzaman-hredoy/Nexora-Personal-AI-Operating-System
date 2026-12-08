@@ -24,7 +24,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.errors import Conflict, NotFound, ValidationFailed
+from app.core.errors import Conflict, ValidationFailed
 from app.core.logging import get_logger
 from app.db.base import utcnow
 from app.modules.integrations.models import TelegramLink, TelegramLinkCode
@@ -137,7 +137,10 @@ async def send_telegram_message(
     db: AsyncSession, *, settings: Any, user_id: uuid.UUID, text: str
 ) -> tuple[bool, str]:
     """Send to the owner's linked chat. Returns (ok, detail/provider_ref)."""
-    token = settings.telegram_bot_token.get_secret_value() if hasattr(settings, "telegram_bot_token") else ""
+    if hasattr(settings, "telegram_bot_token"):
+        token = settings.telegram_bot_token.get_secret_value()
+    else:
+        token = ""
     if not token:
         # Fall back to an encrypted telegram integration connection token.
         from app.modules.integrations.service import decrypt_token, get_connection
@@ -162,7 +165,7 @@ async def send_telegram_message(
             data = resp.json()
         message_id = (data.get("result") or {}).get("message_id")
         return True, f"telegram:{message_id}" if message_id else "telegram:sent"
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return False, f"send failed: {type(exc).__name__}"
 
 
@@ -173,6 +176,20 @@ async def _reply(
         return {"sent": False, "detail": "blocked: unauthorized"}
     ok, detail = await send_telegram_message(db, settings=settings, user_id=user_id, text=text)
     return {"sent": ok, "detail": detail, "chat_id": chat_id}
+
+
+async def _say(
+    db: AsyncSession,
+    *,
+    settings: Any,
+    user_id: uuid.UUID,
+    chat_id: int,
+    text: str,
+    **extra: Any,
+) -> dict[str, Any]:
+    """Standard linked-user response envelope (ok + linked + reply outcome)."""
+    reply = await _reply(db, settings=settings, user_id=user_id, chat_id=chat_id, text=text)
+    return {"ok": True, "linked": True, **extra, **reply}
 
 
 async def handle_update(
@@ -220,7 +237,10 @@ async def handle_update(
             settings=settings,
             user_id=link.user_id,
             chat_id=chat_id,
-            text="Recorded. Please open NEXORA web to re-authenticate and approve — Telegram cannot execute approvals.",
+            text=(
+                "Recorded. Please open NEXORA web to re-authenticate "
+                "and approve - Telegram cannot execute approvals."
+            ),
         )
         return {"ok": True, "linked": True, "approval_intent": True, **reply}
 
@@ -245,7 +265,10 @@ async def handle_update(
             return {
                 "ok": True,
                 "linked": False,
-                "detail": "blocked: no linking code; mint one in NEXORA Settings → Integrations, then send /link <code>.",
+                "detail": (
+                    "blocked: no linking code; mint one in NEXORA "
+                    "Settings → Integrations, then send /link <code>."
+                ),
             }
         try:
             linked = await redeem_link_code(
@@ -271,10 +294,11 @@ async def handle_update(
     if command == "/help":
         body = (
             "NEXORA commands:\n/status — unread + autonomy state\n/tasks — top open tasks\n"
-            "/pause — emergency-pause autonomy\n/chat <text> — ask NEXORA (same permissions as web)\n"
+            "/pause — emergency-pause autonomy\n"
+            "/chat <text> — ask NEXORA (same permissions as web)\n"
             "Approvals always require web re-authentication."
         )
-        return {"ok": True, "linked": True, **await _reply(db, settings=settings, user_id=user_id, chat_id=chat_id, text=body)}
+        return await _say(db, settings=settings, user_id=user_id, chat_id=chat_id, text=body)
 
     if command == "/status":
         from app.modules.notifications import service as notif
@@ -283,8 +307,9 @@ async def handle_update(
         unread = await notif.unread_count(db, user_id=user_id)
         prefs = await db.get(UserSettings, user_id)
         paused = bool(prefs and prefs.autonomy_paused)
-        body = f"NEXORA status: {unread} unread notification(s). Autonomy: {'PAUSED' if paused else 'active'}."
-        return {"ok": True, "linked": True, **await _reply(db, settings=settings, user_id=user_id, chat_id=chat_id, text=body)}
+        state = "PAUSED" if paused else "active"
+        body = f"NEXORA status: {unread} unread notification(s). Autonomy: {state}."
+        return await _say(db, settings=settings, user_id=user_id, chat_id=chat_id, text=body)
 
     if command == "/pause":
         from app.modules.audit import service as audit
@@ -302,10 +327,18 @@ async def handle_update(
             meta={"source": "telegram"},
         )
         await db.flush()
-        return {"ok": True, "linked": True, **await _reply(db, settings=settings, user_id=user_id, chat_id=chat_id, text="Autonomy paused (emergency stop). Resume from NEXORA web with re-authentication.")}
+        text = (
+            "Autonomy paused (emergency stop). "
+            "Resume from NEXORA web with re-authentication."
+        )
+        return await _say(db, settings=settings, user_id=user_id, chat_id=chat_id, text=text)
 
     if command == "/resume":
-        return {"ok": True, "linked": True, **await _reply(db, settings=settings, user_id=user_id, chat_id=chat_id, text="Resuming requires web re-authentication by design. Open NEXORA Settings → Security.")}
+        text = (
+            "Resuming requires web re-authentication by design. "
+            "Open NEXORA Settings → Security."
+        )
+        return await _say(db, settings=settings, user_id=user_id, chat_id=chat_id, text=text)
 
     if command == "/tasks":
         from app.modules.life.models import Task
@@ -314,7 +347,11 @@ async def handle_update(
             (
                 await db.scalars(
                     select(Task)
-                    .where(Task.user_id == user_id, Task.status == "active", Task.completed_at.is_(None))
+                    .where(
+                        Task.user_id == user_id,
+                        Task.status == "active",
+                        Task.completed_at.is_(None),
+                    )
                     .order_by(Task.deadline.asc().nulls_last(), Task.created_at.asc())
                     .limit(5)
                 )
@@ -326,16 +363,23 @@ async def handle_update(
             body = "Top open tasks:\n" + "\n".join(
                 f"• {r.title} ({r.priority})" for r in rows
             )
-        return {"ok": True, "linked": True, **await _reply(db, settings=settings, user_id=user_id, chat_id=chat_id, text=body)}
+        return await _say(db, settings=settings, user_id=user_id, chat_id=chat_id, text=body)
 
     if command == "/chat":
         prompt = arg.strip()
         if not prompt:
-            return {"ok": True, "linked": True, **await _reply(db, settings=settings, user_id=user_id, chat_id=chat_id, text="Usage: /chat <your message>")}
+            return await _say(
+                db, settings=settings, user_id=user_id, chat_id=chat_id,
+                text="Usage: /chat <your message>",
+            )
         answer = await _run_chat(db, settings=settings, user_id=user_id, prompt=prompt)
-        return {"ok": True, "linked": True, **await _reply(db, settings=settings, user_id=user_id, chat_id=chat_id, text=answer[:4000])}
+        return await _say(
+            db, settings=settings, user_id=user_id, chat_id=chat_id, text=answer[:4000]
+        )
 
-    return {"ok": True, "linked": True, **await _reply(db, settings=settings, user_id=user_id, chat_id=chat_id, text="Unknown command. Send /help.")}
+    return await _say(
+        db, settings=settings, user_id=user_id, chat_id=chat_id, text="Unknown command. Send /help."
+    )
 
 
 async def _run_chat(

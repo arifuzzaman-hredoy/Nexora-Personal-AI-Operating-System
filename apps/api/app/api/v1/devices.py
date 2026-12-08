@@ -73,7 +73,9 @@ async def register(
 async def heartbeat(
     device_id: uuid.UUID, request: Request, db: DbSession, user: CurrentUser, _csrf: CsrfProtected
 ) -> dict[str, Any]:
-    row = await device_service.heartbeat(db, user_id=user.id, device_id=device_id, ip=client_ip(request))
+    row = await device_service.heartbeat(
+        db, user_id=user.id, device_id=device_id, ip=client_ip(request)
+    )
     await db.commit()
     return _out(row)
 
@@ -132,5 +134,8 @@ async def sync_status(db: DbSession, user: CurrentUser, settings: AppSettings) -
         "unread_notifications": unread,
         "database_primary": settings.database_primary,
         "neon_configured": settings.is_neon_database,
-        "note": "Settings, conversations, memory, tasks and workflows live centrally; devices hold no divergent copies.",
+        "note": (
+            "Settings, conversations, memory, tasks and workflows live "
+            "centrally; devices hold no divergent copies."
+        ),
     }
