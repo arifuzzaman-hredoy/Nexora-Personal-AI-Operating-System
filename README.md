@@ -2,8 +2,8 @@
 
 **A personal AI operating system — one system, one intelligence, your entire life.**
 
-> **Status: Phase 3 complete; Phase 4 + Phase 5 core implemented (honestly partial); Phase 6 not started.**
-> NEXORA on the six-phase roadmap: **Phase 3 Central Memory & Knowledge Intelligence** verified; **Phase 4 Life Management + External Ecosystem Integration** — all 15 domains + shared architecture + integrations framework + 9 mocked/pending-credentials providers + orchestrator + notifications + analytics + frontend; **Phase 5 Computer Control & Autonomous Execution** — confined filesystem + controlled terminal + browser policy + application + development + read-only cloud + persistent workflows + scheduling + proactive + approvals + emergency stop. Live third-party + browser + cloud verification pending credentials; no unrestricted remote control; no paid infrastructure. See [Implementation Status](IMPLEMENTATION_STATUS.md), [Phase 4](docs/PHASE4_LIFE_MANAGEMENT.md), [Phase 5](docs/PHASE5_COMPUTER_CONTROL.md), [Phase 3 verification](docs/PHASE3_VERIFICATION_REPORT.md).
+> **Status: Phase 3 complete; Phases 4 + 5 + 6 core implemented (honestly partial where live credentials are required); $0 spent.**
+> NEXORA on the six-phase roadmap: **Phase 3 Central Memory** verified; **Phase 4 Life Management** (15 domains + integrations framework); **Phase 5 Computer Control** (confined FS/terminal/browser/workflows); **Phase 6 Multi-Platform & Hardening** — free-first model registry with paid-spend lock, PWA mobile, Tauri desktop shell, Telegram + voice surfaces, device registry, readiness/metrics, CI, encrypted backups. Live third-party verification (Neon, hosted free AI, Telegram bot, Playwright) is blocked only on owner-only credential steps and is labelled `NOT VERIFIED`/`BLOCKED` — never faked. See [Implementation Status](IMPLEMENTATION_STATUS.md), [Phase 6 report](docs/PHASE6_IMPLEMENTATION_REPORT.md), [Final project report](docs/FINAL_NEXORA_PROJECT_REPORT.md).
 
 ---
 

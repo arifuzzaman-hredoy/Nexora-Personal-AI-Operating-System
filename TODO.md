@@ -61,7 +61,23 @@ Legend: `[ ]` open `[x]` done `[~]` in progress `[!]` blocked
 - [x] `docs/PHASE5_COMPUTER_CONTROL.md`
 - [x] Security test pack; API + registry + workflow + scheduler + proactive tests
 
-### Phase 6 - Multi-Platform Interfaces & Production Hardening `[!] FUTURE PHASE — NOT STARTED`
+### Phase 6 - Multi-Platform Interfaces & Production Hardening `[~] PARTIALLY COMPLETE (2026-12-09)`
+- [x] Stage 1 repository + environment audit (`docs/PHASE6_INITIAL_AUDIT.md`)
+- [x] Free-first ecosystem: `AI_FREE_ONLY` lock (validator + registry + orchestrator), model registry fields, agent assignments, benchmarks, verify-to-route; adapters Groq/Cerebras/OpenRouter/HF/GitHub Models/Gemini/Ollama; `/ai-models` UI
+- [x] Web completion + PWA (manifest, service worker, offline shell) as the mobile surface; voice controls in chat (consent-gated); `/devices`; `/observability`
+- [x] Desktop: Tauri v2 scaffold; `cargo check` + debug build verified (installer/signing/GUI launch pending)
+- [x] Telegram runtime: secret webhook (fail-closed), one-time link codes, linked-only commands, approval-intent only; UI linking card
+- [x] Voice server endpoints (fake-labelled offline; live needs key/local model)
+- [x] Device registry + heartbeat/revoke + sync status; notification preferences + quiet hours + dedup + deliveries
+- [x] Readiness + gated metrics (Prometheus text); CI workflow (no deploy job); encrypted backup/restore scripts + archive drill
+- [x] Security audit (`docs/PHASE6_SECURITY_AUDIT.md`); 13 Phase 6 docs + final project report; full verification (1412 backend + 19 frontend tests, live smoke)
+- [!] Neon: owner Google sign-in required (console tab left open) — then pooled URL into server `.env` only
+- [!] Hosted free AI: owner adds a free key in AI Models → Verify (or installs Ollama + small model)
+- [!] Telegram live: bot token + webhook secret + public HTTPS webhook URL
+- [ ] Playwright package install for live browser automation (adapter ready)
+- [ ] Desktop NSIS installer + signing (`cargo tauri build`)
+- [ ] Full restore drill: DB admin grants `CREATEDB` once (or run as postgres)
+- [ ] Public deployment (host choice + TLS) — guide ready, nothing deployed
 
 ---
 

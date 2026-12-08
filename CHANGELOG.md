@@ -7,6 +7,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 ## [Unreleased]
 
+### Added - 2026-12-09 (Phase 6 — Multi-Platform Interfaces & Production Hardening)
+- Free-first AI ecosystem (migration `0006_phase6_platform`): `AI_FREE_ONLY` startup lock with paid-spend refusal, billing/hosting/capability/quota/verification registry fields, `ai.agent_model_assignments` (12 roles), `ai.model_benchmarks`; adapters for Groq, Cerebras, OpenRouter, Hugging Face Router, GitHub Models, Google AI Studio, Ollama; model create/discover/verify/benchmark endpoints; `/ai/free-policy`; `/ai-models` UI. Hosted models route only after a live verify — all currently `NOT VERIFIED` (no keys); paid fallback impossible (`PAID_PROVIDER_BLOCKED`).
+- Platforms: PWA (Next 16 manifest, versioned service worker that never caches `/api/*`, `/offline` shell, installable mobile/desktop); Tauri v2 Windows desktop scaffold (minimal capability; `cargo check` + debug build verified, installer not yet built); Telegram runtime (secret-verified fail-closed webhook, one-time hashed link codes, linked-owner-only commands, approval *intent* only — execution still needs web reauth); voice (consent-gated browser Web Speech in chat + server STT/TTS endpoints, fake-labelled offline).
+- Sync/notifications: `core.devices` registry (register/heartbeat/revoke) + sync-status; notification preferences, quiet hours, dedup window, delivery tracking with retry and honest blocked states for unconfigured channels.
+- Hardening: `/system/readiness` (DB + pgvector + migration head), owner-gated Prometheus `/system/metrics`; GitHub Actions CI (backend/frontend/security gates, no deploy); encrypted backup/restore scripts (AES-256-GCM, throwaway-target-only restore) with archive-integrity drill evidence.
+- Docs: `docs/PHASE6_INITIAL_AUDIT.md` + 13 Phase 6 reports + `docs/FINAL_NEXORA_PROJECT_REPORT.md`. Neon remains `BLOCKED` on owner Google sign-in (local PG primary, cutover runbook ready). Verification: 1412 backend tests, 19 frontend tests, ruff/mypy/alembic/OpenAPI/eval clean, live restart + login smoke PASS. $0 spent.
+
 ### Added — 2026-12-08 (Phase 0)
 - Environment audit: hardware, toolchain, WSL2, disk, Git, credentials, ports.
 - Documented three hard constraints: near-full `C:` drive, stopped Docker daemon, no GPU.
