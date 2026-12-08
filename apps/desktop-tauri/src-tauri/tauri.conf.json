@@ -1,0 +1,38 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "NEXORA",
+  "version": "0.1.0",
+  "identifier": "app.nexora.desktop",
+  "build": {
+    "beforeDevCommand": "",
+    "beforeBuildCommand": "",
+    "devUrl": "http://localhost:3000",
+    "frontendDist": "../web-dist"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "security": {
+      "csp": "default-src 'self' http://localhost:3000 http://127.0.0.1:3000; img-src 'self' data: http://localhost:3000; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline' 'unsafe-eval'"
+    },
+    "windows": [
+      {
+        "label": "main",
+        "title": "NEXORA",
+        "width": 1320,
+        "height": 860,
+        "minWidth": 900,
+        "minHeight": 600,
+        "resizable": true,
+        "fullscreen": false,
+        "url": "http://localhost:3000"
+      }
+    ]
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "category": "Utility",
+    "shortDescription": "NEXORA Personal AI Operating System",
+    "longDescription": "Secure desktop shell for the central NEXORA backend (web app). All data, memory and permissions live server-side; this shell holds no user data and exposes no filesystem/shell capabilities."
+  }
+}
