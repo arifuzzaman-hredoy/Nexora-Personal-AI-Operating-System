@@ -79,7 +79,7 @@ Total avoided: **~$0–350/mo**, at the cost of self-hosting complexity — whic
 | Phase | Control |
 |-------|---------|
 | 2 | No AI calls at all. Zero variable cost. |
-| 3 | Fake provider for tests; live calls only in manual verification (budget < $1). |
+| 3 | Implemented: per-Mtok pricing on `ai.models` (unset by default), daily + per-run budget guards, `llm_calls` + `usage_daily` accounting, fake provider for offline dev/tests. Live calls only with a user-supplied key. |
 | 4 | Embeddings batched; a hard cap on re-embed jobs. |
 | 5 | No AI in CRUD paths; AI only on explicit user request. |
 | 8 | Daily brief uses the data-only path by default; LLM summarization is opt-in. |

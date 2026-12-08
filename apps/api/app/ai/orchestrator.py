@@ -1,0 +1,905 @@
+"""The NEXORA orchestrator.
+
+Pipeline: intent/mode resolve → context assemble → typed plan → tool and
+permission validation → proposals for mutations → read-tool execution →
+verification → streamed synthesis.
+
+Design rules enforced here:
+* Planning never executes a mutating tool. Mutating steps become proposals.
+* Every emitted event is JSON-safe; secrets and raw provider payloads never are.
+* Token and cost accounting is recorded per call and per run.
+* A cancelled run stops between steps and is marked cancelled in the database.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+import uuid
+from collections.abc import AsyncIterator
+from datetime import datetime
+from decimal import Decimal
+from typing import Any
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.ai.cancel import active_runs
+from app.ai.hashing import tool_args_hash
+from app.ai.intent import resolve
+from app.ai.planning import (
+    Plan,
+    PlanRejected,
+    parse_plan,
+    planner_messages,
+    synthesis_messages,
+    validate_plan,
+)
+from app.ai.pricing import calculate_cost, zero_if_unknown
+from app.ai.providers.base import (
+    ChatMessage,
+    CompletionRequest,
+    ProviderError,
+    ProviderNotConfiguredError,
+    Usage,
+)
+from app.ai.providers.registry import ProviderRegistry, Route
+from app.ai.tools.base import ToolContext, ToolOutcome
+from app.ai.tools.registry import ToolRegistry, tool_registry
+from app.core.authz import OperatingMode
+from app.core.config import Settings
+from app.core.errors import AppError
+from app.core.logging import get_logger, request_id_var
+from app.db.base import utcnow
+from app.modules.ai import conversations as conversation_service
+from app.modules.ai import execution
+from app.modules.ai import usage as usage_service
+from app.modules.ai.models import AgentRun, AgentStep, Conversation
+from app.modules.audit import service as audit
+from app.modules.settings.models import UserSettings
+from app.modules.users.models import User
+
+logger = get_logger("nexora.ai.orchestrator")
+
+
+class BudgetExceeded(Exception):
+    code = "BUDGET_EXCEEDED"
+
+
+class RunCancelled(Exception):
+    pass
+
+
+def _iso(value: datetime | None) -> str | None:
+    return value.isoformat() if value else None
+
+
+def _jsonable(value: Any) -> Any:
+    if isinstance(value, uuid.UUID):
+        return str(value)
+    if isinstance(value, Decimal):
+        return float(value)
+    if isinstance(value, datetime):
+        return value.isoformat()
+    return value
+
+
+def _event(kind: str, data: dict[str, Any]) -> dict[str, Any]:
+    return {"event": kind, "data": {key: _jsonable(value) for key, value in data.items()}}
+
+
+class Orchestrator:
+    def __init__(
+        self,
+        *,
+        db: AsyncSession,
+        user: User,
+        app_settings: Settings,
+        user_settings: UserSettings,
+        tools: ToolRegistry | None = None,
+        registry: ProviderRegistry | None = None,
+        requested_model: str | None = None,
+    ) -> None:
+        self.db = db
+        self.user = user
+        self.settings = app_settings
+        self.user_settings = user_settings
+        self.tools = tools or tool_registry
+        self._registry = registry
+        self._requested_model = requested_model
+        self._seq = 0
+        self._warnings: list[str] = []
+
+    # ---- small helpers ---------------------------------------------------
+    def _warn(self, code: str) -> None:
+        if code not in self._warnings:
+            self._warnings.append(code)
+
+    async def _next_seq(self) -> int:
+        self._seq += 1
+        return self._seq
+
+    async def _step(
+        self,
+        *,
+        run: AgentRun,
+        kind: str,
+        status: str,
+        tool: str | None = None,
+        level: int | None = None,
+        output: dict[str, Any] | None = None,
+        error_code: str | None = None,
+        duration_ms: int | None = None,
+    ) -> AgentStep:
+        row = AgentStep(
+            run_id=run.id,
+            seq=await self._next_seq(),
+            kind=kind,
+            tool=tool,
+            status=status,
+            level=level,
+            output=output,
+            error_code=error_code,
+            duration_ms=duration_ms,
+        )
+        self.db.add(row)
+        await self.db.flush()
+        return row
+
+    def _ctx(self, run: AgentRun, conversation: Conversation) -> ToolContext:
+        return ToolContext(
+            db=self.db,
+            user=self.user,
+            app_settings=self.settings,
+            mode=OperatingMode(self.user_settings.operating_mode),
+            autonomy_paused=self.user_settings.autonomy_paused,
+            run_id=run.id,
+            conversation_id=conversation.id,
+        )
+
+    async def _registry_or_fail(self) -> ProviderRegistry:
+        if self._registry is None:
+            self._registry = await ProviderRegistry.load(self.db, self.settings)
+        if self._registry.is_empty():
+            raise ProviderNotConfiguredError("No AI provider is configured")
+        return self._registry
+
+    async def _guard_budget(self, run: AgentRun, route: Route, request: CompletionRequest) -> None:
+        estimated = calculate_cost(
+            route.model,
+            Usage(
+                prompt_tokens=request.token_estimate(),
+                completion_tokens=route.model.max_output // 8,
+            ),
+        )
+        estimated = zero_if_unknown(estimated)
+        daily = await usage_service.day_totals(self.db, user_id=self.user.id)
+        daily_cost = daily.cost_usd if daily else Decimal("0")
+        if daily_cost + estimated > Decimal(str(self.settings.ai_daily_budget_usd)):
+            raise BudgetExceeded("Daily AI budget reached")
+        if (run.cost_usd or Decimal("0")) + estimated > Decimal(
+            str(self.settings.ai_run_budget_usd)
+        ):
+            raise BudgetExceeded("Per-run AI budget reached")
+
+    async def _record_call(
+        self,
+        *,
+        run: AgentRun,
+        route: Route,
+        usage: Usage,
+        cost: Decimal | None,
+        purpose: str,
+        latency_ms: int,
+        status: str = "ok",
+        error_code: str | None = None,
+    ) -> None:
+        await usage_service.record_call(
+            self.db,
+            user_id=self.user.id,
+            run_id=run.id,
+            provider=route.provider_name,
+            model_id=route.model.model_id,
+            purpose=purpose,
+            usage=usage,
+            cost=zero_if_unknown(cost),
+            latency_ms=latency_ms,
+            status=status,
+            error_code=error_code,
+        )
+        if status == "ok":
+            run.token_in += usage.prompt_tokens
+            run.token_out += usage.completion_tokens
+            run.cost_usd = (run.cost_usd or Decimal("0")) + zero_if_unknown(cost)
+        await self.db.flush()
+
+    def _context_history(self, history: list[dict[str, str]]) -> list[dict[str, str]]:
+        if self.settings.ai_history_messages <= 0:
+            return []
+        trimmed: list[dict[str, str]] = []
+        char_budget = self.settings.ai_messages_token_budget * 4
+        total = 0
+        for item in reversed(history[-self.settings.ai_history_messages :]):
+            length = len(item["content"])
+            if total + length > char_budget:
+                self._warn("context_truncated")
+                break
+            trimmed.append(item)
+            total += length
+        return list(reversed(trimmed))
+
+    @staticmethod
+    def _to_chat(messages: list[dict[str, str]]) -> tuple[ChatMessage, ...]:
+        return tuple(
+            ChatMessage(role=message["role"], content=message["content"])  # type: ignore[arg-type]
+            for message in messages
+        )
+
+    def _resolve_args(
+        self,
+        args: dict[str, Any],
+        *,
+        conversation: Conversation,
+        run: AgentRun,
+        results: dict[str, dict[str, Any]],
+    ) -> dict[str, Any]:
+        def resolve_value(value: Any) -> Any:
+            if isinstance(value, str):
+                if value == "$conversation.id":
+                    return str(conversation.id)
+                if value == "$conversation.title":
+                    return conversation.title
+                if value == "$run.id":
+                    return str(run.id)
+                for step_id, result in results.items():
+                    if value == f"$step.{step_id}":
+                        return result
+                    prefix = f"$step.{step_id}."
+                    if value.startswith(prefix):
+                        cursor: Any = result
+                        for part in value[len(prefix) :].split("."):
+                            if isinstance(cursor, dict) and part in cursor:
+                                cursor = cursor[part]
+                            else:
+                                return value
+                        return cursor
+                return value
+            if isinstance(value, dict):
+                return {key: resolve_value(item) for key, item in value.items()}
+            if isinstance(value, list):
+                return [resolve_value(item) for item in value]
+            return value
+
+        return {key: resolve_value(value) for key, value in args.items()}
+
+    # ---- entry point -----------------------------------------------------
+    async def stream(
+        self,
+        *,
+        run: AgentRun,
+        conversation: Conversation,
+        user_message: str,
+        history: list[dict[str, str]],
+        cancel: Any = None,
+    ) -> AsyncIterator[dict[str, Any]]:
+        event = active_runs.register(run.id) if cancel is None else cancel
+        ctx = self._ctx(run, conversation)
+        try:
+            await self.tools.sync_catalog(self.db)
+            await self.db.commit()
+
+            run.status = "planning"
+            await self.db.commit()
+
+            yield _event(
+                "run_started",
+                {
+                    "run_id": run.id,
+                    "conversation_id": conversation.id,
+                    "mode": self.user_settings.operating_mode,
+                    "status": run.status,
+                },
+            )
+
+            decision = resolve(user_message, mode=OperatingMode(self.user_settings.operating_mode))
+            if decision.direct_tool is not None:
+                async for item in self._run_direct(
+                    run=run,
+                    conversation=conversation,
+                    ctx=ctx,
+                    tool=decision.direct_tool,
+                    intent=decision.intent,
+                ):
+                    yield item
+                return
+
+            async for item in self._run_conversation(
+                run=run,
+                conversation=conversation,
+                ctx=ctx,
+                user_message=user_message,
+                history=history,
+                event=event,
+            ):
+                yield item
+        except RunCancelled:
+            run.status = "cancelled"
+            run.finished_at = utcnow()
+            await self.db.commit()
+            yield _event(
+                "done",
+                {"run_id": run.id, "status": "cancelled", "warnings": self._warnings},
+            )
+        except BudgetExceeded:
+            run.status = "failed"
+            run.error_code = "BUDGET_EXCEEDED"
+            run.warnings = list(self._warnings)
+            run.finished_at = utcnow()
+            await self.db.commit()
+            yield _event(
+                "error",
+                {
+                    "code": "BUDGET_EXCEEDED",
+                    "message": "The AI budget for this run or day has been reached.",
+                    "request_id": request_id_var.get(),
+                },
+            )
+        except ProviderError as exc:
+            run.status = "failed"
+            run.error_code = exc.code
+            run.warnings = list(self._warnings)
+            run.finished_at = utcnow()
+            await self.db.commit()
+            yield _event(
+                "error",
+                {"code": exc.code, "message": str(exc), "request_id": request_id_var.get()},
+            )
+        except AppError as exc:
+            run.status = "failed"
+            run.error_code = exc.code
+            run.finished_at = utcnow()
+            await self.db.commit()
+            yield _event(
+                "error",
+                {"code": exc.code, "message": exc.message, "request_id": request_id_var.get()},
+            )
+        except Exception:
+            logger.exception("orchestrator_failed", run_id=str(run.id))
+            await self.db.rollback()
+            fresh = await self.db.get(AgentRun, run.id)
+            if fresh is not None:
+                fresh.status = "failed"
+                fresh.error_code = "INTERNAL_ERROR"
+                fresh.finished_at = utcnow()
+                await self.db.commit()
+            yield _event(
+                "error",
+                {
+                    "code": "INTERNAL_ERROR",
+                    "message": "The run failed unexpectedly.",
+                    "request_id": request_id_var.get(),
+                },
+            )
+        finally:
+            active_runs.unregister(run.id)
+
+    # ---- deterministic path ---------------------------------------------
+    def _direct_answer(self, tool: str, outcome: ToolOutcome) -> str:
+        if outcome.status != "ok" or outcome.result is None:
+            return f"**{tool}** failed: {outcome.error_code or 'unknown error'}"
+        result = outcome.result
+        if tool == "system.health":
+            database = result.get("database") or {}
+            vector = result.get("pgvector") or {}
+            return (
+                f"PostgreSQL {database.get('version') or 'unknown'} — {database.get('status')}. "
+                f"pgvector {vector.get('version') or 'not installed'} — {vector.get('status')}."
+            )
+        if tool == "settings.get":
+            return (
+                f"Theme: **{result.get('theme')}** · Timezone: **{result.get('timezone')}** · "
+                f"Locale: **{result.get('locale')}** · Mode: **{result.get('operating_mode')}**"
+            )
+        return json.dumps(result, indent=2, ensure_ascii=False)
+
+    async def _run_direct(
+        self,
+        *,
+        run: AgentRun,
+        conversation: Conversation,
+        ctx: ToolContext,
+        tool: str,
+        intent: str,
+    ) -> AsyncIterator[dict[str, Any]]:
+        run.intent = intent
+        run.status = "executing"
+        await self.db.commit()
+        started = time.perf_counter()
+        outcome = await self.tools.invoke(ctx, tool, {})
+        duration = int((time.perf_counter() - started) * 1000)
+        spec = self.tools.get(tool)
+        level = int(spec.level) if spec is not None else 0
+        await self._step(
+            run=run,
+            kind="tool",
+            tool=tool,
+            status=outcome.status,
+            level=level,
+            output=outcome.result,
+            error_code=outcome.error_code,
+            duration_ms=duration,
+        )
+        yield _event(
+            "step",
+            {
+                "seq": self._seq,
+                "kind": "tool",
+                "tool": tool,
+                "status": outcome.status,
+                "duration_ms": duration,
+                "level": level,
+                "error_code": outcome.error_code,
+            },
+        )
+        text = self._direct_answer(tool, outcome)
+        yield _event("token", {"text": text})
+        yield await self._finish(
+            run=run,
+            conversation=conversation,
+            text=text,
+            citations=[{"type": "tool", "tool": tool}] if outcome.status == "ok" else [],
+            model=None,
+            usage=Usage(),
+        )
+
+    # ---- conversational path --------------------------------------------
+    async def _run_conversation(
+        self,
+        *,
+        run: AgentRun,
+        conversation: Conversation,
+        ctx: ToolContext,
+        user_message: str,
+        history: list[dict[str, str]],
+        event: Any,
+    ) -> AsyncIterator[dict[str, Any]]:
+        registry = await self._registry_or_fail()
+        context = self._context_history(history)
+        routes = registry.route(self._requested_model, self.settings.ai_default_tier)
+        if not routes:
+            raise ProviderNotConfiguredError("No AI provider is configured")
+        primary = routes[0]
+
+        # ---- plan --------------------------------------------------------
+        plan_request = CompletionRequest(
+            model=primary.model.model_id,
+            messages=self._to_chat(
+                planner_messages(
+                    history=context,
+                    user_message=user_message,
+                    tools=tuple(self.tools.for_packs(None)),
+                )
+            ),
+            json_mode=True,
+            max_tokens=min(1500, primary.model.max_output),
+        )
+        await self._guard_budget(run, primary, plan_request)
+        plan_started = time.perf_counter()
+        outcome = await registry.complete(
+            routes,
+            lambda model: CompletionRequest(
+                model=model.model_id,
+                messages=plan_request.messages,
+                json_mode=True,
+                max_tokens=min(1500, model.max_output),
+            ),
+            max_retries=self.settings.ai_max_retries,
+        )
+        for attempt in outcome.attempts:
+            self._warn(f"provider_retry:{attempt.provider}")
+        if outcome.route != primary:
+            self._warn("fallback_model")
+        if outcome.route.provider_name == "fake":
+            self._warn("fake_provider")
+        plan_cost = calculate_cost(outcome.route.model, outcome.result.usage)
+        if plan_cost is None:
+            self._warn("unpriced_model")
+        await self._record_call(
+            run=run,
+            route=outcome.route,
+            usage=outcome.result.usage,
+            cost=plan_cost,
+            purpose="plan",
+            latency_ms=int((time.perf_counter() - plan_started) * 1000),
+        )
+        run.model_id = outcome.route.model.qualified_name
+        await self.db.flush()
+
+        try:
+            plan = validate_plan(
+                parse_plan(outcome.result.text),
+                self.tools,
+                max_steps=self.settings.ai_max_plan_steps,
+            )
+        except PlanRejected as exc:
+            logger.warning("plan_rejected", code=exc.code, run_id=str(run.id))
+            self._warn(f"plan_rejected:{exc.code}")
+            plan = Plan(intent="chat")
+
+        run.intent = plan.intent
+        run.packs = plan.packs
+        run.plan = plan.model_dump(mode="json")
+        await self.db.flush()
+        await self._step(
+            run=run,
+            kind="plan",
+            status="ok",
+            output={"intent": plan.intent, "packs": plan.packs, "steps": len(plan.steps)},
+        )
+        yield _event(
+            "step",
+            {
+                "seq": self._seq,
+                "kind": "plan",
+                "tool": None,
+                "status": "ok",
+                "intent": plan.intent,
+                "packs": plan.packs,
+                "steps": len(plan.steps),
+            },
+        )
+
+        results: dict[str, dict[str, Any]] = {}
+        tool_results: list[dict[str, Any]] = []
+        proposals: list[dict[str, Any]] = []
+        failed_steps: set[str] = set()
+        run.status = "executing"
+        await self.db.commit()
+
+        for step in plan.steps:
+            if event.is_set():
+                raise RunCancelled
+            if any(dependency in failed_steps for dependency in step.depends_on):
+                failed_steps.add(step.id)
+                continue
+            spec = self.tools.get(step.tool)
+            if spec is None:
+                failed_steps.add(step.id)
+                self._warn(f"tool_unknown:{step.tool}")
+                continue
+
+            args = self._resolve_args(
+                step.args, conversation=conversation, run=run, results=results
+            )
+            if spec.mutating:
+                if ctx.autonomy_paused:
+                    failed_steps.add(step.id)
+                    self._warn("autonomy_paused")
+                    await self._step(
+                        run=run,
+                        kind="tool",
+                        tool=step.tool,
+                        status="denied",
+                        level=int(spec.level),
+                        error_code="AUTONOMY_PAUSED",
+                    )
+                    yield _event(
+                        "step",
+                        {
+                            "seq": self._seq,
+                            "kind": "tool",
+                            "tool": step.tool,
+                            "status": "denied",
+                            "level": int(spec.level),
+                            "error_code": "AUTONOMY_PAUSED",
+                        },
+                    )
+                    continue
+                proposal = await execution.create_proposal(
+                    self.db,
+                    user_id=self.user.id,
+                    run_id=run.id,
+                    conversation_id=conversation.id,
+                    spec=spec,
+                    args=args,
+                    ttl_hours=self.settings.ai_proposal_ttl_hours,
+                )
+                await self._step(
+                    run=run,
+                    kind="tool",
+                    tool=step.tool,
+                    status="awaiting_approval",
+                    level=int(spec.level),
+                    output={"proposal_id": str(proposal.id), "args_hash": proposal.args_hash},
+                )
+                proposals.append(
+                    {
+                        "id": str(proposal.id),
+                        "tool": proposal.tool,
+                        "level": proposal.level,
+                        "risk": proposal.risk,
+                        "preview_md": proposal.preview_md,
+                        "args": proposal.args,
+                        "args_hash": proposal.args_hash,
+                        "expires_at": _iso(proposal.expires_at),
+                    }
+                )
+                run.status = "awaiting_approval"
+                await self.db.commit()
+                yield _event(
+                    "proposal",
+                    {
+                        "id": proposal.id,
+                        "run_id": run.id,
+                        "tool": proposal.tool,
+                        "level": proposal.level,
+                        "risk": proposal.risk,
+                        "preview_md": proposal.preview_md,
+                        "args_hash": proposal.args_hash,
+                        "expires_at": proposal.expires_at,
+                    },
+                )
+                yield _event(
+                    "step",
+                    {
+                        "seq": self._seq,
+                        "kind": "tool",
+                        "tool": step.tool,
+                        "status": "awaiting_approval",
+                        "level": int(spec.level),
+                        "proposal_id": str(proposal.id),
+                    },
+                )
+                continue
+
+            started = time.perf_counter()
+            tool_outcome = await self.tools.invoke(ctx, step.tool, args)
+            duration = int((time.perf_counter() - started) * 1000)
+            await self._step(
+                run=run,
+                kind="tool",
+                tool=step.tool,
+                status=tool_outcome.status,
+                level=int(spec.level),
+                output=tool_outcome.result,
+                error_code=tool_outcome.error_code,
+                duration_ms=duration,
+            )
+            if tool_outcome.status == "ok" and tool_outcome.result is not None:
+                results[step.id] = tool_outcome.result
+                tool_results.append(
+                    {
+                        "tool": step.tool,
+                        "args_hash": tool_args_hash(step.tool, args),
+                        "result": tool_outcome.result,
+                    }
+                )
+            else:
+                failed_steps.add(step.id)
+                self._warn(f"tool_failed:{step.tool}")
+            await self.db.commit()
+            yield _event(
+                "step",
+                {
+                    "seq": self._seq,
+                    "kind": "tool",
+                    "tool": step.tool,
+                    "status": tool_outcome.status,
+                    "level": int(spec.level),
+                    "duration_ms": duration,
+                    "error_code": tool_outcome.error_code,
+                },
+            )
+
+        if event.is_set():
+            raise RunCancelled
+
+        # ---- synthesis ---------------------------------------------------
+        yield _event("synthesis_started", {"proposals": len(proposals)})
+        messages = synthesis_messages(
+            history=context,
+            user_message=user_message,
+            plan=plan,
+            tool_results=tool_results,
+            proposals=proposals,
+            warning_note=(
+                "Autonomy is paused; mutating steps were not proposed."
+                if ctx.autonomy_paused
+                else None
+            ),
+        )
+        synthesis_routes = registry.route(
+            run.model_id or self._requested_model, self.settings.ai_default_tier
+        )
+        request = synthesis_routes[0]
+        build = lambda model: CompletionRequest(  # noqa: E731
+            model=model.model_id,
+            messages=self._to_chat(messages),
+            max_tokens=min(1200, model.max_output),
+            temperature=0.2,
+        )
+        await self._guard_budget(run, request, build(request.model))
+
+        text_parts: list[str] = []
+        usage = Usage()
+        used_route: Route | None = None
+        last_error: ProviderError | None = None
+        for route in synthesis_routes:
+            started = time.perf_counter()
+            emitted = False
+            try:
+                async for chunk in route.provider.stream(build(route.model)):
+                    if event.is_set():
+                        raise RunCancelled
+                    if chunk.text:
+                        emitted = True
+                        text_parts.append(chunk.text)
+                        yield _event("token", {"text": chunk.text})
+                    if chunk.usage is not None:
+                        usage = chunk.usage
+                used_route = route
+                latency = int((time.perf_counter() - started) * 1000)
+                if usage.total_tokens == 0:
+                    usage = Usage(
+                        prompt_tokens=build(route.model).token_estimate(),
+                        completion_tokens=max(1, len("".join(text_parts)) // 4),
+                    )
+                cost = calculate_cost(route.model, usage)
+                if cost is None:
+                    self._warn("unpriced_model")
+                if route.provider_name == "fake":
+                    self._warn("fake_provider")
+                await self._record_call(
+                    run=run,
+                    route=route,
+                    usage=usage,
+                    cost=cost,
+                    purpose="synthesize",
+                    latency_ms=latency,
+                )
+                break
+            except ProviderError as exc:
+                last_error = exc
+                await self._record_call(
+                    run=run,
+                    route=route,
+                    usage=Usage(),
+                    cost=Decimal("0"),
+                    purpose="synthesize",
+                    latency_ms=int((time.perf_counter() - started) * 1000),
+                    status="error",
+                    error_code=exc.code,
+                )
+                if emitted:
+                    raise
+                self._warn(f"provider_failed:{route.provider_name}")
+
+        if used_route is None:
+            # Graceful degradation: answer from tool output without a model.
+            if last_error is None:
+                raise ProviderNotConfiguredError("No synthesis provider available")
+            self._warn("synthesis_fallback")
+            text_parts = [
+                "The model provider is unavailable. Here are the tool results:\n\n"
+                + (
+                    "\n".join(
+                        f"- **{item['tool']}** → "
+                        f"`{json.dumps(item['result'], ensure_ascii=False)[:300]}`"
+                        for item in tool_results
+                    )
+                    or "No tool results were produced."
+                )
+            ]
+            yield _event("token", {"text": text_parts[0]})
+
+        text = "".join(text_parts).strip()
+        if not text:
+            text = "The model returned an empty response. Please try again."
+            self._warn("empty_response")
+
+        await self._step(
+            run=run,
+            kind="verify",
+            status="ok",
+            output={
+                "citations": len(tool_results),
+                "proposals": len(proposals),
+                "warnings": len(self._warnings),
+                "tokens": usage.total_tokens,
+            },
+        )
+        yield _event(
+            "step",
+            {
+                "seq": self._seq,
+                "kind": "verify",
+                "status": "ok",
+                "citations": len(tool_results),
+                "warnings": len(self._warnings),
+            },
+        )
+
+        yield await self._finish(
+            run=run,
+            conversation=conversation,
+            text=text,
+            citations=[
+                {"type": "tool", "tool": item["tool"], "args_hash": item["args_hash"]}
+                for item in tool_results
+            ],
+            model=used_route.model.qualified_name if used_route else None,
+            usage=usage,
+        )
+
+    # ---- completion ------------------------------------------------------
+    async def _finish(
+        self,
+        *,
+        run: AgentRun,
+        conversation: Conversation,
+        text: str,
+        citations: list[dict[str, Any]],
+        model: str | None,
+        usage: Usage,
+    ) -> dict[str, Any]:
+        message = await conversation_service.append_message(
+            self.db,
+            conversation_id=conversation.id,
+            role="assistant",
+            content=text,
+            run_id=run.id,
+            citations=citations,
+            token_in=run.token_in,
+            token_out=run.token_out,
+            model_id=model,
+        )
+        await conversation_service.record_usage(
+            self.db,
+            conversation=conversation,
+            token_in=run.token_in,
+            token_out=run.token_out,
+            cost=run.cost_usd or Decimal("0"),
+        )
+        conversation.last_message_at = utcnow()
+        run.warnings = list(self._warnings)
+        run.status = "completed" if run.status != "awaiting_approval" else "awaiting_approval"
+        run.finished_at = utcnow()
+        if run.status == "awaiting_approval":
+            run.finished_at = None
+        await self.db.flush()
+        await audit.record(
+            self.db,
+            actor_type="agent",
+            actor_id=str(self.user.id),
+            action="ai.run.completed",
+            outcome="allowed",
+            target_type="run",
+            target_id=str(run.id),
+            level=0,
+            run_id=str(run.id),
+            meta={
+                "model": model,
+                "tokens_in": run.token_in,
+                "tokens_out": run.token_out,
+                "cost_usd": str(run.cost_usd),
+                "warnings": self._warnings,
+            },
+        )
+        await self.db.commit()
+        return _event(
+            "done",
+            {
+                "run_id": run.id,
+                "conversation_id": conversation.id,
+                "message_id": message.id,
+                "status": run.status,
+                "model": model,
+                "usage": {
+                    "prompt_tokens": run.token_in,
+                    "completion_tokens": run.token_out,
+                    "total_tokens": run.token_in + run.token_out,
+                },
+                "cost_usd": float(run.cost_usd or Decimal("0")),
+                "citations": citations,
+                "warnings": self._warnings,
+            },
+        )

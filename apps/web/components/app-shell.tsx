@@ -9,6 +9,7 @@ import { mutate } from "@/lib/client";
 import type { User } from "@/lib/types";
 
 const NAV = [
+  { href: "/chat", label: "Chat" },
   { href: "/dashboard", label: "Dashboard" },
   { href: "/settings", label: "Settings" },
 ];

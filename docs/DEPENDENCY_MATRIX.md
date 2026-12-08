@@ -34,12 +34,12 @@
 | `argon2-cffi` | 25.1.0 | password hashing | low |
 | `cryptography` | latest 4x | AES-GCM, HKDF | low |
 | `structlog` | 26.1.0 | structured logging | low |
-| `httpx` | 0.29.0 | outbound HTTP + tests | low |
+| `httpx` | 0.29.0 | outbound HTTP for provider adapters + tests (runtime dep since Phase 3) | low |
 | `apscheduler` | 3.11.3 | scheduling (Phase 8) | medium — in-process scheduler; replace with a queue if multi-worker |
-| `openai` | 3.65.0 | OpenAI + compatible adapter | medium — SDK majors move fast; pin exact |
-| `anthropic` | 2.18.0 | Claude adapter | medium |
-| `google-genai` | 3.7.0 | Gemini adapter | medium |
-| `tiktoken` | 0.14.0 | token counting (OpenAI models) | low — model-specific, fallback to char/4 estimate |
+| `openai` | 3.65.0 | **not installed** — OpenAI adapter is hand-rolled over `httpx` (ADR-018) | — |
+| `anthropic` | 2.18.0 | **not installed** — Anthropic adapter is hand-rolled over `httpx` | — |
+| `google-genai` | 3.7.0 | **not installed** — Gemini adapter deferred | — |
+| `tiktoken` | 0.14.0 | **not installed** — token counts use the provider's `usage` or a char/4 estimate | — |
 | `pypdf` | latest | PDF extraction | low |
 | `python-docx` | latest | DOCX extraction | low |
 | `pytest` | 9.2.0 | tests | low |
@@ -49,6 +49,11 @@
 | `pip-audit` | latest | dependency CVE scan | low |
 
 **Deliberately excluded:** Celery/Redis (unneeded at this scale), LangChain/LlamaIndex (opaque orchestration; we need explicit control over tool authz), SQLModel (redundant layer), Django (wrong shape for an API-first system).
+
+**Phase 3 note:** provider adapters speak HTTP directly via `httpx` (no vendor SDK),
+so the only Phase 3 addition to runtime deps is `httpx`. The `openai`/`anthropic`
+SDK rows above are future options only if a capability is needed that the raw HTTP
+path cannot express.
 
 ---
 
@@ -70,6 +75,11 @@
 | `recharts` | latest | charts | medium — heavy; only if needed, else hand-rolled SVG |
 
 **Deliberately excluded:** shadcn/ui CLI (we hand-roll ~8 primitives to avoid a dependency tree), Redux (React Query + local state suffices), NextAuth (session auth is simple and must be auditable), any CSS-in-JS runtime.
+
+**Phase 3 note:** only `next`, `react`, `react-dom`, `tailwindcss`, `typescript`,
+and `@types/*` are installed today. `react-query`, `zod`, `vitest`, `eslint`,
+`lucide-react`, and `recharts` are options for later phases, not current dependencies —
+the chat UI uses plain React state and a hand-written SSE reader.
 
 ---
 

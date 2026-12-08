@@ -73,6 +73,15 @@ flowchart TB
 
 ## 3. The six stages
 
+> **Phase 3 status:** stages 3.1–3.6 are implemented in `app/ai/orchestrator.py`,
+> `app/ai/planning.py`, `app/ai/intent.py`, and `app/ai/tools/`. The current tool
+> catalogue is the Phase 3 subset (`system.health`, `settings.get`,
+> `settings.update_preferences`, `conversation.rename`); the 20 packs arrive in
+> Phases 4–5. Two deviations from this design are deliberate: an invalid plan falls
+> back to a chat-only answer (no auto-repair pass), and the context assembler currently
+> carries conversation history rather than profile/memory/time sections (those land
+> with Phase 4 memory). Everything else matches the descriptions below.
+
 ### 3.1 Intent + mode resolver (deterministic first)
 Regex/keyword/entity rules handle ~60% of commands without an LLM ("add task …", "log 30 min study …", "what's due today"). This saves cost, cuts latency, and makes common operations testable without a model. Only unmatched input goes to the LLM classifier.
 
@@ -194,7 +203,7 @@ async def invoke(self, tool: str, args: dict, ctx: PermissionContext):
 | Provider 429/5xx | Exponential backoff (3 tries) → fallback model in chain → degrade to data-only answer with a warning |
 | Tool timeout | Step marked `timeout`, plan continues if the step is optional; else partial result + explicit warning |
 | Tool exception | Retried once if idempotent; then surfaced as `step_failed`, never swallowed |
-| Schema-invalid plan | One repair attempt with the validation errors; then deterministic fallback (keyword router) |
+| Schema-invalid plan | Rejected by `validate_plan`; the run degrades to a chat-only answer with a `plan_rejected:<code>` warning (no repair pass in v0.1) |
 | Approval expired | Proposal becomes `expired`; no execution |
 | Budget exceeded | Run halts with `budget_exceeded`; partial results returned |
 | Emergency stop | `system_state.autonomy_paused = true`; worker skips all L4 jobs; API rejects L3+ execution |

@@ -1,10 +1,12 @@
 import { cookies } from "next/headers";
 
 import type {
+  ConversationSummary,
   HealthResponse,
   SessionResponse,
   SettingsResponse,
   SetupStatus,
+  UsageResponse,
 } from "./types";
 
 // Server-to-server calls go straight to the API, forwarding the cookie that
@@ -36,3 +38,6 @@ export const getServerHealth = () => serverGet<HealthResponse>("/api/v1/system/h
 export const getServerSettings = () => serverGet<SettingsResponse>("/api/v1/settings");
 export const getServerSessions = () => serverGet<import("./types").SessionInfo[]>("/api/v1/auth/sessions");
 export const getSetupStatus = () => serverGet<SetupStatus>("/api/v1/auth/setup-status");
+export const getServerConversations = () =>
+  serverGet<ConversationSummary[]>("/api/v1/conversations?limit=50");
+export const getServerUsage = () => serverGet<UsageResponse>("/api/v1/ai/usage");

@@ -184,3 +184,51 @@ Format: `ADR-NNN · Title · Status · Date`. Status: `accepted` | `proposed` | 
 **Decision.** Fixed-window counters live in an `asyncio`-safe in-process store (`app/core/rate_limit.py`), keyed by bucket + IP for login and by session for authenticated buckets. Limits are documented in `docs/API_SPECIFICATION.md`.
 
 **Consequences.** Correct for the current single-worker deployment and restart-resets counters, which is acceptable for local use. If the deployment ever runs more than one worker or replica, the limiter must move to Redis or Postgres **before** it is relied on; this is recorded as a Phase 10 task, not a silent limitation.
+
+---
+
+## ADR-018 — Provider protocol with a registry, fallback chain, and a gated fake
+**Status:** accepted · **2026-12-08**
+
+**Context.** NEXORA must speak to OpenAI, Anthropic, and any OpenAI-compatible endpoint, degrade gracefully when a provider fails, and still be fully testable offline with no API key.
+
+**Decision.** One `Provider` protocol (`app/ai/providers/base.py`) with typed request/result/usage and an error taxonomy whose `retryable` flag drives bounded retries (rate-limit, timeout, 5xx). A `ProviderRegistry` loads enabled models from `ai.providers`/`ai.models`, decrypts keys on demand, and returns an ordered fallback chain (requested model first, then default, then tier distance). A deterministic `FakeProvider` satisfies the same protocol and is available when `AI_PROVIDER_MODE=auto` outside production (or `fake` explicitly), and is excluded in production/live mode.
+
+**Consequences.** One call path regardless of vendor; retries are bounded and only on safe errors; tests and offline dev need no key. Production with no configured provider raises a clear `PROVIDER_NOT_CONFIGURED` error.
+
+**Alternatives rejected.** Per-vendor orchestration (duplication); mocking the provider in tests (does not exercise the real pipeline).
+
+---
+
+## ADR-019 — Typed planner: strict JSON, never free-form execution
+**Status:** accepted · **2026-12-08**
+
+**Context.** The model must never hand back instructions that the orchestrator executes verbatim.
+
+**Decision.** The planner returns a JSON document validated by Pydantic into a `Plan` (steps with a tool name, canonical args, dependency ids). `validate_plan` rejects unknown tools, invalid arguments, dependency cycles, and oversized plans; it topologically orders steps and coerces args through each tool's Pydantic schema. An invalid plan degrades to a chat-only answer with a warning instead of crashing or executing anything.
+
+**Consequences.** Tool execution is always catalogue-validated; a confused model cannot invent a tool or malformed arguments. Planning never executes mutating tools — those become proposals.
+
+---
+
+## ADR-020 — Hash-bound, single-use approvals with re-authentication
+**Status:** accepted · **2026-12-08** (extends ADR-011)
+
+**Context.** Approving an action must bind to exactly the proposed tool and arguments, survive tampering, and require the owner to re-prove their identity.
+
+**Decision.** A proposal stores `sha256(tool + canonical_json(args))`. Approve/reject writes one `ai.approvals` row (a unique constraint enforces one decision per proposal) and transitions the proposal under a row lock. Mutating approvals additionally require a single-use re-auth token (the Phase 2 grant) plus CSRF; the token is consumed even if the tool later fails. Execution re-checks the hash, expiry, and pause state.
+
+**Consequences.** Approving A cannot execute B; replay and stale/tampered proposals are rejected (`PROPOSAL_STALE`, `PROPOSAL_EXPIRED`, `PROPOSAL_NOT_PENDING`). Autonomy pause blocks new mutating proposals and re-checks at execution.
+
+---
+
+## ADR-021 — SSE via Starlette StreamingResponse; httpx becomes a runtime dep
+**Status:** accepted · **2026-12-08**
+
+**Context.** Streaming chat answers to the browser should not add a new protocol dependency.
+
+**Decision.** The orchestrator yields JSON-safe events (`run_started`, `step`, `token`, `proposal`, `synthesis_started`, `done`, `error`) and the route emits them with `text/event-stream` via Starlette's `StreamingResponse`. `httpx` (already a dev dependency) moves to runtime for the provider adapters.
+
+**Consequences.** No new SSE library; the same generator serves both the fake and real providers. The request-scoped DB session stays open for the whole stream, so the orchestrator commits per stage.
+
+**Alternatives rejected.** WebSockets (bidirectional complexity not needed for chat); a vendored SSE encoder (Starlette already provides framing).

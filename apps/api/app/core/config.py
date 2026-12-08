@@ -46,12 +46,23 @@ class Settings(BaseSettings):
     db_pool_size: int = 5
     db_max_overflow: int = 5
 
-    # ---- ai guardrails (used from Phase 3) ----
+    # ---- ai guardrails ----
     ai_daily_budget_usd: float = Field(3.0, alias="AI_DAILY_BUDGET_USD", ge=0)
     ai_run_budget_usd: float = Field(0.25, alias="AI_RUN_BUDGET_USD", ge=0)
     ai_default_tier: Literal["fast", "standard", "reasoning"] = Field(
         "standard", alias="AI_DEFAULT_TIER"
     )
+    ai_provider_mode: Literal["auto", "fake", "live"] = Field(
+        "auto", alias="AI_PROVIDER_MODE"
+    )
+    ai_request_timeout_seconds: float = Field(
+        60.0, alias="AI_REQUEST_TIMEOUT_SECONDS", ge=5, le=300
+    )
+    ai_max_retries: int = Field(2, alias="AI_MAX_RETRIES", ge=0, le=5)
+    ai_messages_token_budget: int = Field(6000, alias="AI_MESSAGES_TOKEN_BUDGET", ge=500)
+    ai_history_messages: int = Field(20, alias="AI_HISTORY_MESSAGES", ge=0, le=100)
+    ai_max_plan_steps: int = Field(8, alias="AI_MAX_PLAN_STEPS", ge=1, le=20)
+    ai_proposal_ttl_hours: int = Field(24, alias="AI_PROPOSAL_TTL_HOURS", ge=1, le=168)
 
     # ---- features ----
     enable_metrics: bool = Field(False, alias="ENABLE_METRICS")

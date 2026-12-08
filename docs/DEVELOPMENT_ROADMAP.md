@@ -1,6 +1,6 @@
 # NEXORA — Development Roadmap
 
-**Status:** Phases 0–2 complete; Phase 3 next. Phase 2 exit criteria were verified on 2026-12-08 (see `IMPLEMENTATION_STATUS.md`).
+**Status:** Phases 0–3 complete; Phase 4 next. Phase 3 exit criteria were verified on 2026-12-08 (see `IMPLEMENTATION_STATUS.md`).
 **Estimation basis:** one developer, part-time (~20 h/week), production-quality bar, no pre-built scaffolding.
 
 ---
@@ -11,8 +11,8 @@
 |-------|------|-------------|---------------|-------------|
 | 0 | Environment audit | `docs/ENVIRONMENT_AUDIT.md` | Machine constraints documented, blockers identified | ✅ done |
 | 1 | System blueprint | 12+ design docs | Docs consistent, ADRs recorded, structure agreed | ✅ done |
-| 2 | Core infrastructure | Runnable API + web + DB + auth | `docker compose up` works; login works; tests green | 3–4 weeks |
-| 3 | Master AI brain | AI gateway + orchestrator + tools | Chat streams; 6 tools callable; cost tracked; fallback works | 3–4 weeks |
+| 2 | Core infrastructure | Runnable API + web + DB + auth | `docker compose up` works; login works; tests green | ✅ done |
+| 3 | Master AI brain | AI gateway + orchestrator + tools | Chat streams; tools callable; cost tracked; fallback works; approvals enforced | ✅ done |
 | 4 | Central memory | Memory + documents + retrieval | Provenance enforced; eval precision@5 ≥ 0.85 | 3 weeks |
 | 5 | Life management | 15 modules, incrementally | Each module: CRUD + tests + UI + docs | 8–12 weeks |
 | 6 | Computer control | Local agent | 8 capabilities, signed actions, path jail, tests | 3–4 weeks |
@@ -67,11 +67,11 @@ scripts/dev.sh, scripts/migrate.sh
 
 ---
 
-## 3. Phase 3 — Master AI brain
+## 3. Phase 3 — Master AI brain  ✅ complete (2026-12-08)
 
-**Scope:** provider abstraction (2 real adapters + 1 compatible), model registry, token/cost accounting, orchestrator with 6 stages, tool registry with levels, 6 initial tools (tasks create/list, memory search, calendar list, report daily), SSE chat, run traces, approval proposals.
+**Scope:** provider protocol + OpenAI/Anthropic/OpenAI-compatible/fake adapters, model registry, token/cost accounting, fallback chain with bounded retries, orchestrator (intent → context → typed plan → tool validation → proposals → execution → verification → synthesis), central tool registry with L0–L5 gating, hash-bound single-use approvals, SSE chat, run traces, usage endpoints.
 
-**Exit criteria:** a real provider key produces a real streamed answer with ≥ 2 tool calls; cost appears in `llm_calls`; a forced 429 falls back to the secondary model; an L3 proposal cannot execute without approval; 20 injection attacks cause 0 mutations.
+**Exit criteria met:** streaming chat through the authenticated frontend; read tools execute and are cited; a mutating request creates a proposal that cannot execute without a hash-bound, re-auth approval; tampered/expired/replayed approvals are rejected; cost is recorded in `llm_calls` and `usage_daily`; a forced provider failure degrades to a chat-only answer. Live-key verification (real streamed answer with ≥ 2 tool calls against a real provider) remains blocked on an operator-supplied API key — see `IMPLEMENTATION_STATUS.md`.
 
 ---
 

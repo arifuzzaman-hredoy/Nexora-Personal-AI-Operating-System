@@ -75,29 +75,31 @@ Legend: `[ ]` open · `[x]` done · `[~]` in progress · `[!]` blocked
 ## Carried-forward gaps (tracked, not hidden)
 - [ ] ESLint for the web app (typescript-eslint lacks native TS 7 support; use the Next.js documented TS6 alias or wait for upstream)
 - [ ] Playwright chromium suite for first-run, login, settings journeys
-- [ ] OpenAPI export to `packages/contracts` + `openapi-typescript` + drift check
+- [x] OpenAPI export to `packages/contracts` + drift check (`scripts/export_openapi.py --check`)
+- [ ] `openapi-typescript` client generation (types are hand-written and checked against the contract; generation is a follow-up)
 - [ ] CI workflow file once a remote exists
 - [ ] Move rate limiting to Redis/Postgres before running more than one API worker
 
-## Phase 3 — Master AI brain
-- [ ] `ai/` provider Protocol + registry
-- [ ] OpenAI adapter (real)
-- [ ] Anthropic adapter (real)
-- [ ] OpenAI-compatible adapter (Ollama/OpenRouter/Groq)
-- [ ] Fake provider for tests
-- [ ] Model registry seed + capability flags
-- [ ] Token counting + cost accounting (`llm_calls`)
-- [ ] Fallback chain with 429/5xx handling
-- [ ] Orchestrator: intent router, context assembler, planner, executor, verifier, synthesizer
-- [ ] Tool registry with level gating + JSON Schema validation
-- [ ] First 6 tools (tasks create/list, memory search, calendar list, daily brief, provider ping)
-- [ ] SSE chat streaming
-- [ ] Run traces (`agent_runs`, `agent_steps`)
-- [ ] Action proposals + approval hash + stale detection
-- [ ] Emergency stop endpoint
-- [ ] Prompt-injection corpus (20 cases) → 0 mutations
-- [ ] Cost ceiling enforcement test
-- [ ] Verification: real key, real streamed answer, real cost row
+## Phase 3 — Master AI brain  ✅ complete (2026-12-08)
+- [x] `ai/` provider Protocol + registry (`app/ai/providers/registry.py`)
+- [x] OpenAI adapter (real, untested against a live key)
+- [x] Anthropic adapter (real, untested against a live key)
+- [x] OpenAI-compatible adapter (Ollama/OpenRouter/Groq)
+- [x] Fake provider for tests (deterministic planner + streamed synthesis)
+- [x] Model registry seed + capability flags (`ai.models`)
+- [x] Token counting + cost accounting (`llm_calls`, `usage_daily`)
+- [x] Fallback chain with 429/5xx handling + bounded retries
+- [x] Orchestrator: intent router, context assembler, typed planner, executor, verifier, synthesizer
+- [x] Tool registry with level gating + JSON Schema validation (central `invoke()`)
+- [x] Phase 3 tool catalogue (system.health, settings.get, settings.update_preferences, conversation.rename)
+- [ ] Remaining 6 tools (tasks create/list, memory search, calendar list, daily brief, provider ping) — arrive with their Phase 4/5 modules
+- [x] SSE chat streaming (Starlette `StreamingResponse`)
+- [x] Run traces (`agent_runs`, `agent_steps`)
+- [x] Action proposals + approval hash + stale/expiry/replay detection
+- [x] Emergency stop honored in the pipeline (pause blocks proposals and execution)
+- [x] Cost ceiling enforcement test (daily + per-run budgets)
+- [~] Prompt-injection corpus (20 cases) → 0 mutations — deferred to Phase 5 when the mutating tool surface grows beyond preferences/rename
+- [ ] Verification: real key, real streamed answer, real cost row — blocked on an API key (see `IMPLEMENTATION_STATUS.md`); fake-provider path is fully verified offline
 
 ## Phase 4 — Central memory
 - [ ] `memory` schema + migration

@@ -101,33 +101,34 @@ Revoke `UPDATE`/`DELETE` from the app role; only a maintenance role may archive.
 
 ---
 
-## 4. AI schema (`ai`)
+## 4. AI schema (`ai`) — implemented in Phase 3
 
-### 4.1 `ai_providers`
-`id`, `name` (`openai|anthropic|google|openai_compatible`), `base_url`, `api_key_enc` (bytea, AES-GCM), `is_enabled`, `health_status` (`unknown|ok|error`), `last_checked_at`, `notes`.
+### 4.1 `providers`
+`name` (PK, `openai|anthropic|openai_compatible|fake`), `base_url`, `api_key_enc` (bytea, AES-GCM), `is_enabled`, `health_status` (`unknown|ok|error`), `last_checked_at`, `notes`, `created_at`, `updated_at`.
 
-> Keys are encrypted with a key derived from `NEXORA_MASTER_KEY` (32 bytes, from env or OS keyring). Plaintext keys never touch the DB, logs, or API responses (`••••last4` only).
+> Keys are encrypted with a key derived from `NEXORA_MASTER_KEY` (32 bytes). Plaintext keys never touch the DB, logs, or API responses (`configured` + `••••last4` only).
 
-### 4.2 `ai_models`
-`id`, `provider_id`, `model_id` (e.g. `gpt-5.1`), `display_name`, `context_window`, `max_output`, `supports_tools`, `supports_vision`, `supports_json`, `input_cost_per_mtok`, `output_cost_per_mtok`, `tier` (`fast|standard|reasoning`), `is_default_for` (text[]), `is_enabled`, `metadata jsonb`.
+### 4.2 `models`
+`id` (UUIDv7), `provider_name` (FK → `providers.name`), `model_id`, `display_name`, `context_window`, `max_output`, `supports_tools`, `supports_vision`, `supports_json`, `input_cost_per_mtok`, `output_cost_per_mtok` (nullable → unpriced), `tier` (`fast|standard|reasoning`), `is_default`, `is_enabled`, `metadata jsonb`. Unique on `(provider_name, model_id)`.
 
 ### 4.3 `conversations` / `messages`
-`conversations`: `id`, `title`, `mode`, `pinned`, `archived_at`, `token_count`, `cost_usd`.
-`messages`: `id`, `conversation_id`, `role` (`user|assistant|system|tool`), `content`, `citations jsonb`, `attachments jsonb`, `token_in/out`, `model_id`, `run_id`, `created_at`.
+`conversations`: `id`, `user_id`, `title`, `mode`, `pinned`, `archived_at`, `token_count`, `cost_usd`, `last_message_at`, `created_at`, `updated_at`.
+`messages`: `id`, `conversation_id`, `run_id`, `role` (`user|assistant|system|tool`), `content`, `citations jsonb`, `attachments jsonb`, `token_in/out`, `model_id`, `created_at`.
 
 ### 4.4 `agent_runs` / `agent_steps`
-`agent_runs`: `id`, `conversation_id`, `trigger` (`chat|schedule|monitor|api`), `mode`, `packs text[]`, `status` (`queued|planning|executing|awaiting_approval|done|failed|halted`), `plan jsonb`, `prompt_hash`, `cost_usd`, `tokens_in/out`, `latency_ms`, `error`, `started_at`, `finished_at`.
-`agent_steps`: `id`, `run_id`, `seq`, `kind` (`tool|llm|verify`), `tool`, `args jsonb`, `result jsonb`, `level`, `status`, `duration_ms`, `error`.
+`agent_runs`: `id`, `conversation_id`, `user_id`, `trigger` (`chat|schedule|monitor|api`), `mode`, `status` (`queued|planning|executing|awaiting_approval|completed|failed|cancelled`), `intent`, `packs text[]`, `plan jsonb`, `warnings jsonb`, `error_code`, `model_id`, `token_in/out`, `cost_usd`, `started_at`, `finished_at`, `created_at`.
+`agent_steps`: `id`, `run_id`, `seq`, `kind` (`plan|tool|llm|verify|synthesis`), `tool`, `status`, `level`, `input jsonb`, `output jsonb`, `duration_ms`, `error_code`, `created_at`. Unique `(run_id, seq)`.
 
 ### 4.5 `llm_calls`
-`id`, `run_id`, `provider_id`, `model_id`, `purpose` (`classify|plan|synthesize|embed|summarize`), `tokens_in`, `tokens_out`, `cost_usd`, `latency_ms`, `fallback_index`, `status`, `error_code`, `created_at`.
+`id`, `run_id`, `provider`, `model_id`, `purpose` (`plan|synthesize|classify`), `prompt_tokens`, `completion_tokens`, `cost_usd`, `latency_ms`, `status` (`ok|error`), `error_code`, `created_at`.
 
-### 4.6 `action_proposals` / `approvals`
-`action_proposals`: `id`, `run_id`, `tool`, `args jsonb`, `args_hash`, `level`, `risk_class` (`low|medium|high|critical`), `preview_md`, `status` (`pending|approved|rejected|expired|executed|failed`), `expires_at`.
-`approvals`: `id`, `proposal_id`, `decided_by`, `decision`, `reason`, `decided_at`, `reauth_verified bool`.
+### 4.6 `action_proposals` / `approvals` / `tool_executions`
+`action_proposals`: `id`, `run_id`, `conversation_id`, `user_id`, `tool`, `args jsonb`, `args_hash` (sha256 of tool + canonical args), `level`, `status` (`pending|approved|rejected|executed|failed|expired`), `preview_md`, `risk` (`low|medium|high|critical`), `expires_at`, `approved_at`, `rejected_at`, `executed_at`, `result jsonb`, `error_code`, `created_at`.
+`approvals`: `id`, `proposal_id` (unique — one decision per proposal), `user_id`, `decision`, `args_hash`, `reauth_used bool`, `note`, `created_at`.
+`tool_executions`: `id`, `proposal_id`, `run_id`, `user_id`, `tool`, `args_hash`, `status` (`ok|error|denied`), `result jsonb`, `error_code`, `duration_ms`, `created_at`.
 
 ### 4.7 `usage_daily`
-Materialized rollup: `day`, `provider`, `model`, `calls`, `tokens_in`, `tokens_out`, `cost_usd`. Refreshed by the worker; backs the cost dashboard.
+`user_id` + `day` (composite PK), `calls`, `prompt_tokens`, `completion_tokens`, `cost_usd`, `updated_at`. Upserted on every successful LLM call; backs the cost dashboard and budget guards.
 
 ---
 

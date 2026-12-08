@@ -8,9 +8,41 @@ from autogenerate or from the mapper configuration.
 from __future__ import annotations
 
 from app.db.base import Base
+from app.modules.ai.models import (
+    ActionProposal,
+    AgentRun,
+    AgentStep,
+    AIModel,
+    AIProvider,
+    Approval,
+    Conversation,
+    LLMCall,
+    Message,
+    ToolDefinition,
+    ToolExecution,
+    UsageDaily,
+)
 from app.modules.audit.models import AuditLog
 from app.modules.sessions.models import AuthSession
 from app.modules.settings.models import UserSettings
 from app.modules.users.models import User
 
-__all__ = ["AuditLog", "AuthSession", "Base", "User", "UserSettings"]
+__all__ = [
+    "AIModel",
+    "AIProvider",
+    "ActionProposal",
+    "AgentRun",
+    "AgentStep",
+    "Approval",
+    "AuditLog",
+    "AuthSession",
+    "Base",
+    "Conversation",
+    "LLMCall",
+    "Message",
+    "ToolDefinition",
+    "ToolExecution",
+    "UsageDaily",
+    "User",
+    "UserSettings",
+]

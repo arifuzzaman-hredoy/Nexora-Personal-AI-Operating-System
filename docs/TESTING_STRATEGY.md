@@ -33,7 +33,7 @@
 
 ## 2. Test environment
 
-- **Database:** real PostgreSQL 17 with pgvector, started by Compose (profile `test`), on a separate database `nexora_test`. **No SQLite** — pgvector, JSONB operators, and `timestamptz` behavior differ.
+- **Database:** real PostgreSQL 18 with pgvector, started by Compose (profile `test`), on a separate database `nexora_test`. **No SQLite** — pgvector, JSONB operators, and `timestamptz` behavior differ.
 - **Isolation:** each test runs in a transaction that is rolled back; schema migrations run once per session (`alembic upgrade head`).
 - **LLM:** a `FakeProvider` implementing the same Protocol, with deterministic fixtures. Live-provider tests are opt-in (`RUN_LIVE_AI=1`) and never run in CI by default.
 - **Time:** `freezegun` / injected clock. Tests never depend on the wall clock or the machine's timezone (CI runs with `TZ=UTC`).
@@ -57,6 +57,14 @@
 | Jobs | idempotent run, failure recorded, no double-execution, pause respected |
 | Local agent | signature verify, expiry, path jail, shell allowlist, capability check |
 | Ingestion | md/txt/pdf extraction, chunk boundaries, dedupe by hash, resumability |
+
+**Phase 3 status:** the AI/Agents/Tools rows are implemented in
+`tests/unit/test_ai_core.py` (canonical hashing, plan parse/validate, cycle/size/unknown-tool/
+bad-args rejection, intent resolution, pricing, fake provider) and
+`tests/integration/test_ai_chat.py` (SSE chat, read-tool citation, run traces, proposals,
+approve/reject/replay/expiry/tamper, emergency pause, provider/model/tool/usage endpoints,
+central tool-registry denial cases). The 20-case prompt-injection corpus is deferred to
+Phase 5, when the mutating tool surface grows.
 
 ---
 

@@ -2,8 +2,8 @@
 
 **A personal AI operating system — one system, one intelligence, your entire life.**
 
-> **Status: Phases 0–2 complete. Phase 3 not started.**
-> The API, web shell, authentication, audit log, and database run and are tested on this machine (92 backend tests, 32-check end-to-end smoke). Everything beyond core infrastructure is still design-only — see [Implementation Status](IMPLEMENTATION_STATUS.md) for the evidence.
+> **Status: Phases 0–3 complete.**
+> The API, web shell, authentication, audit log, database, and the AI brain (provider gateway, typed planner, tool registry, approvals, streaming chat) run and are tested on this machine — 156 backend tests and a 50-check end-to-end smoke. Memory and life-management packs are still design-only — see [Implementation Status](IMPLEMENTATION_STATUS.md) for the evidence.
 
 ---
 
@@ -57,11 +57,11 @@ apps/
   web/            Next.js dashboard (app/, components/, lib/, Dockerfile)
   local-agent/    Outbound-only Windows automation agent      (Phase 6)
 packages/
-  contracts/      Generated OpenAPI types + shared schemas    (Phase 3)
+  contracts/      Committed OpenAPI contract (scripts/export_openapi.py)     (Phase 3)
 infra/
   docker/         Reserved for compose helpers / init SQL
 docs/             Architecture and operations documentation
-scripts/          setup_postgres_wsl.sh, verify_docs.py
+scripts/          setup_postgres_wsl.sh, verify_docs.py, export_openapi.py, smoke_e2e.py
 ```
 
 ## Quickstart (native, verified on 2026-12-08)
@@ -86,6 +86,11 @@ npm run dev            # http://localhost:3000
 
 Open `http://localhost:3000` and create the owner account on first run. Secrets live in
 `.env` (copy `.env.example`); the app refuses to start with a missing or short master key.
+
+**AI providers:** with no key configured, chat runs on the deterministic offline provider
+(available outside production). Add a real key under **Settings → AI** (encrypted at rest)
+to use OpenAI, Anthropic, or any OpenAI-compatible endpoint. See `docs/COST_MODEL.md` for
+budget behaviour.
 
 **Docker Compose** is prepared (`docker compose up -d --build`) but not run here: the Docker
 disk image is on `C:` with ~11.6 GB free. See `docs/DEPLOYMENT_GUIDE.md` §1 before using it.

@@ -104,55 +104,83 @@ Set-Cookie: __Host-nexora_session=…; HttpOnly; Secure; SameSite=Lax; Path=/
 ```json
 {
   "conversation_id": "018f…" | null,
-  "message": "Plan my week; I have a physics exam on the 19th",
+  "message": "Change my theme to dark",
   "mode": "assisted",
+  "model": "openai:gpt-4o-mini",
   "attachments": []
 }
 ```
 
-Event stream:
+`conversation_id` may be null (a new conversation is created, titled from the first
+message). `mode` is accepted for compatibility but **ignored**: the operating mode is a
+security setting owned by `/settings` and is never taken from the request. `model` is an
+optional routing hint (qualified name `provider:model_id`).
+
+Event stream (a subset appears per run):
 ```
 event: run_started
-data: {"run_id":"018f…","packs":["academic","productivity"]}
+data: {"run_id":"018f…","conversation_id":"018f…","mode":"assisted","status":"planning"}
 
 event: step
-data: {"seq":1,"tool":"academic.list_exams","status":"ok","duration_ms":84}
+data: {"seq":1,"kind":"plan","tool":null,"status":"ok","intent":"settings_update_preferences","steps":1}
 
-event: token
-data: {"text":"You have "}
+event: step
+data: {"seq":2,"kind":"tool","tool":"settings.update_preferences","status":"awaiting_approval","level":3,"proposal_id":"018f…"}
 
 event: proposal
-data: {"id":"018f…","tool":"productivity.create_task","level":3,"preview_md":"…"}
+data: {"id":"018f…","run_id":"018f…","tool":"settings.update_preferences","level":3,"risk":"medium","preview_md":"…","args_hash":"…","expires_at":"…"}
+
+event: token
+data: {"text":"I'll update "}
 
 event: done
-data: {"run_id":"018f…","citations":[…],"warnings":[],"cost_usd":0.0031}
+data: {"run_id":"018f…","conversation_id":"018f…","status":"awaiting_approval","model":"fake:nexora-fake-1","usage":{"prompt_tokens":…,"completion_tokens":…,"total_tokens":…},"cost_usd":0.0,"citations":[…],"warnings":[]}
 ```
 
-Errors mid-stream: `event: error` + `data: {code, message, request_id}`. The client must handle a truncated stream as a failure, never as success.
+Errors mid-stream: `event: error` + `data: {code, message, request_id}`. The client must
+treat a truncated stream as a failure, never as success. A `done` with `status:
+awaiting_approval` means the answer is complete but a mutating step is waiting in the
+approvals list.
 
 ### Other chat endpoints
 | Method | Path | Purpose |
 |--------|------|---------|
-| GET | `/conversations` | list, cursor paginated |
-| POST | `/conversations` | create |
-| GET | `/conversations/{id}/messages` | history |
+| GET | `/conversations` | list, cursor paginated (`cursor`, `limit`) |
+| POST | `/conversations` | create (`{title}`) |
+| GET | `/conversations/{id}` | read one |
+| GET | `/conversations/{id}/messages` | history (`limit`) |
 | DELETE | `/conversations/{id}` | archive (soft) |
-| POST | `/chat/stop` | cancel an active run (`{run_id}`) |
-| GET | `/runs/{id}` | full trace (steps, tools, cost) |
-| POST | `/runs/{id}/cancel` | cancel |
+| GET | `/runs/{id}` | full trace (steps, plan, cost) |
+| POST | `/runs/{id}/cancel` | cancel an active run |
 
 ### Approvals
 | Method | Path | Body | Notes |
 |--------|------|------|-------|
 | GET | `/approvals` | — | pending proposals |
-| POST | `/approvals/{proposal_id}/approve` | `{reauth_token?}` | executes the **exact** `args_hash` |
-| POST | `/approvals/{proposal_id}/reject` | `{reason}` | |
-| POST | `/autonomy/pause` | — | emergency stop |
-| POST | `/autonomy/resume` | `{reauth_token}` | |
+| POST | `/approvals/{proposal_id}/approve` | `{note?}` | requires `X-Reauth-Token` header + CSRF; executes the **exact** `args_hash` |
+| POST | `/approvals/{proposal_id}/reject` | `{reason?}` | |
+| POST | `/settings/autonomy/pause` | — | emergency stop (no re-auth) |
+| POST | `/settings/autonomy/resume` | — | requires `X-Reauth-Token` header |
 
+Approval failure codes: `REAUTH_REQUIRED`, `PROPOSAL_STALE` (args changed), `PROPOSAL_EXPIRED`,
+`PROPOSAL_NOT_PENDING` (already decided), `PROPOSAL_NOT_APPROVED`.
 ```json
-{"error":{"code":"PROPOSAL_STALE","message":"Underlying data changed since the proposal was created","request_id":"req_…"}}
+{"error":{"code":"PROPOSAL_STALE","message":"Underlying action changed since the proposal was created","request_id":"req_…"}}
 ```
+
+### AI configuration and usage
+| Method | Path | Purpose |
+|--------|------|---------|
+| GET | `/ai/usage` | today + 30-day totals, budgets |
+| GET | `/ai/models` | model registry (pricing, tier, flags) |
+| PATCH | `/ai/models/{id}` | edit pricing/tier/enablement/default |
+| GET | `/ai/providers` | provider status (`configured`, `is_enabled`, `key_hint`) |
+| PUT | `/ai/providers/{name}` | set API key (encrypted at rest), base URL, enable |
+| DELETE | `/ai/providers/{name}` | remove the key and disable |
+| GET | `/ai/tools` | tool catalogue with level and schema |
+
+Provider responses never return a key: only `configured` and a masked `key_hint` (last four
+characters). The `fake` provider is managed by the environment and cannot be edited via the API.
 
 ---
 
@@ -286,9 +314,9 @@ GET /system/metrics  → Prometheus text (Phase 10; `ENABLE_METRICS` is false)
 
 ## 8. OpenAPI and client generation
 
-- The FastAPI app is the single source of truth; the OpenAPI schema is exported at build time to `packages/contracts/openapi.json`.
-- TypeScript types are generated with `openapi-typescript` into `packages/contracts/src/api.ts`.
-- A CI check fails if the committed schema differs from the generated one — this prevents frontend/backend drift.
+- The FastAPI app is the single source of truth; the OpenAPI schema is exported to `packages/contracts/openapi.json` with `python scripts/export_openapi.py`.
+- The contract is drift-checked with `python scripts/export_openapi.py --check` (the committed file must match the running app).
+- TypeScript types are currently hand-written in `apps/web/lib/types.ts`; generating them with `openapi-typescript` is a tracked follow-up.
 
 ---
 

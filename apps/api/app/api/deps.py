@@ -84,6 +84,18 @@ def rate_limit(bucket: str, limit: int, window: float = 60.0) -> Callable[..., A
     return _dependency
 
 
+def session_rate_limit(
+    bucket: str, limit: int, window: float = 60.0
+) -> Callable[..., Awaitable[None]]:
+    """Dependency factory: per-session sliding window for authenticated actions."""
+
+    async def _dependency(session: CurrentSession) -> None:
+        await limiter.check(f"{bucket}:{session.id}", limit, window)
+
+    _dependency.__name__ = f"session_rate_limit_{bucket}"
+    return _dependency
+
+
 def audit_actor(user: User) -> str:
     """Stable, non-secret actor identifier for audit rows."""
     return str(user.id)

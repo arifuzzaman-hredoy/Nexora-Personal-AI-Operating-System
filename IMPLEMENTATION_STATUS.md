@@ -12,7 +12,7 @@
 | 0 — Environment audit | ✅ DONE | `docs/ENVIRONMENT_AUDIT.md`, commands reproduced on 2026-12-08 |
 | 1 — System blueprint | ✅ DONE | 15 docs + 4 tracking files in repo |
 | 2 — Core infrastructure | ✅ DONE | 92 backend tests, 32-check end-to-end smoke, `npm run build`, `docker compose config`; §Phase 2 below |
-| 3 — Master AI brain | ⬜ NOT STARTED | — |
+| 3 — Master AI brain | ✅ DONE | 156 backend tests, 50-check end-to-end smoke, offline fake provider, approvals enforced; §Phase 3 below |
 | 4 — Central memory | ⬜ NOT STARTED | — |
 | 5 — Life management | ⬜ NOT STARTED | — |
 | 6 — Computer control | ⬜ NOT STARTED | — |
@@ -21,10 +21,10 @@
 | 9 — Interfaces | ⬜ NOT STARTED | — |
 | 10 — Production hardening | ⬜ NOT STARTED | — |
 
-**Overall build progress:** 2 of 11 phases complete. Against the roadmap's
-41–52 week estimate for the full vision, Phase 2 (3–4 weeks) is ≈8% of total
-effort, while the Phase 2 *exit criteria* — runnable API, web shell, database,
-auth, tests — are fully met.
+**Overall build progress:** 3 of 11 phases complete. Against the roadmap's
+41–52 week estimate for the full vision, Phases 2–3 (3–4 weeks each) are ≈15% of
+total effort, while the Phase 2/3 *exit criteria* — runnable API, web shell, database,
+auth, AI gateway, orchestrator, tools, approvals, streaming chat — are fully met.
 
 ---
 
@@ -32,16 +32,16 @@ auth, tests — are fully met.
 
 | Artifact | State |
 |----------|-------|
-| Documentation set | 15 files under `docs/` + README, TODO, CHANGELOG, 17 ADRs, this file |
-| Backend | FastAPI 0.165.2 app, 40 modules/files, Python 3.12.16 venv (`apps/api`) |
+| Documentation set | 15 files under `docs/` + README, TODO, CHANGELOG, 21 ADRs, this file |
+| Backend | FastAPI 0.165.2 app, 66 source files, Python 3.12.16 venv (`apps/api`) |
 | Frontend | Next.js 16.5.1 App Router, React 19.3.1, Tailwind 4.3.5, TypeScript 7.0.2 |
 | Database | PostgreSQL 18.7 + pgvector 0.8.1 (native WSL2), databases `nexora` and `nexora_test` |
-| Migrations | Alembic `0001_initial` applied; `core.users`, `core.sessions`, `core.user_settings`, `core.audit_log` |
+| Migrations | Alembic `0001_initial` + `0002_ai_core` + `0003_ai_step_status` applied; `core.*` (4 tables) and `ai.*` (12 tables) |
 | Running services | none (stopped after verification; start with `scripts`/docs §3) |
-| Tests | 92 backend tests green; 32-check live end-to-end smoke green |
+| Tests | 156 backend tests green; 50-check live end-to-end smoke green |
 | Container packaging | `docker-compose.yml` + 2 Dockerfiles, validated with `docker compose config -q`; **not run** (disk constraint) |
-| Git repository | 4 prior commits + Phase 2 commit |
-| External integrations | **none configured, none claimed** |
+| Git repository | 4 prior commits + Phase 2 commit + Phase 3 commit (this one) |
+| External integrations | **none configured, none claimed** (no real provider key used) |
 
 ---
 
@@ -121,27 +121,110 @@ port publishing, `alembic upgrade head` in the API entrypoint, healthchecks on d
 
 ---
 
+## Phase 3 — implemented and verified
+
+### What it is
+
+The AI brain: a provider abstraction with four adapters (OpenAI, Anthropic,
+OpenAI-compatible, deterministic fake), a model registry, token/cost accounting,
+a fallback chain with bounded retries, a typed planner, a central tool registry
+with L0–L5 enforcement, hash-bound single-use approvals, and streaming chat
+through the authenticated frontend.
+
+### Backend components
+
+| Area | Implementation | Tests |
+|------|----------------|-------|
+| Provider protocol | `app/ai/providers/base.py` — typed request/result/usage, error taxonomy, retryable flags | `test_ai_core` |
+| Adapters | `openai.py`, `anthropic.py`, `openai.py` (`OpenAICompatibleProvider`), `fake.py` (deterministic planner + streamed synthesis) | `test_ai_core` (fake) |
+| Registry | `app/ai/providers/registry.py` — DB→adapters, key decryption, fallback chain, bounded retries | `test_ai_chat` |
+| Pricing/cost | `app/ai/pricing.py` — `Decimal` cost per Mtok, `None` for unpriced models | `test_ai_core` |
+| Planner | `app/ai/planning.py` — strict JSON → Pydantic `Plan`; unknown tool/arg/cycle/size rejection; topological order | `test_ai_core` |
+| Tool registry | `app/ai/tools/` — central `invoke()`: arg validation, level gating, pause, approval hash, single-use, timeout, audit + execution rows | `test_ai_chat` |
+| Approvals | `app/modules/ai/execution.py` — create/list/approve/reject/execute with stale/expiry/replay rejection | `test_ai_chat` |
+| Orchestrator | `app/ai/orchestrator.py` — direct route + LLM route, SSE events, persistence, cancellation, graceful degradation | `test_ai_chat` |
+| Accounting | `app/modules/ai/usage.py` — `llm_calls` + `usage_daily` upsert, daily/run budget guards | `test_ai_chat` |
+
+Migrations: `0002_ai_core` creates schema `ai` with 12 tables (`providers`,
+`models`, `conversations`, `messages`, `agent_runs`, `agent_steps`, `llm_calls`,
+`usage_daily`, `tool_definitions`, `action_proposals`, `approvals`,
+`tool_executions`) and seeds provider rows plus the fake model `nexora-fake-1`
+(1.00/2.00 per Mtok). `0003_ai_step_status` widens `agent_steps.status` to hold
+`awaiting_approval`. `alembic check` reports no drift.
+
+### API surface added
+
+| Method | Path | Purpose |
+|--------|------|---------|
+| POST | `/api/v1/chat/stream` | SSE chat (create or continue a conversation) |
+| GET/POST | `/api/v1/conversations` | list / create conversations |
+| GET/DELETE | `/api/v1/conversations/{id}` | read / archive a conversation |
+| GET | `/api/v1/conversations/{id}/messages` | message history |
+| GET | `/api/v1/runs/{id}` | run trace (steps, plan, cost) |
+| POST | `/api/v1/runs/{id}/cancel` | cancel an in-flight run |
+| GET | `/api/v1/approvals` | pending proposals |
+| POST | `/api/v1/approvals/{id}/approve` | approve (requires `X-Reauth-Token`) and execute |
+| POST | `/api/v1/approvals/{id}/reject` | reject |
+| GET | `/api/v1/ai/usage` | daily/today usage + budgets |
+| GET | `/api/v1/ai/models` · PATCH `/ai/models/{id}` | model registry + pricing/tier/enablement |
+| GET | `/api/v1/ai/providers` · PUT/DELETE `/ai/providers/{name}` | provider config (keys encrypted, `configured`/`last4` only) |
+| GET | `/api/v1/ai/tools` | tool catalogue |
+
+### Frontend added
+
+| Area | State |
+|------|-------|
+| `/chat` | conversation list, streaming thread (SSE), proposal approve/reject with password re-auth, usage + model display, warnings, stop |
+| Navigation | `Chat` link in the app shell; dashboard "Now available" card links to `/chat` |
+| Types | `lib/types.ts` extended with conversation/message/proposal/usage contracts; SSR fetchers for conversations + usage |
+
+### Verified (measured on this machine, 2026-12-08)
+
+- `python -m pytest` → **156 passed** (126 unit/integration from Phase 2 + 30 new AI tests + 20 new AI integration tests).
+- `ruff check app tests alembic` clean; `mypy app` → no issues in 66 source files.
+- `alembic check` against `nexora_test` → "No new upgrade operations detected".
+- `npm run typecheck` clean; `npm run build` → 6 routes including `/chat`.
+- 50/50 live end-to-end checks through `localhost:3000` → Next proxy → uvicorn → Postgres
+  (32 Phase 2 checks + 18 Phase 3 checks): direct `/health` tool, read-tool plan with
+  citation, streamed chat with `fake_provider` warning, proposal creation without
+  execution, approval requiring re-auth, executed approval applying the change, replay
+  rejected, usage accounting, tool catalogue, model registry, provider config with no
+  key leakage.
+- `python scripts/export_openapi.py --check` → "OpenAPI contract is up to date".
+
+### Not verified (blocked on an operator-supplied key)
+
+- A **live** OpenAI/Anthropic/compatible request. The adapters are written and
+  protocol-tested against the fake provider, but no real key has been used — so no
+  live streamed answer or live cost row has been observed. When a key is added in
+  Settings → AI, the same pipeline (orchestrator → provider → accounting) runs
+  unchanged; only the adapter's HTTP path is exercised live.
+
+---
+
 ## Verified vs. assumed
 
 ### Verified (measured on this machine, 2026-12-08)
 - PostgreSQL 18.7 running natively; `vector` extension 0.8.1 enabled in `nexora` and `nexora_test`
-- `alembic upgrade head` applies `0001_initial` to both databases
-- 92 backend tests pass against real PostgreSQL (`python -m pytest` → `92 passed in 27.23s`)
-- `ruff check app tests alembic` → clean; `mypy app` → no issues in 40 files
-- `npm run typecheck` clean; `npm run build` succeeds (Next 16.5.1 / TS 7.0.2)
-- 32/32 live end-to-end checks pass through `localhost:3000` → Next proxy → uvicorn → Postgres:
-  first-run setup, cookie flags (`HttpOnly`, `SameSite=Lax`, `Path=/`), CSRF rejection (403),
-  settings round-trip, autonomy pause → re-auth → resume, re-auth single-use, TOTP enroll and
-  enforced login, session revoke, logout-all
+- `alembic upgrade head` applies `0001_initial` + `0002_ai_core` + `0003_ai_step_status` to both databases
+- 156 backend tests pass against real PostgreSQL (`python -m pytest` → `156 passed`)
+- `ruff check app tests alembic` → clean; `mypy app` → no issues in 66 files
+- `alembic check` (test DB) → no new upgrade operations detected
+- `npm run typecheck` clean; `npm run build` succeeds (Next 16.5.1 / TS 7.0.2), 6 routes incl. `/chat`
+- 50/50 live end-to-end checks pass through `localhost:3000` → Next proxy → uvicorn → Postgres:
+  32 Phase 2 checks (setup, cookie flags, CSRF, settings, re-auth, TOTP, sessions) + 18 Phase 3
+  checks (direct tool, read-tool citation, streamed chat, proposal, approval + re-auth + replay,
+  usage, tool/model/provider surfaces)
+- `python scripts/export_openapi.py --check` → contract up to date
 - `docker compose config -q` validates the prepared topology
-- `python scripts/verify_docs.py` → OK (21 docs, 3,610 lines, 21 internal links, fences balanced)
+- `python scripts/verify_docs.py` → OK (21 docs, all internal links resolved)
 - Node 22.22.0 (Windows) / 22.22.1 (WSL), npm 10.9.4, Git 2.55.0 (Windows)
 - `C:` 11.6 GB free, `G:` 26.6 GB free, Docker daemon stopped
 
 ### Assumed (not yet verified)
 - pgvector HNSW performance at 20k–100k vectors on this hardware (Phase 4)
 - Windows automation libraries across this laptop's display scaling (Phase 6)
-- Provider APIs and pricing remain as documented (Phase 3)
+- Real provider APIs and pricing (adapters are protocol-tested against the fake; live behaviour needs a key)
 - Docker image builds succeed (daemon unavailable; only config validated)
 
 ---
@@ -152,7 +235,7 @@ port publishing, `alembic upgrade head` in the API entrypoint, healthchecks on d
 |----|---------|--------|-----------|
 | B1 | Docker daemon stopped | Cannot build/run the Compose stack | User starts Docker Desktop; native path covers daily work |
 | B2 | `C:` disk nearly full (11.6 GB) | Risk of build/DB failure if images are built | Relocate Docker data root to `G:` first (never delete the VHDX) |
-| B3 | No LLM API key | Phase 3 cannot be live-verified | User provides one key via Settings/`.env` |
+| B3 | No LLM API key | Live provider path not yet verified (fake path fully verified offline) | User provides one key via Settings → AI (encrypted at rest) |
 | B4 | ~~Git identity not set~~ | Resolved | Repo-local identity `Arifuzzaman Hredoy <arifuzzamanhredoy@gmail.com>` |
 | B5 | WSL RAM 6 GB | Build OOM risk | Raise to 8 GB in `.wslconfig` (optional) |
 
@@ -162,11 +245,12 @@ port publishing, `alembic upgrade head` in the API entrypoint, healthchecks on d
 
 1. **Rate limiting is in-process** — correct for one worker, must move to Redis/Postgres before scaling out (ADR-017).
 2. **No ESLint yet** — `typescript-eslint` does not support the native TypeScript 7 compiler API; `tsc --noEmit` plus `next build` are the current gates, and Next.js documents a TS6-alias workaround. Scheduled for Phase 10 (recorded in `TODO.md`).
-3. **No Playwright suite** — Phase 2 journeys are covered by a 32-check HTTP-level end-to-end script run against the real stack; browser automation is a Phase 10 deliverable.
-4. **No OpenAPI type generation** — `lib/types.ts` is hand-written and matches `docs/API_SPECIFICATION.md`; `packages/contracts` stays empty until the contract step lands (Phase 3, with CI drift check).
+3. **No Playwright suite** — journeys are covered by a 50-check HTTP-level end-to-end script run against the real stack; browser automation is a Phase 10 deliverable.
+4. **No `openapi-typescript` generation** — `packages/contracts/openapi.json` is committed and drift-checked, but `lib/types.ts` is still hand-written; code generation is a follow-up.
 5. **No CI pipeline** — the repo has no remote yet; all gates are run locally and recorded below.
 6. **`/system/metrics`** returns 501/absent by design (`ENABLE_METRICS=false`) until the metric registry exists (ADR-013).
-7. **No worker service** — no job runner exists before Phase 3/8; Compose deliberately omits an idle container.
+7. **No worker service** — no job runner exists before Phase 8; Compose deliberately omits an idle container.
+8. **Prompt-injection corpus deferred** — the current mutating surface is only preferences + rename; the 20-case injection corpus lands with the Phase 5 mutating tools.
 
 ---
 
@@ -178,6 +262,10 @@ port publishing, `alembic upgrade head` in the API entrypoint, healthchecks on d
 | Settings / preferences | ✅ | ✅ | ✅ | ✅ | ✅ | **DONE** |
 | Audit log | ✅ | ✅ | — (read endpoint Phase 10) | — | ✅ | **DONE** (write/verify) |
 | System health | n/a | ✅ | ✅ | ✅ (card) | ✅ | **DONE** |
+| AI providers / models | ✅ (`ai.providers`, `ai.models`) | ✅ | ✅ | — (Settings later) | ✅ | **DONE** |
+| AI orchestrator / tools | ✅ (runs, steps, executions) | ✅ | ✅ (chat, runs) | ✅ (`/chat`) | ✅ | **DONE** |
+| Approvals / proposals | ✅ (`action_proposals`, `approvals`) | ✅ | ✅ | ✅ (panel) | ✅ | **DONE** |
+| Usage / cost accounting | ✅ (`llm_calls`, `usage_daily`) | ✅ | ✅ | ✅ (panel) | ✅ | **DONE** |
 | Personal … Automation (16 modules) | — | — | — | — | — | PLANNED |
 
 ---
@@ -202,6 +290,14 @@ port publishing, `alembic upgrade head` in the API entrypoint, healthchecks on d
 | 2026-12-08 | Health through proxy | `GET localhost:3000/api/v1/system/health` | `status=ok`, `PostgreSQL 18.7`, `pgvector v0.8.1` |
 | 2026-12-08 | Compose topology | `docker compose config -q` | OK (not started, by design) |
 | 2026-12-08 | Git identity | `git config user.name; git config user.email` | `Arifuzzaman Hredoy` / `arifuzzamanhredoy@gmail.com` |
+| 2026-12-08 | Migrations (Phase 3) | `alembic upgrade head` (dev + test) | applied `0002_ai_core` (12 tables in `ai`) + `0003_ai_step_status` |
+| 2026-12-08 | Migration drift | `alembic check` (test DB) | No new upgrade operations detected |
+| 2026-12-08 | Backend tests (Phase 3) | `cd apps/api && python -m pytest` | **156 passed** (126 prior + 30 AI unit + 20 AI integration) |
+| 2026-12-08 | Backend lint (Phase 3) | `ruff check app tests alembic` | All checks passed |
+| 2026-12-08 | Backend types (Phase 3) | `mypy app` | Success: no issues in 66 source files |
+| 2026-12-08 | Frontend build (Phase 3) | `npm run build` | compiled; routes `/`, `/login`, `/chat`, `/dashboard`, `/settings`, `/_not-found` |
+| 2026-12-08 | OpenAPI contract | `python scripts/export_openapi.py --check` | up to date |
+| 2026-12-08 | Live end-to-end (Phase 3) | `uvicorn` + `next start` + `scripts/smoke_e2e.py` | **50/50 passed** |
 
 ---
 

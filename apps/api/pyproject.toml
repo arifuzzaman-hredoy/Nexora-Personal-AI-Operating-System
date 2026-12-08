@@ -16,6 +16,7 @@ dependencies = [
     "cryptography>=43,<50",
     "structlog==26.1.0",
     "email-validator>=2.2,<3",
+    "httpx>=0.28,<1",
 ]
 
 [project.optional-dependencies]
@@ -23,7 +24,6 @@ dev = [
     "pytest>=8.3,<10",
     "pytest-asyncio>=0.24,<2",
     "pytest-cov>=5,<8",
-    "httpx>=0.28,<1",
     "ruff>=0.8,<1",
     "mypy>=1.13,<2",
 ]

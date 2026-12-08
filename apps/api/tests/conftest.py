@@ -95,8 +95,13 @@ async def _truncate_core_tables() -> None:
     async with engine.begin() as conn:
         await conn.execute(
             text(
-                "TRUNCATE core.users, core.sessions, core.user_settings, core.audit_log "
-                "RESTART IDENTITY CASCADE"
+                # AI tables that hold user data are cleared explicitly. The
+                # provider/model/tool catalogue rows are seeded by migration and
+                # intentionally survive, so they are never truncated.
+                "TRUNCATE core.users, core.sessions, core.user_settings, core.audit_log, "
+                "ai.conversations, ai.messages, ai.agent_runs, ai.agent_steps, "
+                "ai.llm_calls, ai.usage_daily, ai.action_proposals, ai.approvals, "
+                "ai.tool_executions, ai.tool_definitions RESTART IDENTITY CASCADE"
             )
         )
 

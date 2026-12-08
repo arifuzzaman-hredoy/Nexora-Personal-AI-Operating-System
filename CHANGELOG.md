@@ -49,9 +49,24 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 - Test database is cleared before each test as well as after, so a manual API run cannot poison the next suite.
 - Login audit row no longer reads an expired ORM attribute after rollback.
 
+### Added — 2026-12-08 (Phase 3)
+- AI provider layer: typed `Provider` protocol, error taxonomy with bounded retries, OpenAI + Anthropic + OpenAI-compatible adapters, and a deterministic fake provider for offline dev/tests.
+- Model registry (`ai.models`), provider config (`ai.providers`) with AES-GCM-encrypted keys, capability flags, editable pricing/tier/enablement.
+- Provider registry with fallback chain (requested → default → tier distance) and production gating (`AI_PROVIDER_MODE`).
+- Token/cost accounting: `ai.llm_calls` records per call, `ai.usage_daily` aggregates per day, daily and per-run budget guards.
+- Typed planner: strict JSON validated by Pydantic, unknown-tool/argument/cycle/size rejection, graceful chat-only fallback; planning never executes mutations.
+- Central tool registry (`ToolRegistry.invoke`) with JSON Schema validation, L0–L5 gating, deny-by-default, timeout, audit + execution recording. Initial tools: `system.health`, `settings.get`, `settings.update_preferences`, `conversation.rename`.
+- Hash-bound, single-use approvals (ADR-020): proposal → approve (with re-auth) / reject → execute, with stale/expiry/replay rejection; emergency pause honored.
+- Orchestrator pipeline: intent → context → plan → tool validation → proposals → execution → verification → streamed synthesis, with SSE events, run traces, cancellation, and graceful degradation.
+- API: `POST /chat/stream` (SSE), conversations CRUD, runs trace + cancel, approvals list/approve/reject, usage, models, providers, tools.
+- Frontend: `/chat` (conversation list, streaming thread, proposal approve/reject with re-auth, usage + model display), nav link, dashboard link.
+- Database: Alembic `0002_ai_core` (12 tables in schema `ai`) + `0003_ai_step_status`; seeded providers and fake model.
+- Contracts: `scripts/export_openapi.py` (write + `--check`) and committed `packages/contracts/openapi.json`.
+- Tests: 30 new AI unit tests + 20 AI integration tests + extended 50-check live smoke (`scripts/smoke_e2e.py`).
+
 ### Not yet implemented
-- Phases 3–10: AI gateway/orchestrator, memory, life modules, computer control, integrations, autonomous execution, extra interfaces, production hardening.
-- No external integration is configured; no live third-party API call has been made.
+- Phases 4–10: memory, life modules, computer control, integrations, autonomous execution, extra interfaces, production hardening.
+- No external integration is configured; no live third-party API call has been made. Real-key provider verification is blocked on an operator-supplied key.
 
 ---
 

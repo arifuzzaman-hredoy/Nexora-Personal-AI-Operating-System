@@ -134,7 +134,7 @@ export default async function DashboardPage() {
         </Card>
 
         <Card>
-          <CardHeader title="What's next" description="The foundation is ready for intelligence." />
+          <CardHeader title="Now available" description="The foundation is ready for intelligence." />
           <CardBody>
             <ol className="space-y-3 text-sm">
               <li className="flex gap-3">
@@ -142,8 +142,14 @@ export default async function DashboardPage() {
                 <span>
                   <span className="font-medium">Intelligence core</span>
                   <span className="block text-xs text-muted">
-                    Model routing, budgets, and structured outputs.
+                    Model routing, budgets, structured outputs, and approvals.
                   </span>
+                  <Link
+                    href="/chat"
+                    className="mt-1 inline-block text-xs font-medium text-accent underline-offset-2 hover:underline"
+                  >
+                    Open chat →
+                  </Link>
                 </span>
               </li>
               <li className="flex gap-3 opacity-70">
