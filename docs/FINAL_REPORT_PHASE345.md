@@ -429,9 +429,9 @@ Cancellation. Re-auth.
 
 ## 14. Test results
 
-**Backend** `1353 passed` (`cd apps/api && .venv/bin/python -m pytest`); Ruff
+**Backend** `1354 passed` (`cd apps/api && .venv/bin/python -m pytest`); Ruff
 clean; Mypy clean; Alembic `check` no drift; `alembic upgrade head`. Baseline
-251 → Phase3 288 → Phase4/5 → **1353**. Honest note: some new Phase 4/5
+251 → Phase3 288 → Phase4/5 → **1354**. Honest note: some new Phase 4/5
 internal modules carry per-module `mypy: ignore-errors`; runtime + API +
 integration + security tests verified; no claim beyond that. 
 
@@ -495,7 +495,10 @@ no execution without approval.
 | `feca250` | **Phase 4 + Phase 5 backend** 15 domains; integrations; computer; workflows; scheduler; proactive; analytics; orchestrator; migration; contracts |
 | `3c35e9b` | **Phase 4 + Phase 5 test packs**; route + schema hardening; reformat; OpenAPI |
 | `ee68c3e` | **Phase 4 + Phase 5 frontend + extras + E2E + docs**; nav; modules; approvals; workflows; integrations; notifications; analytics; emergency; dev/cloud scaffolding; verification logs |
-| final | `docs/FINAL_REPORT_PHASE345.md`; verification logs (see `git log`) |
+| `5e26d61` | `docs/FINAL_REPORT_PHASE345.md`; verification logs; Phase 6 starting point |
+| `b0d917b` | progress commit hashes |
+| `43b64b1` | approval preview secret scrubbing + regression test |
+| final | verified count update (see `git log`) |
 
 **No push** performed; no remote verified. 
 

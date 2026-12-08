@@ -77,7 +77,7 @@
 - Backend baseline **251 passed**.
 - Phase 3 checkpoint **288 passed** (+37 regression tests).
 - Phase 4 + 5 backend checkpoint **1301 passed**; after dedicated packs
-  **1352 passed**; full re-runs on record.
+  **1352 passed**; final full run **1354 passed**.
 - Ruff `check app tests alembic` **clean**; Mypy `app` **clean** (some
   Phase 4/5 internal modules carry per-module `mypy: ignore-errors`; runtime
   + API + tests verified; noted in final honesty).

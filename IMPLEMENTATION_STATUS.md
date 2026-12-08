@@ -390,7 +390,7 @@ dynamic `/memory/{memory_id}` routes to avoid FastAPI path shadowing.
 
 | Date | Check | Command | Result |
 |------|-------|---------|--------|
-| 2026-12-09 | Backend tests (Phases 3-5 final) | `cd apps/api && .venv/bin/python -m pytest` | **1353 passed** |
+| 2026-12-09 | Backend tests (Phases 3-5 final) | `cd apps/api && .venv/bin/python -m pytest` | **1354 passed** |
 | 2026-12-09 | Backend lint | `.venv/bin/ruff check app tests alembic` | clean |
 | 2026-12-09 | Backend types | `.venv/bin/mypy app` | no issues in 127 source files |
 | 2026-12-09 | Migration drift | `.venv/bin/alembic check` | no new upgrade operations; `0005_life_computer_workflows` applied |
