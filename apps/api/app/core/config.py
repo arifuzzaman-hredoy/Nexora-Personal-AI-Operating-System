@@ -64,6 +64,19 @@ class Settings(BaseSettings):
     ai_max_plan_steps: int = Field(8, alias="AI_MAX_PLAN_STEPS", ge=1, le=20)
     ai_proposal_ttl_hours: int = Field(24, alias="AI_PROPOSAL_TTL_HOURS", ge=1, le=168)
 
+    # ---- memory / embeddings ----
+    embedding_provider: Literal["fake", "openai"] = Field("fake", alias="EMBEDDING_PROVIDER")
+    embedding_model: str = Field("nexora-fake-embed-1", alias="EMBEDDING_MODEL")
+    embedding_dimension: int = Field(384, alias="EMBEDDING_DIMENSION", ge=16, le=4096)
+    memory_top_k: int = Field(8, alias="MEMORY_TOP_K", ge=1, le=50)
+    memory_token_budget: int = Field(800, alias="MEMORY_TOKEN_BUDGET", ge=100)
+    memory_hybrid_vector_weight: float = Field(
+        0.65, alias="MEMORY_HYBRID_VECTOR_WEIGHT", ge=0, le=1
+    )
+    memory_semantic_threshold: float = Field(0.2, alias="MEMORY_SEMANTIC_THRESHOLD", ge=0, le=1)
+    memory_dedup_threshold: float = Field(0.92, alias="MEMORY_DEDUP_THRESHOLD", ge=0, le=1)
+    memory_conflict_threshold: float = Field(0.85, alias="MEMORY_CONFLICT_THRESHOLD", ge=0, le=1)
+
     # ---- features ----
     enable_metrics: bool = Field(False, alias="ENABLE_METRICS")
     enable_local_agent: bool = Field(False, alias="ENABLE_LOCAL_AGENT")

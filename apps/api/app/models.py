@@ -23,6 +23,14 @@ from app.modules.ai.models import (
     UsageDaily,
 )
 from app.modules.audit.models import AuditLog
+from app.modules.memory.models import (
+    Document,
+    DocumentChunk,
+    MemoryConflict,
+    MemoryItem,
+    MemoryLink,
+    MemoryVersion,
+)
 from app.modules.sessions.models import AuthSession
 from app.modules.settings.models import UserSettings
 from app.modules.users.models import User
@@ -38,7 +46,13 @@ __all__ = [
     "AuthSession",
     "Base",
     "Conversation",
+    "Document",
+    "DocumentChunk",
     "LLMCall",
+    "MemoryConflict",
+    "MemoryItem",
+    "MemoryLink",
+    "MemoryVersion",
     "Message",
     "ToolDefinition",
     "ToolExecution",

@@ -101,7 +101,10 @@ async def _truncate_core_tables() -> None:
                 "TRUNCATE core.users, core.sessions, core.user_settings, core.audit_log, "
                 "ai.conversations, ai.messages, ai.agent_runs, ai.agent_steps, "
                 "ai.llm_calls, ai.usage_daily, ai.action_proposals, ai.approvals, "
-                "ai.tool_executions, ai.tool_definitions RESTART IDENTITY CASCADE"
+                "ai.tool_executions, ai.tool_definitions, "
+                "memory.memory_items, memory.memory_versions, memory.memory_links, "
+                "memory.memory_conflicts, memory.documents, memory.document_chunks "
+                "RESTART IDENTITY CASCADE"
             )
         )
 
