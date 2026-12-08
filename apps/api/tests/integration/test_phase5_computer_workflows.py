@@ -384,6 +384,24 @@ async def test_approved_mutation_requires_hash_bound_single_use(
     assert tampered.error_code in {"PROPOSAL_MISMATCH", "PROPOSAL_NOT_APPROVED", "PROPOSAL_EXPIRED"}
 
 
+def test_approval_preview_does_not_leak_secrets() -> None:
+    from app.ai.hashing import preview_for
+
+    secret = "sk-abcdefghijklmnopqrstuvwx"
+    secret2 = "hunter2"
+    preview = preview_for(
+        "fs.create_file",
+        {"path": "x", "content": secret, "password": secret2},
+    )
+    assert secret not in preview
+    assert secret2 not in preview
+    terminal_preview = preview_for(
+        "terminal.run",
+        {"command": f"python -m pytest -q && echo token={secret}"},
+    )
+    assert secret not in terminal_preview
+
+
 async def test_approval_expiration_and_replay_protection(db, owner: dict, allow_root: Path) -> None:
     from app.ai.tools.registry import tool_registry
     from app.core.config import get_settings
