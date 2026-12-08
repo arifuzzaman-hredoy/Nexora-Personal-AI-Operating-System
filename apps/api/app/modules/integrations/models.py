@@ -14,7 +14,16 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import DateTime, ForeignKey, Index, String, Text, UniqueConstraint
+from sqlalchemy import (
+    BigInteger,
+    DateTime,
+    ForeignKey,
+    Index,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -119,4 +128,48 @@ class IntegrationSyncRun(Base, UUIDPrimaryKeyMixin):
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     meta: Mapped[dict[str, Any]] = mapped_column(
         "metadata", JSONB, nullable=False, default=dict, server_default="{}"
+    )
+
+
+class TelegramLink(Base, UUIDPrimaryKeyMixin, TimestampMixin):
+    """Authorized Telegram identity ↔ NEXORA owner mapping (Phase 6).
+
+    Only linked ``telegram_user_id`` values may drive the bot. Unlinked users
+    receive a polite refusal and can never read data or trigger actions.
+    """
+
+    __tablename__ = "telegram_links"
+    __table_args__ = (
+        UniqueConstraint("telegram_user_id", name="uq_telegram_link_user"),
+        Index("ix_telegram_link_owner", "user_id", "revoked_at"),
+        {"schema": S},
+    )
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("core.users.id", ondelete="CASCADE"), nullable=False
+    )
+    telegram_user_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    chat_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    username: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    def __repr__(self) -> str:  # never expose ids in logs beyond operator views
+        return f"<TelegramLink revoked={self.revoked_at is not None}>"
+
+
+class TelegramLinkCode(Base, UUIDPrimaryKeyMixin):
+    """One-time, hashed, short-lived linking codes minted from the web UI."""
+
+    __tablename__ = "telegram_link_codes"
+    __table_args__ = ({"schema": S},)
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("core.users.id", ondelete="CASCADE"), nullable=False
+    )
+    code_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
     )

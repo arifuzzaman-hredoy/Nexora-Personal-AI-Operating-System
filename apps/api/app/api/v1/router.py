@@ -10,12 +10,15 @@ from app.api.v1 import (
     analytics,
     auth,
     computer,
+    devices,
     integrations,
     memory,
     notifications,
     search,
     settings,
     system,
+    telegram,
+    voice,
     workflows,
 )
 from app.modules.life.router import life_router
@@ -38,3 +41,8 @@ api_router.include_router(ai_automation.router)
 # Phase 5 - computer control + autonomous execution
 api_router.include_router(computer.router)
 api_router.include_router(workflows.router)
+
+# Phase 6 - multi-platform interfaces & production hardening
+api_router.include_router(devices.router)
+api_router.include_router(telegram.router)
+api_router.include_router(voice.router)

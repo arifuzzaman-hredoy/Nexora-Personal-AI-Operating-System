@@ -6,8 +6,15 @@ import time
 
 from fastapi import APIRouter, Request, Response, status
 
-from app.api.deps import AppSettings
-from app.api.schemas import DependencyStatus, HealthResponse, InfoResponse
+from fastapi.responses import PlainTextResponse
+
+from app.api.deps import AppSettings, CurrentUser
+from app.api.schemas import (
+    DependencyStatus,
+    HealthResponse,
+    InfoResponse,
+    ReadinessResponse,
+)
 from app.core.config import get_settings
 from app.db.session import check_database
 
@@ -43,6 +50,109 @@ async def health(request: Request, response: Response, settings: AppSettings) ->
     )
 
 
+def _expected_head() -> str | None:
+    try:
+        from alembic.config import Config
+        from alembic.script import ScriptDirectory
+
+        config = Config("alembic.ini")
+        config.set_main_option("script_location", "alembic")
+        return ScriptDirectory.from_config(config).get_current_head()
+    except Exception:
+        return None
+
+
+@router.get("/readiness", response_model=ReadinessResponse)
+async def readiness(request: Request, settings: AppSettings) -> ReadinessResponse:
+    """Release gate: DB reachable + pgvector present + migrations at head."""
+    started_at: float = getattr(request.app.state, "started_at", time.monotonic())
+    db_ok, server_version, vector_version = await check_database()
+    migration_version: str | None = None
+    try:
+        from sqlalchemy import text
+
+        from app.db.session import get_session_factory
+
+        factory = get_session_factory()
+        async with factory() as session:
+            row = (
+                await session.execute(text("SELECT version_num FROM alembic_version LIMIT 1"))
+            ).first()
+            migration_version = row[0] if row else None
+    except Exception:
+        migration_version = None
+    expected = _expected_head()
+    migrated = migration_version is not None and (
+        expected is None or migration_version == expected
+    )
+    ready = db_ok and bool(vector_version) and migrated
+    return ReadinessResponse(
+        ready=ready,
+        version=settings.version,
+        environment=settings.env,
+        uptime_seconds=round(time.monotonic() - started_at, 3),
+        database_primary=settings.database_primary,
+        neon_configured=settings.is_neon_database,
+        free_only=settings.ai_free_only,
+        migration_version=migration_version,
+        expected_head=expected,
+        dependencies={
+            "database": DependencyStatus(
+                status="ok" if db_ok else "error",
+                detail=f"PostgreSQL {server_version}" if db_ok else "unreachable",
+            ),
+            "pgvector": DependencyStatus(
+                status="ok" if vector_version else "missing",
+                detail=f"v{vector_version}" if vector_version else "extension not installed",
+            ),
+            "migrations": DependencyStatus(
+                status="ok" if migrated else "error",
+                detail=migration_version or "unknown",
+            ),
+        },
+    )
+
+
+@router.get("/metrics")
+async def metrics(
+    request: Request, settings: AppSettings, user: CurrentUser
+) -> PlainTextResponse:
+    """Prometheus text metrics (owner-authenticated; ENABLE_METRICS-gated)."""
+    if not settings.enable_metrics:
+        return PlainTextResponse(
+            "# metrics disabled (set ENABLE_METRICS=true)\n", status_code=501
+        )
+    started_at: float = getattr(request.app.state, "started_at", time.monotonic())
+    total = int(getattr(request.app.state, "metrics_requests_total", 0))
+    by_status: dict[str, int] = getattr(request.app.state, "metrics_by_status", {}) or {}
+    lines = [
+        "# HELP nexora_up NEXORA process up (1=up).",
+        "# TYPE nexora_up gauge",
+        "nexora_up 1",
+        "# HELP nexora_uptime_seconds Process uptime.",
+        "# TYPE nexora_uptime_seconds gauge",
+        f"nexora_uptime_seconds {round(time.monotonic() - started_at, 3)}",
+        "# HELP nexora_http_requests_total Total HTTP requests handled.",
+        "# TYPE nexora_http_requests_total counter",
+        f"nexora_http_requests_total {total}",
+    ]
+    for bucket, count in sorted(by_status.items()):
+        lines.append(f'nexora_http_requests_total{{status_class="{bucket}"}} {int(count)}')
+    db_ok, _sv, vector_version = await check_database()
+    lines += [
+        "# HELP nexora_database_up Database reachable (1=up).",
+        "# TYPE nexora_database_up gauge",
+        f"nexora_database_up {1 if db_ok else 0}",
+        "# HELP nexora_pgvector_up pgvector extension present (1=present).",
+        "# TYPE nexora_pgvector_up gauge",
+        f"nexora_pgvector_up {1 if vector_version else 0}",
+        "# HELP nexora_free_only Free-only AI mode enabled (1=on).",
+        "# TYPE nexora_free_only gauge",
+        f"nexora_free_only {1 if settings.ai_free_only else 0}",
+    ]
+    return PlainTextResponse("\n".join(lines) + "\n")
+
+
 @router.get("/info", response_model=InfoResponse)
 async def info(settings: AppSettings) -> InfoResponse:
     return InfoResponse(
@@ -53,7 +163,8 @@ async def info(settings: AppSettings) -> InfoResponse:
         features={
             "metrics": settings.enable_metrics,
             "local_agent": settings.enable_local_agent,
-            "ai_configured": False,  # wired in Phase 3
+            "free_only": settings.ai_free_only,
+            "neon": settings.is_neon_database,
         },
     )
 

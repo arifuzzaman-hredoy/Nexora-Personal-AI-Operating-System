@@ -48,12 +48,35 @@ from app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin, utcnow
 JSON_DEFAULT = "{}"
 
 
+BILLING_CLASSES = ("free_local", "free_tier", "paid", "unknown")
+HOSTING_CLASSES = ("hosted", "local")
+AGENT_ROLES = (
+    "orchestrator",
+    "research",
+    "coding",
+    "devops",
+    "academic",
+    "memory",
+    "planning",
+    "document",
+    "vision",
+    "voice",
+    "classification",
+    "verification",
+)
+
+
 class AIProvider(Base, TimestampMixin):
     __tablename__ = "providers"
     __table_args__ = (
         CheckConstraint(
             "health_status IN ('unknown', 'ok', 'error')", name="provider_health_valid"
         ),
+        CheckConstraint(
+            "billing_class IN ('free_local', 'free_tier', 'paid', 'unknown')",
+            name="provider_billing_valid",
+        ),
+        CheckConstraint("hosting IN ('hosted', 'local')", name="provider_hosting_valid"),
         {"schema": "ai"},
     )
 
@@ -69,6 +92,16 @@ class AIProvider(Base, TimestampMixin):
     )
     last_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     notes: Mapped[str | None] = mapped_column(String(400), nullable=True)
+    # Phase 6 free-first classification. ``unknown`` is treated as paid-locked
+    # under free-only mode: nothing is assumed free without verification.
+    billing_class: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="unknown", server_default="unknown"
+    )
+    hosting: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="hosted", server_default="hosted"
+    )
+    data_policy_note: Mapped[str | None] = mapped_column(String(400), nullable=True)
+    free_tier_note: Mapped[str | None] = mapped_column(String(400), nullable=True)
 
     def __repr__(self) -> str:  # never include key material
         return f"<AIProvider {self.name} enabled={self.is_enabled}>"
@@ -81,6 +114,11 @@ class AIModel(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         CheckConstraint("tier IN ('fast', 'standard', 'reasoning')", name="tier_valid"),
         CheckConstraint("context_window > 0", name="context_positive"),
         CheckConstraint("max_output > 0", name="output_positive"),
+        CheckConstraint(
+            "billing IN ('free_local', 'free_tier', 'paid', 'unknown')",
+            name="model_billing_valid",
+        ),
+        CheckConstraint("hosting IN ('hosted', 'local')", name="model_hosting_valid"),
         {"schema": "ai"},
     )
 
@@ -115,12 +153,48 @@ class AIModel(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         Boolean, nullable=False, default=True, server_default="true"
     )
     meta: Mapped[dict[str, Any]] = mapped_column(
-        "metadata", JSONB, nullable=False, default=dict, server_default=JSON_DEFAULT
+        "metadata", JSONB, nullable=False, default=dict, server_default="{}"
     )
+    # Phase 6 registry: billing/hosting/capabilities/quota verification.
+    # ``free_tier`` models are routable under free-only mode only after a
+    # recorded verification (``last_verified_at`` set by a live test/benchmark).
+    billing: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="unknown", server_default="unknown"
+    )
+    hosting: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="hosted", server_default="hosted"
+    )
+    supports_coding: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    supports_reasoning: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    supports_audio: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    supports_embedding: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    rate_limits: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default="{}"
+    )
+    quota_note: Mapped[str | None] = mapped_column(String(400), nullable=True)
+    last_verified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    avg_latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     @property
     def qualified_name(self) -> str:
         return f"{self.provider_name}:{self.model_id}"
+
+    @property
+    def is_verified_free(self) -> bool:
+        """Routable for free: local-free always; hosted free-tier only if verified."""
+        if self.billing == "free_local":
+            return True
+        return self.billing == "free_tier" and self.last_verified_at is not None
 
 
 class Conversation(Base, UUIDPrimaryKeyMixin, TimestampMixin):
@@ -469,6 +543,74 @@ class ToolExecution(Base, UUIDPrimaryKeyMixin):
     result: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
     error_code: Mapped[str | None] = mapped_column(String(60), nullable=True)
     duration_ms: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, server_default=func.now()
+    )
+
+
+class AgentModelAssignment(Base, UUIDPrimaryKeyMixin, TimestampMixin):
+    """Logical-role → model routing (Phase 6). Roles share the one orchestrator;
+
+    an assignment only changes which model is *suggested first* — permissions,
+    approvals and the tool registry are untouched. ``fallback_chain`` holds
+    qualified names (``provider:model_id``) in order; paid models in the chain
+    are skipped (never called) while free-only mode is on.
+    """
+
+    __tablename__ = "agent_model_assignments"
+    __table_args__ = (
+        UniqueConstraint("role", name="uq_agent_assignment_role"),
+        {"schema": "ai"},
+    )
+
+    role: Mapped[str] = mapped_column(String(40), nullable=False)
+    provider_name: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    model_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    fallback_chain: Mapped[list[str]] = mapped_column(
+        JSONB, nullable=False, default=list, server_default="[]"
+    )
+    is_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=True, server_default="true"
+    )
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("core.users.id", ondelete="SET NULL"), nullable=True
+    )
+
+    @property
+    def qualified_name(self) -> str | None:
+        if self.provider_name and self.model_id:
+            return f"{self.provider_name}:{self.model_id}"
+        return None
+
+
+class ModelBenchmark(Base, UUIDPrimaryKeyMixin):
+    """Recorded benchmark run. A benchmark against the fake provider proves the
+
+    harness works; it never proves a hosted model is free or live.
+    """
+
+    __tablename__ = "model_benchmarks"
+    __table_args__ = (
+        Index("ix_model_benchmarks_model", "provider_name", "model_id", "created_at"),
+        {"schema": "ai"},
+    )
+
+    provider_name: Mapped[str] = mapped_column(String(40), nullable=False)
+    model_id: Mapped[str] = mapped_column(String(120), nullable=False)
+    suite: Mapped[str] = mapped_column(
+        String(80), nullable=False, default="nexora-core-v1", server_default="nexora-core-v1"
+    )
+    score: Mapped[Decimal | None] = mapped_column(Numeric(8, 4), nullable=True)
+    passed: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+    latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    detail: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default="{}"
+    )
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("core.users.id", ondelete="SET NULL"), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow, server_default=func.now()
     )

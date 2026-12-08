@@ -168,6 +168,10 @@ class ProviderOut(BaseModel):
     last_checked_at: datetime | None
     key_hint: str | None
     model_count: int
+    billing_class: str = "unknown"
+    hosting: str = "hosted"
+    data_policy_note: str | None = None
+    free_tier_note: str | None = None
 
 
 class ProviderUpdate(BaseModel):
@@ -215,6 +219,39 @@ class ModelOut(BaseModel):
     tier: str
     is_default: bool
     is_enabled: bool
+    billing: str = "unknown"
+    hosting: str = "hosted"
+    supports_coding: bool = False
+    supports_reasoning: bool = False
+    supports_audio: bool = False
+    supports_embedding: bool = False
+    rate_limits: dict[str, Any] = {}
+    quota_note: str | None = None
+    last_verified_at: datetime | None = None
+    avg_latency_ms: int | None = None
+    is_verified_free: bool = False
+
+
+class ModelCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    provider_name: str = Field(min_length=1, max_length=40)
+    model_id: str = Field(min_length=1, max_length=120)
+    display_name: str = Field(min_length=1, max_length=120)
+    context_window: int = Field(default=32_768, ge=1, le=4_000_000)
+    max_output: int = Field(default=8_192, ge=1, le=1_000_000)
+    supports_tools: bool = True
+    supports_vision: bool = False
+    supports_json: bool = True
+    supports_coding: bool = False
+    supports_reasoning: bool = False
+    supports_audio: bool = False
+    supports_embedding: bool = False
+    billing: Literal["free_local", "free_tier", "paid", "unknown"] = "unknown"
+    hosting: Literal["hosted", "local"] = "hosted"
+    tier: Literal["fast", "standard", "reasoning"] = "standard"
+    is_enabled: bool = True
+    quota_note: str | None = Field(default=None, max_length=400)
 
 
 class ModelUpdate(BaseModel):
@@ -225,6 +262,58 @@ class ModelUpdate(BaseModel):
     tier: Literal["fast", "standard", "reasoning"] | None = None
     is_enabled: bool | None = None
     is_default: bool | None = None
+    billing: Literal["free_local", "free_tier", "paid", "unknown"] | None = None
+    hosting: Literal["hosted", "local"] | None = None
+    supports_coding: bool | None = None
+    supports_reasoning: bool | None = None
+    supports_audio: bool | None = None
+    supports_embedding: bool | None = None
+    quota_note: str | None = Field(default=None, max_length=400)
+
+
+class AgentAssignmentOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    role: str
+    provider_name: str | None
+    model_id: str | None
+    fallback_chain: list[str]
+    is_enabled: bool
+
+
+class AgentAssignmentUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    provider_name: str | None = Field(default=None, max_length=40)
+    model_id: str | None = Field(default=None, max_length=120)
+    fallback_chain: list[str] = Field(default_factory=list, max_length=10)
+    is_enabled: bool = True
+
+
+class BenchmarkOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    provider_name: str
+    model_id: str
+    suite: str
+    score: float | None
+    passed: bool
+    latency_ms: int | None
+    detail: dict[str, Any]
+    created_at: datetime
+
+
+class FreePolicyOut(BaseModel):
+    free_only: bool
+    paid_providers_enabled: bool
+    paid_fallback_enabled: bool
+    max_paid_spend_usd: float
+    paid_spend_allowed: bool
+    routable_models: list[str]
+    blocked_models: list[str]
+    note: str
 
 
 class ToolOut(BaseModel):

@@ -66,6 +66,8 @@ def create_app() -> FastAPI:
         redoc_url=None,
         openapi_url=None if settings.is_production else "/api/v1/openapi.json",
     )
+    app.state.metrics_requests_total = 0
+    app.state.metrics_by_status: dict[str, int] = {}
 
     app.add_middleware(
         CORSMiddleware,
@@ -99,6 +101,13 @@ def create_app() -> FastAPI:
             user_id_var.set(None)
 
         duration_ms = round((time.perf_counter() - started) * 1000, 2)
+        app.state.metrics_requests_total = int(
+            getattr(app.state, "metrics_requests_total", 0)
+        ) + 1
+        bucket = f"{response.status_code // 100}xx"
+        by_status: dict[str, int] = getattr(app.state, "metrics_by_status", {})
+        by_status[bucket] = int(by_status.get(bucket, 0)) + 1
+        app.state.metrics_by_status = by_status
         response.headers["X-Request-ID"] = rid
         response.headers["X-Response-Time-Ms"] = str(duration_ms)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")

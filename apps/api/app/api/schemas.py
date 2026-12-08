@@ -196,3 +196,16 @@ class InfoResponse(BaseModel):
 
 class MessageResponse(BaseModel):
     message: str
+
+
+class ReadinessResponse(BaseModel):
+    ready: bool
+    version: str
+    environment: str
+    uptime_seconds: float
+    database_primary: str
+    neon_configured: bool
+    free_only: bool
+    migration_version: str | None = None
+    expected_head: str | None = None
+    dependencies: dict[str, DependencyStatus]

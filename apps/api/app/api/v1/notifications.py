@@ -10,7 +10,7 @@ from typing import Any
 from fastapi import APIRouter, Query
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.api.deps import CsrfProtected, CurrentUser, DbSession
+from app.api.deps import AppSettings, CsrfProtected, CurrentUser, DbSession
 from app.modules.notifications import service
 
 router = APIRouter(prefix="/notifications", tags=["notifications"])
@@ -132,6 +132,90 @@ async def dismiss(
 ) -> None:
     await service.dismiss(db, user_id=user.id, notification_id=notification_id)
     await db.commit()
+
+
+class PreferencesOut(BaseModel):
+    channels: dict[str, Any] = {}
+    quiet_start: str | None = None
+    quiet_end: str | None = None
+    dedup_window_minutes: int = 60
+    enabled: bool = True
+
+
+class PreferencesUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    channels: dict[str, bool] | None = None
+    quiet_start: str | None = Field(default=None, max_length=5)
+    quiet_end: str | None = Field(default=None, max_length=5)
+    dedup_window_minutes: int | None = Field(default=None, ge=0, le=10080)
+    enabled: bool | None = None
+
+
+@router.get("/preferences", response_model=PreferencesOut)
+async def read_preferences(db: DbSession, user: CurrentUser) -> PreferencesOut:
+    prefs = await service.get_preferences(db, user_id=user.id)
+    await db.commit()
+    return PreferencesOut(
+        channels=prefs.channels or {},
+        quiet_start=prefs.quiet_start,
+        quiet_end=prefs.quiet_end,
+        dedup_window_minutes=prefs.dedup_window_minutes,
+        enabled=prefs.enabled,
+    )
+
+
+@router.put("/preferences", response_model=PreferencesOut)
+async def update_preferences(
+    payload: PreferencesUpdate, db: DbSession, user: CurrentUser, _csrf: CsrfProtected
+) -> PreferencesOut:
+    prefs = await service.update_preferences(
+        db,
+        user_id=user.id,
+        channels=payload.channels,
+        quiet_start=payload.quiet_start,
+        quiet_end=payload.quiet_end,
+        dedup_window_minutes=payload.dedup_window_minutes,
+        enabled=payload.enabled,
+    )
+    await db.commit()
+    return PreferencesOut(
+        channels=prefs.channels or {},
+        quiet_start=prefs.quiet_start,
+        quiet_end=prefs.quiet_end,
+        dedup_window_minutes=prefs.dedup_window_minutes,
+        enabled=prefs.enabled,
+    )
+
+
+class DeliveryOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    notification_id: uuid.UUID
+    channel: str
+    status: str
+    attempts: int
+    error: str | None
+    created_at: datetime
+
+
+@router.get("/deliveries", response_model=list[DeliveryOut])
+async def list_deliveries(
+    db: DbSession, user: CurrentUser, limit: int = Query(50, ge=1, le=100)
+) -> list[DeliveryOut]:
+    rows = await service.list_deliveries(db, user_id=user.id, limit=limit)
+    return [DeliveryOut.model_validate(r) for r in rows]
+
+
+@router.post("/deliveries/run")
+async def run_deliveries(
+    db: DbSession, user: CurrentUser, settings: AppSettings, _csrf: CsrfProtected
+) -> dict[str, int]:
+    """Process due queued deliveries for the owner (bounded, single pass)."""
+    summary = await service.process_deliveries(db, settings=settings, user_id=user.id)
+    await db.commit()
+    return summary
 
 
 @router.get("/timeline", response_model=list[NotificationOut])

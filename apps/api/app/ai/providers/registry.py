@@ -17,6 +17,15 @@ from app.ai.providers.base import (
     Provider,
     ProviderError,
 )
+from app.ai.providers.compat import (
+    CerebrasProvider,
+    GitHubModelsProvider,
+    GoogleAIStudioProvider,
+    GroqProvider,
+    HuggingFaceProvider,
+    OllamaProvider,
+    OpenRouterProvider,
+)
 from app.ai.providers.fake import FakeProvider
 from app.ai.providers.openai import OpenAICompatibleProvider, OpenAIProvider
 from app.core.config import Settings
@@ -67,11 +76,29 @@ def _key_box(settings: Settings) -> SecretBox:
     return SecretBox.from_base64(settings.master_key.get_secret_value(), "ai_provider")
 
 
+COMPAT_BUILDERS = {
+    "groq": GroqProvider,
+    "cerebras": CerebrasProvider,
+    "openrouter": OpenRouterProvider,
+    "huggingface": HuggingFaceProvider,
+    "github_models": GitHubModelsProvider,
+    "google_ai_studio": GoogleAIStudioProvider,
+}
+
+
+def _free_only_allows(model: AIModel, *, free_only: bool) -> bool:
+    """Free-only gate: local-free always; hosted free-tier only when verified."""
+    if not free_only:
+        return True
+    return model.is_verified_free
+
+
 class ProviderRegistry:
     """Immutable snapshot of instantiated providers and their enabled models."""
 
-    def __init__(self, routes: list[Route]) -> None:
+    def __init__(self, routes: list[Route], *, free_only: bool = False) -> None:
         self._routes = routes
+        self.free_only = free_only
 
     @property
     def routes(self) -> list[Route]:
@@ -95,6 +122,10 @@ class ProviderRegistry:
             row = provider_rows.get(model.provider_name)
             if row is None or not row.is_enabled:
                 continue
+            if not _free_only_allows(model, free_only=settings.ai_free_only):
+                # Paid, unknown-billing, or unverified free-tier: never routed
+                # while free-only mode is on (no silent paid fallback, ever).
+                continue
             provider = cls._build(row, settings)
             if provider is not None:
                 routes.append(Route(provider=provider, model=model))
@@ -105,13 +136,18 @@ class ProviderRegistry:
             )
             if fake_model is not None:
                 routes.append(Route(provider=FakeProvider(), model=fake_model))
-        return cls(routes)
+        return cls(routes, free_only=settings.ai_free_only)
 
     @staticmethod
     def _build(row: AIProvider, settings: Settings) -> Provider | None:
         timeout = settings.ai_request_timeout_seconds
         if row.name == "fake":
             return FakeProvider() if row.is_enabled else None
+        if row.name == "ollama":
+            # Local inference needs no key; an operator key is simply unused.
+            return OllamaProvider(
+                base_url=row.base_url, timeout=max(timeout, 120.0)
+            )
         if row.api_key_enc is None:
             return None
         try:
@@ -129,14 +165,63 @@ class ProviderRegistry:
             if not row.base_url:
                 return None
             return OpenAICompatibleProvider(api_key, base_url=row.base_url, timeout=timeout)
+        builder = COMPAT_BUILDERS.get(row.name)
+        if builder is not None:
+            return builder(api_key, base_url=row.base_url, timeout=timeout)  # type: ignore[operator]
         logger.warning("provider_unknown", provider=row.name)
         return None
 
     # ---- selection -------------------------------------------------------
-    def route(self, requested: str | None = None, tier: str = "standard") -> list[Route]:
-        """Return an ordered fallback chain: requested model first, then tier order."""
+    def route(
+        self,
+        requested: str | None = None,
+        tier: str = "standard",
+        *,
+        preferred: list[str] | None = None,
+        needs_tools: bool = False,
+        needs_json: bool = False,
+        needs_vision: bool = False,
+        needs_coding: bool = False,
+        needs_reasoning: bool = False,
+        needs_audio: bool = False,
+    ) -> list[Route]:
+        """Ordered fallback chain.
+
+        Priority: free-only gate → capability fit (narrows only when some
+        route fits) → explicit request → role assignment chain (``preferred``
+        qualified names, in order) → default model → tier distance.
+        Paid/unverified models never appear while ``free_only`` is set,
+        even if an assignment names them (assignments are suggestions only).
+        """
         tier_order = {"fast": 0, "standard": 1, "reasoning": 2}
-        preferred = tier_order.get(tier, 1)
+        preferred_tier = tier_order.get(tier, 1)
+        chain_rank = {name: i for i, name in enumerate(preferred or [])}
+
+        candidates = [
+            route
+            for route in self._routes
+            if _free_only_allows(route.model, free_only=self.free_only)
+        ]
+
+        def capable(route: Route) -> bool:
+            model = route.model
+            if needs_tools and not model.supports_tools:
+                return False
+            if needs_json and not model.supports_json:
+                return False
+            if needs_vision and not model.supports_vision:
+                return False
+            if needs_coding and not model.supports_coding:
+                return False
+            if needs_reasoning and not model.supports_reasoning:
+                return False
+            if needs_audio and not model.supports_audio:
+                return False
+            return True
+
+        fitted = [route for route in candidates if capable(route)]
+        if fitted:
+            candidates = fitted
 
         def matches(route: Route) -> bool:
             if not requested:
@@ -144,16 +229,16 @@ class ProviderRegistry:
             name = route.model.qualified_name
             return requested in {name, route.model.model_id}
 
-        ordered = sorted(
-            self._routes,
-            key=lambda route: (
+        def sort_key(route: Route):
+            return (
                 0 if matches(route) else 1,
+                chain_rank.get(route.model.qualified_name, len(chain_rank) + 1),
                 0 if route.model.is_default else 1,
-                abs(tier_order.get(route.model.tier, 1) - preferred),
+                abs(tier_order.get(route.model.tier, 1) - preferred_tier),
                 route.model.qualified_name,
-            ),
-        )
-        return ordered
+            )
+
+        return sorted(candidates, key=sort_key)
 
     # ---- calls -----------------------------------------------------------
     async def complete(
@@ -164,7 +249,12 @@ class ProviderRegistry:
         max_retries: int,
         sleep: Callable[[float], object] = asyncio.sleep,
     ) -> CompletionOutcome:
-        """Try each route with bounded retries. Raises the last provider error."""
+        """Try each route with bounded retries. Raises the last provider error.
+
+        Defense in depth: while free-only mode is on, a paid/unverified route
+        handed in by any caller is skipped (recorded as PAID_PROVIDER_BLOCKED)
+        and never invoked — paid fallback is impossible, not just unpreferred.
+        """
         if not routes:
             from app.ai.providers.base import ProviderNotConfiguredError
 
@@ -172,7 +262,19 @@ class ProviderRegistry:
 
         attempts: list[Attempt] = []
         last_error: ProviderError | None = None
+        blocked_paid = 0
         for route in routes:
+            if not _free_only_allows(route.model, free_only=self.free_only):
+                blocked_paid += 1
+                attempts.append(
+                    Attempt(
+                        provider=route.provider_name,
+                        model_id=route.model.model_id,
+                        error_code="PAID_PROVIDER_BLOCKED",
+                        latency_ms=0,
+                    )
+                )
+                continue
             for attempt in range(max_retries + 1):
                 started = time.perf_counter()
                 try:
@@ -199,10 +301,23 @@ class ProviderRegistry:
                     await sleep(min(max(delay, 0.0), 5.0))  # type: ignore[misc]
         if last_error is not None:
             raise last_error
+        if blocked_paid == len(routes):
+            from app.ai.providers.base import ProviderNotConfiguredError
+
+            raise ProviderNotConfiguredError(
+                "Free-only mode: no verified free/local model available "
+                "(PAID_PROVIDER_BLOCKED); paid fallback is disabled"
+            )
         from app.ai.providers.base import ProviderUnavailableError
 
         raise ProviderUnavailableError("All provider routes failed")
 
     async def stream(self, route: Route, request: CompletionRequest) -> AsyncIterator[object]:
+        if not _free_only_allows(route.model, free_only=self.free_only):
+            from app.ai.providers.base import ProviderNotConfiguredError
+
+            raise ProviderNotConfiguredError(
+                "Paid provider blocked by free-only mode (PAID_PROVIDER_BLOCKED)"
+            )
         async for chunk in route.provider.stream(request):
             yield chunk

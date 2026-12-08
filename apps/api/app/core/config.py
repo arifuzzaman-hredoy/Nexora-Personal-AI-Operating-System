@@ -62,6 +62,27 @@ class Settings(BaseSettings):
     ai_max_plan_steps: int = Field(8, alias="AI_MAX_PLAN_STEPS", ge=1, le=20)
     ai_proposal_ttl_hours: int = Field(24, alias="AI_PROPOSAL_TTL_HOURS", ge=1, le=168)
 
+    # ---- Phase 6 free-first cost policy (FREE AI FIRST; zero automatic paid spend) ----
+    # Defaults lock paid providers off. Enabling paid spend requires an explicit
+    # operator decision (all three) and is still blocked per-model by billing class.
+    ai_free_only: bool = Field(True, alias="AI_FREE_ONLY")
+    ai_paid_providers_enabled: bool = Field(False, alias="AI_PAID_PROVIDERS_ENABLED")
+    ai_paid_fallback_enabled: bool = Field(False, alias="AI_PAID_FALLBACK_ENABLED")
+    ai_max_paid_spend_usd: float = Field(0.0, alias="AI_MAX_PAID_SPEND_USD", ge=0)
+
+    # ---- Phase 6 platform (Telegram credentials; voice provider selection) ----
+    # Bot token may alternatively be stored encrypted as an integration
+    # connection; the env value is the webhook deployment fallback.
+    telegram_bot_token: SecretStr = Field("", alias="TELEGRAM_BOT_TOKEN")
+    telegram_webhook_secret: SecretStr = Field("", alias="TELEGRAM_WEBHOOK_SECRET")
+    voice_provider_mode: Literal["auto", "fake", "live"] = Field(
+        "auto", alias="VOICE_PROVIDER_MODE"
+    )
+    # Neon-ready: pooled endpoints (``-pooler`` host) + ``sslmode=require`` in
+    # DATABASE_URL are honoured as-is by the driver; this flag only documents
+    # the operator's primary-database intent for status reporting.
+    database_primary: Literal["local", "neon"] = Field("local", alias="DATABASE_PRIMARY")
+
     # ---- memory / embeddings ----
     embedding_provider: Literal["fake", "openai"] = Field("fake", alias="EMBEDDING_PROVIDER")
     embedding_model: str = Field("nexora-fake-embed-1", alias="EMBEDDING_MODEL")
@@ -113,6 +134,20 @@ class Settings(BaseSettings):
         return value
 
     @model_validator(mode="after")
+    def _check_free_only_policy(self) -> Settings:
+        """Free-only mode must make paid spend impossible, not merely unlikely."""
+        if self.ai_free_only:
+            if self.ai_paid_providers_enabled or self.ai_paid_fallback_enabled:
+                raise ValueError(
+                    "AI_FREE_ONLY=true forbids AI_PAID_PROVIDERS_ENABLED/AI_PAID_FALLBACK_ENABLED"
+                )
+            if self.ai_max_paid_spend_usd > 0:
+                raise ValueError("AI_FREE_ONLY=true requires AI_MAX_PAID_SPEND_USD=0")
+        elif self.ai_paid_fallback_enabled and not self.ai_paid_providers_enabled:
+            raise ValueError("AI_PAID_FALLBACK_ENABLED requires AI_PAID_PROVIDERS_ENABLED")
+        return self
+
+    @model_validator(mode="after")
     def _check_production_hardening(self) -> Settings:
         if self.env == "production":
             if not self.session_cookie_secure:
@@ -128,6 +163,20 @@ class Settings(BaseSettings):
     @property
     def is_production(self) -> bool:
         return self.env == "production"
+
+    @property
+    def is_neon_database(self) -> bool:
+        """True when DATABASE_URL points at Neon (host only; never log the URL)."""
+        url = self.database_url.get_secret_value()
+        return "neon.tech" in url
+
+    @property
+    def paid_spend_allowed(self) -> bool:
+        return (
+            not self.ai_free_only
+            and self.ai_paid_providers_enabled
+            and self.ai_max_paid_spend_usd > 0
+        )
 
     @property
     def session_cookie_name(self) -> str:

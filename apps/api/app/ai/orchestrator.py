@@ -67,6 +67,12 @@ class BudgetExceeded(Exception):
     code = "BUDGET_EXCEEDED"
 
 
+class PaidProviderBlocked(Exception):
+    """Free-only mode refused a paid/unverified model. Never auto-fallback."""
+
+    code = "PAID_PROVIDER_BLOCKED"
+
+
 class RunCancelled(Exception):
     pass
 
@@ -192,7 +198,48 @@ class Orchestrator:
             logger.warning("memory_retrieval_failed")
             return None
 
+    async def _role_chain(self, role: str) -> list[str]:
+        """Assignment-preferred qualified names for a logical role (Phase 6).
+
+        Assignments only reorder the fallback chain; the registry's free-only
+        gate still refuses paid/unverified entries.
+        """
+        try:
+            from sqlalchemy import select
+
+            from app.modules.ai.models import AgentModelAssignment
+
+            row = await self.db.scalar(
+                select(AgentModelAssignment).where(
+                    AgentModelAssignment.role == role,
+                    AgentModelAssignment.is_enabled.is_(True),
+                )
+            )
+            if row is None:
+                return []
+            chain: list[str] = []
+            if row.qualified_name:
+                chain.append(row.qualified_name)
+            chain.extend(row.fallback_chain or [])
+            return chain
+        except Exception:
+            logger.warning("agent_assignment_lookup_failed", role=role)
+            return []
+
     async def _guard_budget(self, run: AgentRun, route: Route, request: CompletionRequest) -> None:
+        if self.settings.ai_free_only and not route.model.is_verified_free:
+            raise PaidProviderBlocked(
+                "Paid provider blocked by free-only mode; configure a verified "
+                "free or local model (Settings → AI Models)."
+            )
+        if (
+            not self.settings.ai_free_only
+            and route.model.billing == "paid"
+            and not self.settings.paid_spend_allowed
+        ):
+            raise PaidProviderBlocked(
+                "Paid spend is disabled (AI_PAID_PROVIDERS_ENABLED / AI_MAX_PAID_SPEND_USD)."
+            )
         estimated = calculate_cost(
             route.model,
             Usage(
@@ -358,6 +405,24 @@ class Orchestrator:
                 "done",
                 {"run_id": run.id, "status": "cancelled", "warnings": self._warnings},
             )
+        except PaidProviderBlocked:
+            run.status = "failed"
+            run.error_code = "PAID_PROVIDER_BLOCKED"
+            run.warnings = list(self._warnings)
+            run.finished_at = utcnow()
+            await self.db.commit()
+            yield _event(
+                "error",
+                {
+                    "code": "PAID_PROVIDER_BLOCKED",
+                    "message": (
+                        "Free-only mode: no verified free/local model is available. "
+                        "Add a free-tier key and verify it in AI Models, or install "
+                        "a local Ollama model. Paid APIs are never used automatically."
+                    ),
+                    "request_id": request_id_var.get(),
+                },
+            )
         except BudgetExceeded:
             run.status = "failed"
             run.error_code = "BUDGET_EXCEEDED"
@@ -501,8 +566,18 @@ class Orchestrator:
             if detected_domains
             else ""
         )
-        routes = registry.route(self._requested_model, self.settings.ai_default_tier)
+        routes = registry.route(
+            self._requested_model,
+            self.settings.ai_default_tier,
+            preferred=await self._role_chain("orchestrator"),
+            needs_tools=True,
+            needs_json=True,
+        )
         if not routes:
+            if self.settings.ai_free_only:
+                raise PaidProviderBlocked(
+                    "No verified free/local model is available under free-only mode."
+                )
             raise ProviderNotConfiguredError("No AI provider is configured")
         primary = routes[0]
 
@@ -747,7 +822,9 @@ class Orchestrator:
             memory_context=memory_context,
         )
         synthesis_routes = registry.route(
-            run.model_id or self._requested_model, self.settings.ai_default_tier
+            run.model_id or self._requested_model,
+            self.settings.ai_default_tier,
+            preferred=await self._role_chain("orchestrator"),
         )
         request = synthesis_routes[0]
         build = lambda model: CompletionRequest(  # noqa: E731

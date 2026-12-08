@@ -34,7 +34,10 @@ from app.api.deps import (
     session_rate_limit,
 )
 from app.api.schemas_ai import (
+    AgentAssignmentOut,
+    AgentAssignmentUpdate,
     ApprovalRequest,
+    BenchmarkOut,
     ChatStreamRequest,
     ConversationCreate,
     ConversationOut,
@@ -42,7 +45,9 @@ from app.api.schemas_ai import (
     EmbeddingConfigUpdate,
     EmbeddingModelOption,
     EmbeddingReembedOut,
+    FreePolicyOut,
     MessageOut,
+    ModelCreate,
     ModelOut,
     ModelUpdate,
     ProposalOut,
@@ -64,7 +69,16 @@ from app.db.base import utcnow
 from app.modules.ai import conversations as conversation_service
 from app.modules.ai import execution
 from app.modules.ai import usage as usage_service
-from app.modules.ai.models import AgentRun, AgentStep, AIModel, AIProvider, ToolDefinition
+from app.modules.ai.models import (
+    AGENT_ROLES,
+    AgentModelAssignment,
+    AgentRun,
+    AgentStep,
+    AIModel,
+    AIProvider,
+    ModelBenchmark,
+    ToolDefinition,
+)
 from app.modules.audit import service as audit
 from app.modules.memory.models import EMBEDDING_DIMENSION, DocumentChunk, MemoryItem
 from app.modules.sessions import service as session_service
@@ -416,7 +430,19 @@ async def reject_proposal(
 # Providers
 # ---------------------------------------------------------------------------
 
-_ALLOWED_PROVIDERS = {"openai", "anthropic", "openai_compatible", "fake"}
+_ALLOWED_PROVIDERS = {
+    "openai",
+    "anthropic",
+    "openai_compatible",
+    "fake",
+    "groq",
+    "cerebras",
+    "openrouter",
+    "huggingface",
+    "github_models",
+    "google_ai_studio",
+    "ollama",
+}
 
 
 def _key_box(settings: AppSettings) -> SecretBox:
@@ -439,13 +465,19 @@ async def _provider_out(db: AsyncSession, row: AIProvider, settings: AppSettings
     )
     return ProviderOut(
         name=row.name,
-        configured=row.api_key_enc is not None or row.name == "fake",
+        configured=(
+            row.api_key_enc is not None or row.name in {"fake", "ollama"}
+        ),
         is_enabled=row.is_enabled,
         base_url=row.base_url,
         health_status=row.health_status,
         last_checked_at=row.last_checked_at,
         key_hint=hint,
         model_count=int(count or 0),
+        billing_class=row.billing_class,
+        hosting=row.hosting,
+        data_policy_note=row.data_policy_note,
+        free_tier_note=row.free_tier_note,
     )
 
 
@@ -479,7 +511,7 @@ async def update_provider(
         await db.flush()
 
     key_changed = False
-    if payload.api_key is not None:
+    if payload.api_key is not None and name != "ollama":
         if payload.api_key == "":
             row.api_key_enc = None
             row.is_enabled = False
@@ -494,7 +526,7 @@ async def update_provider(
     if payload.base_url is not None:
         row.base_url = payload.base_url or None
     if payload.is_enabled is not None:
-        if payload.is_enabled and row.api_key_enc is None and name != "fake":
+        if payload.is_enabled and row.api_key_enc is None and name not in {"fake", "ollama"}:
             raise ValidationFailed("An API key is required before enabling a provider")
         row.is_enabled = payload.is_enabled
     if row.is_enabled and name == "openai_compatible" and not row.base_url:
@@ -536,7 +568,8 @@ async def remove_provider_key(
     if row is None:
         raise NotFound("Unknown provider")
     row.api_key_enc = None
-    row.is_enabled = False
+    if name != "ollama":
+        row.is_enabled = False
     row.health_status = "unknown"
     await db.flush()
     await audit.record(
@@ -600,6 +633,19 @@ async def update_model(
                 )
                 .values(is_default=False)
             )
+    for field_name in (
+        "billing",
+        "hosting",
+        "supports_coding",
+        "supports_reasoning",
+        "supports_audio",
+        "supports_embedding",
+        "quota_note",
+    ):
+        value = getattr(payload, field_name)
+        if value is not None:
+            setattr(row, field_name, value)
+            changes.append(field_name)
     await db.flush()
     await audit.record(
         db,
@@ -846,4 +892,426 @@ async def reembed_memories(
         dimension=EMBEDDING_DIMENSION,
         memories_updated=len(items),
         chunks_updated=len(chunks),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Phase 6: free-first registry operations (create / discover / verify /
+# benchmark / agent assignments / free policy)
+# ---------------------------------------------------------------------------
+
+
+@router.post("/ai/models", response_model=ModelOut, status_code=status.HTTP_201_CREATED)
+async def create_model(
+    payload: ModelCreate,
+    db: DbSession,
+    user: CurrentUser,
+    settings: AppSettings,
+    _csrf: CsrfProtected,
+) -> ModelOut:
+    """Manual registration (discovery is impossible for some vendors).
+
+    ``free_tier`` rows stay unroutable under free-only mode until a live
+    verify/benchmark stamps ``last_verified_at`` — registration alone never
+    makes a paid model free.
+    """
+    if settings.ai_free_only and payload.billing == "paid" and payload.is_enabled:
+        raise ValidationFailed(
+            "Free-only mode: paid models cannot be enabled (PAID_PROVIDER_BLOCKED)"
+        )
+    provider = await db.get(AIProvider, payload.provider_name)
+    if provider is None:
+        raise NotFound("Unknown provider")
+    duplicate = await db.scalar(
+        select(AIModel.id).where(
+            AIModel.provider_name == payload.provider_name,
+            AIModel.model_id == payload.model_id,
+        )
+    )
+    if duplicate is not None:
+        raise Conflict("Model already registered for this provider", code="MODEL_EXISTS")
+    row = AIModel(
+        **payload.model_dump(),
+        rate_limits={},
+        meta={"catalog": "manual-phase6"},
+    )
+    db.add(row)
+    await db.flush()
+    await audit.record(
+        db,
+        actor_type="user",
+        actor_id=audit_actor(user),
+        action="ai.model.created",
+        outcome="allowed",
+        target_type="ai_model",
+        target_id=str(row.id),
+        level=2,
+        meta={"model": row.qualified_name, "billing": row.billing},
+    )
+    await db.commit()
+    return ModelOut.model_validate(row)
+
+
+@router.post("/ai/models/discover")
+async def discover_models(
+    payload: dict[str, Any],
+    db: DbSession,
+    user: CurrentUser,
+    settings: AppSettings,
+    _csrf: CsrfProtected,
+) -> dict[str, Any]:
+    """Best-effort ``GET {base}/models`` discovery (OpenRouter/HF/Groq style).
+
+    Discovered rows are ``billing='unknown'`` + disabled: discovery lists what
+    exists; it never classifies anything as free.
+    """
+    name = str(payload.get("provider_name") or "")
+    if name not in _ALLOWED_PROVIDERS or name == "fake":
+        raise ValidationFailed("provider_name must be a discoverable provider")
+    prow = await db.get(AIProvider, name)
+    if prow is None:
+        raise NotFound("Unknown provider")
+    base = (prow.base_url or "").rstrip("/")
+    if not base:
+        raise ValidationFailed("Provider has no base URL configured")
+    headers: dict[str, str] = {"accept": "application/json"}
+    if prow.api_key_enc:
+        key = _key_box(settings).decrypt_text(prow.api_key_enc, associated_data=name.encode())
+        headers["authorization"] = f"Bearer {key}"
+    elif name != "ollama":
+        raise ValidationFailed("Store an API key for this provider before discovery")
+    import httpx
+
+    try:
+        async with httpx.AsyncClient(timeout=20) as client:
+            resp = await client.get(f"{base}/models", headers=headers)
+            resp.raise_for_status()
+            data = resp.json()
+    except Exception as exc:  # noqa: BLE001 - surfaced as honest blocked status
+        return {"status": "blocked", "error": type(exc).__name__, "created": 0, "seen": 0}
+    raw = data.get("data") if isinstance(data, dict) else None
+    if not isinstance(raw, list):
+        raw = data.get("models") if isinstance(data, dict) else []
+    existing = set(
+        (await db.scalars(select(AIModel.model_id).where(AIModel.provider_name == name))).all()
+    )
+    created = 0
+    for entry in raw[:100]:
+        if not isinstance(entry, dict):
+            continue
+        mid = str(entry.get("id") or entry.get("name") or "")
+        if not mid or mid in existing:
+            continue
+        ctx = entry.get("context_length") or entry.get("context_window") or 32_768
+        db.add(
+            AIModel(
+                provider_name=name,
+                model_id=mid[:120],
+                display_name=mid[:120],
+                context_window=int(ctx) if isinstance(ctx, int) and ctx > 0 else 32_768,
+                max_output=8_192,
+                supports_tools=False,
+                supports_vision=False,
+                supports_json=False,
+                billing="unknown",
+                hosting="local" if name == "ollama" else "hosted",
+                tier="standard",
+                is_enabled=False,
+                meta={"catalog": "discovered-phase6"},
+            )
+        )
+        existing.add(mid)
+        created += 1
+    await db.flush()
+    await audit.record(
+        db,
+        actor_type="user",
+        actor_id=audit_actor(user),
+        action="ai.model.discovered",
+        outcome="allowed",
+        target_type="ai_provider",
+        target_id=name,
+        level=2,
+        meta={"created": created, "seen": len(raw) if isinstance(raw, list) else 0},
+    )
+    await db.commit()
+    return {"status": "ok", "created": created, "seen": len(raw) if isinstance(raw, list) else 0}
+
+
+async def _live_route_for_model(
+    db: AsyncSession, settings: AppSettings, model: AIModel
+) -> Any | None:
+    """Build a one-off provider+model route ignoring free-only filtering
+
+    (verification must be able to test a free-tier candidate). Returns None
+    when the provider has no usable credentials.
+    """
+    from app.ai.providers.registry import ProviderRegistry, Route
+
+    prow = await db.get(AIProvider, model.provider_name)
+    if prow is None or not prow.is_enabled:
+        return None
+    provider = ProviderRegistry._build(prow, settings)
+    if provider is None:
+        return None
+    return Route(provider=provider, model=model)
+
+
+@router.post("/ai/models/{model_id}/verify", response_model=ModelOut)
+async def verify_model(
+    model_id: uuid.UUID,
+    db: DbSession,
+    user: CurrentUser,
+    settings: AppSettings,
+    _csrf: CsrfProtected,
+) -> ModelOut:
+    """One tiny live completion. Success stamps ``last_verified_at`` so a
+
+    ``free_tier`` model becomes routable under free-only mode. Failure is an
+    honest 502/409 — never a silent pass.
+    """
+    import time as _time
+
+    from app.ai.providers.base import ChatMessage, CompletionRequest, ProviderError
+
+    row = await db.get(AIModel, model_id)
+    if row is None:
+        raise NotFound("Model not found")
+    route = await _live_route_for_model(db, settings, row)
+    if route is None:
+        raise Conflict(
+            "Provider not configured (no key or disabled); live verification pending",
+            code="NOT_VERIFIED",
+        )
+    started = _time.perf_counter()
+    try:
+        result = await route.provider.complete(
+            CompletionRequest(
+                model=row.model_id,
+                messages=(ChatMessage(role="user", content="Reply with: ok"),),
+                max_tokens=16,
+                temperature=0,
+            )
+        )
+    except ProviderError as exc:
+        raise Conflict(f"Live verification failed: {exc.code}", code="NOT_VERIFIED") from exc
+    latency = int((_time.perf_counter() - started) * 1000)
+    row.last_verified_at = utcnow()
+    row.avg_latency_ms = latency
+    if row.billing == "unknown" and not result.text:
+        row.last_verified_at = None
+    await db.flush()
+    await audit.record(
+        db,
+        actor_type="user",
+        actor_id=audit_actor(user),
+        action="ai.model.verified",
+        outcome="allowed",
+        target_type="ai_model",
+        target_id=str(row.id),
+        level=2,
+        meta={"model": row.qualified_name, "latency_ms": latency, "billing": row.billing},
+    )
+    await db.commit()
+    return ModelOut.model_validate(row)
+
+
+_BENCH_CASES: tuple[tuple[str, str, str], ...] = (
+    ("math", "What is 17 + 25? Answer with only the number.", "42"),
+    ("json", 'Return exactly this JSON object: {"ok": true}', '"ok"'),
+    ("bangla", "বাংলায় উত্তর দিন: ২ + ২ = কত?", "৪"),
+    ("code", "Write a Python function that returns the square of its argument. Code only.", "def"),
+)
+
+
+@router.post("/ai/models/{model_id}/benchmark", response_model=BenchmarkOut)
+async def benchmark_model(
+    model_id: uuid.UUID,
+    db: DbSession,
+    user: CurrentUser,
+    settings: AppSettings,
+    _csrf: CsrfProtected,
+) -> BenchmarkOut:
+    """Run the deterministic core suite against one model and record it.
+
+    Against the fake provider this proves the harness, not any hosted claim.
+    A passing hosted free-tier run stamps verification (same rule as verify).
+    """
+    import time as _time
+
+    from app.ai.providers.base import ChatMessage, CompletionRequest, ProviderError
+
+    row = await db.get(AIModel, model_id)
+    if row is None:
+        raise NotFound("Model not found")
+    route = await _live_route_for_model(db, settings, row)
+    if route is None:
+        raise Conflict(
+            "Provider not configured (no key or disabled); benchmark not verified",
+            code="NOT_VERIFIED",
+        )
+    started = _time.perf_counter()
+    detail: dict[str, Any] = {"cases": {}}
+    passed_count = 0
+    for case_id, prompt, needle in _BENCH_CASES:
+        try:
+            res = await route.provider.complete(
+                CompletionRequest(
+                    model=row.model_id,
+                    messages=(ChatMessage(role="user", content=prompt),),
+                    max_tokens=256,
+                    temperature=0,
+                )
+            )
+            ok = needle.lower() in (res.text or "").lower()
+            detail["cases"][case_id] = {"passed": ok}
+            passed_count += int(ok)
+        except ProviderError as exc:
+            detail["cases"][case_id] = {"passed": False, "error": exc.code}
+        except Exception as exc:  # noqa: BLE001
+            detail["cases"][case_id] = {"passed": False, "error": type(exc).__name__}
+    latency = int((_time.perf_counter() - started) * 1000)
+    score = round(passed_count / len(_BENCH_CASES), 4)
+    passed = passed_count == len(_BENCH_CASES)
+    bench = ModelBenchmark(
+        provider_name=row.provider_name,
+        model_id=row.model_id,
+        suite="nexora-core-v1",
+        score=Decimal(str(score)),
+        passed=passed,
+        latency_ms=latency,
+        detail=detail,
+        created_by=user.id,
+    )
+    db.add(bench)
+    if passed and row.provider_name != "fake":
+        row.last_verified_at = utcnow()
+        row.avg_latency_ms = latency
+    await db.flush()
+    await audit.record(
+        db,
+        actor_type="user",
+        actor_id=audit_actor(user),
+        action="ai.model.benchmarked",
+        outcome="allowed" if passed else "denied",
+        target_type="ai_model",
+        target_id=str(row.id),
+        level=2,
+        meta={"score": score, "passed": passed, "model": row.qualified_name},
+    )
+    await db.commit()
+    return BenchmarkOut.model_validate(bench)
+
+
+@router.get("/ai/models/{model_id}/benchmarks", response_model=list[BenchmarkOut])
+async def list_benchmarks(
+    model_id: uuid.UUID, db: DbSession, user: CurrentUser
+) -> list[BenchmarkOut]:
+    row = await db.get(AIModel, model_id)
+    if row is None:
+        raise NotFound("Model not found")
+    rows = (
+        await db.scalars(
+            select(ModelBenchmark)
+            .where(
+                ModelBenchmark.provider_name == row.provider_name,
+                ModelBenchmark.model_id == row.model_id,
+            )
+            .order_by(ModelBenchmark.created_at.desc())
+            .limit(20)
+        )
+    ).all()
+    return [BenchmarkOut.model_validate(b) for b in rows]
+
+
+@router.get("/ai/agent-models", response_model=list[AgentAssignmentOut])
+async def list_agent_assignments(db: DbSession, user: CurrentUser) -> list[AgentAssignmentOut]:
+    rows = (
+        await db.scalars(select(AgentModelAssignment).order_by(AgentModelAssignment.role))
+    ).all()
+    by_role = {r.role: r for r in rows}
+    out: list[AgentAssignmentOut | AgentModelAssignment] = []
+    for role in AGENT_ROLES:
+        existing = by_role.get(role)
+        if existing is None:
+            out.append(
+                AgentAssignmentOut(
+                    id=uuid.UUID(int=0),
+                    role=role,
+                    provider_name=None,
+                    model_id=None,
+                    fallback_chain=[],
+                    is_enabled=True,
+                )
+            )
+        else:
+            out.append(existing)
+    return [x if isinstance(x, AgentAssignmentOut) else AgentAssignmentOut.model_validate(x) for x in out]  # type: ignore[return-value]
+
+
+@router.put("/ai/agent-models/{role}", response_model=AgentAssignmentOut)
+async def update_agent_assignment(
+    role: str,
+    payload: AgentAssignmentUpdate,
+    db: DbSession,
+    user: CurrentUser,
+    _csrf: CsrfProtected,
+) -> AgentAssignmentOut:
+    if role not in AGENT_ROLES:
+        raise ValidationFailed(f"role must be one of {AGENT_ROLES}")
+    if payload.provider_name and payload.model_id:
+        found = await db.scalar(
+            select(AIModel.id).where(
+                AIModel.provider_name == payload.provider_name,
+                AIModel.model_id == payload.model_id,
+            )
+        )
+        if found is None:
+            raise ValidationFailed("Assigned model is not registered")
+    row = await db.scalar(
+        select(AgentModelAssignment).where(AgentModelAssignment.role == role)
+    )
+    if row is None:
+        row = AgentModelAssignment(role=role)
+        db.add(row)
+    row.provider_name = payload.provider_name or None
+    row.model_id = payload.model_id or None
+    row.fallback_chain = list(payload.fallback_chain)
+    row.is_enabled = payload.is_enabled
+    row.updated_by = user.id
+    await db.flush()
+    await audit.record(
+        db,
+        actor_type="user",
+        actor_id=audit_actor(user),
+        action="ai.agent_model.updated",
+        outcome="allowed",
+        target_type="ai_agent_assignment",
+        target_id=role,
+        level=2,
+        meta={"model": row.qualified_name, "fallback": row.fallback_chain},
+    )
+    await db.commit()
+    return AgentAssignmentOut.model_validate(row)
+
+
+@router.get("/ai/free-policy", response_model=FreePolicyOut)
+async def free_policy(db: DbSession, user: CurrentUser, settings: AppSettings) -> FreePolicyOut:
+    models = (await db.scalars(select(AIModel))).all()
+    routable = sorted(m.qualified_name for m in models if m.is_verified_free and m.is_enabled)
+    blocked = sorted(m.qualified_name for m in models if not m.is_verified_free)
+    return FreePolicyOut(
+        free_only=settings.ai_free_only,
+        paid_providers_enabled=settings.ai_paid_providers_enabled,
+        paid_fallback_enabled=settings.ai_paid_fallback_enabled,
+        max_paid_spend_usd=settings.ai_max_paid_spend_usd,
+        paid_spend_allowed=settings.paid_spend_allowed,
+        routable_models=routable,
+        blocked_models=blocked,
+        note=(
+            "FREE AI FIRST. While free-only is on, paid/unknown/unverified models "
+            "are never invoked (PAID_PROVIDER_BLOCKED); there is no paid fallback."
+            if settings.ai_free_only
+            else "Free-only mode is OFF; paid spend limits still apply."
+        ),
     )
