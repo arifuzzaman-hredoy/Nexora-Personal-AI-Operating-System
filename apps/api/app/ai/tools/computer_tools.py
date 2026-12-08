@@ -536,6 +536,52 @@ async def dev_git_diff_summary(ctx: ToolContext, raw: BaseModel) -> dict[str, An
     return await DEV.git_diff_summary(args.working_directory)
 
 
+class _GitCommit(_Base):
+    message: str = Field(..., min_length=1, max_length=500)
+    working_directory: str | None = Field(None, max_length=4000)
+
+
+@_run
+async def dev_git_commit(ctx: ToolContext, raw: BaseModel) -> dict[str, Any]:
+    args = _GitCommit.model_validate(raw.model_dump())
+    result = await DEV.git_commit(args.message, args.working_directory)
+    await _audit_computer(
+        ctx, "computer.dev.git_commit", args.message[:120], {"exit_code": result.get("exit_code")}
+    )
+    return result
+
+
+class _DevServerStart(_Base):
+    working_directory: str | None = Field(None, max_length=4000)
+    app: str = Field("npm_run_dev", max_length=32)
+
+
+@_run
+async def dev_server_start(ctx: ToolContext, raw: BaseModel) -> dict[str, Any]:
+    args = _DevServerStart.model_validate(raw.model_dump())
+    result = await DEV.dev_server_start(args.working_directory, app=args.app)
+    await _audit_computer(ctx, "computer.dev.server_start", result.get("working_directory", ""))
+    return result
+
+
+class _DevServerStop(_Base):
+    run_id: str = Field(..., max_length=64)
+
+
+@_run
+async def dev_server_stop(ctx: ToolContext, raw: BaseModel) -> dict[str, Any]:
+    args = _DevServerStop.model_validate(raw.model_dump())
+    stopped = await DEV.dev_server_stop(args.run_id)
+    await _audit_computer(ctx, "computer.dev.server_stop", args.run_id, {"stopped": stopped})
+    return {"run_id": args.run_id, "stopped": stopped}
+
+
+@_run
+async def dev_server_status(ctx: ToolContext, raw: BaseModel) -> dict[str, Any]:
+    _ = raw
+    return {"servers": DEV.dev_server_status()}
+
+
 class _DevTest(_Base):
     working_directory: str | None = Field(None, max_length=4000)
     test_command: str | None = Field(None, max_length=500)
@@ -956,6 +1002,15 @@ COMPUTER_TOOLS: list[tuple[str, str, str, Level, type[BaseModel], Any, bool]] = 
         False,
     ),
     (
+        "dev.git_commit",
+        PACK,
+        "Create a local commit of tracked changes; no push; no force; secrets blocked.",
+        Level.EXECUTE_APPROVED,
+        _GitCommit,
+        dev_git_commit,
+        True,
+    ),
+    (
         "dev.test",
         PACK,
         "Run test execution in an allowlisted project.",
@@ -971,6 +1026,33 @@ COMPUTER_TOOLS: list[tuple[str, str, str, Level, type[BaseModel], Any, bool]] = 
         Level.OBSERVE,
         _DevCwd,
         dev_build,
+        False,
+    ),
+    (
+        "dev.server_start",
+        PACK,
+        "Start a NEXORA-launched dev server (approval); no paid; no unrestricted process.",
+        Level.EXECUTE_APPROVED,
+        _DevServerStart,
+        dev_server_start,
+        True,
+    ),
+    (
+        "dev.server_stop",
+        PACK,
+        "Stop a NEXORA-launched dev server; only NEXORA-launched processes.",
+        Level.EXECUTE_APPROVED,
+        _DevServerStop,
+        dev_server_stop,
+        True,
+    ),
+    (
+        "dev.server_status",
+        PACK,
+        "Inspect NEXORA-launched development servers.",
+        Level.OBSERVE,
+        _Base,
+        dev_server_status,
         False,
     ),
     (

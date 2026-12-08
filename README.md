@@ -2,8 +2,8 @@
 
 **A personal AI operating system — one system, one intelligence, your entire life.**
 
-> **Status: Central Memory & Knowledge Intelligence complete (Phases 0–4 on the 10-phase roadmap / Phase 3 under the 6-phase MVP).**
-> The API, web shell, authentication, audit log, PostgreSQL 18 + pgvector 0.8.1 database, AI brain (provider gateway, typed planner, tool registry, approvals, streaming chat), and Central Memory (versioned CRUD, conflict resolution, document ingestion, hybrid search, sensitivity/domain access control, embedding provider switching, `/memory` dashboard, retrieval evaluation) run and are verified on this machine. Life-management packs (Phase 5+) remain planned — see [Implementation Status](IMPLEMENTATION_STATUS.md) for the evidence.
+> **Status: Phase 3 complete; Phase 4 + Phase 5 core implemented (honestly partial); Phase 6 not started.**
+> NEXORA on the six-phase roadmap: **Phase 3 Central Memory & Knowledge Intelligence** verified; **Phase 4 Life Management + External Ecosystem Integration** — all 15 domains + shared architecture + integrations framework + 9 mocked/pending-credentials providers + orchestrator + notifications + analytics + frontend; **Phase 5 Computer Control & Autonomous Execution** — confined filesystem + controlled terminal + browser policy + application + development + read-only cloud + persistent workflows + scheduling + proactive + approvals + emergency stop. Live third-party + browser + cloud verification pending credentials; no unrestricted remote control; no paid infrastructure. See [Implementation Status](IMPLEMENTATION_STATUS.md), [Phase 4](docs/PHASE4_LIFE_MANAGEMENT.md), [Phase 5](docs/PHASE5_COMPUTER_CONTROL.md), [Phase 3 verification](docs/PHASE3_VERIFICATION_REPORT.md).
 
 ---
 
@@ -46,6 +46,10 @@ It is built as a **modular monolith** with one orchestrator and 20 declarative c
 | [Cost Model](docs/COST_MODEL.md) | $0 floor, LLM scenarios, guardrails |
 | [Complexity Estimate](docs/COMPLEXITY_ESTIMATE.md) | Honest sizing |
 | [Implementation Status](IMPLEMENTATION_STATUS.md) | What is actually done vs. planned |
+| [Phase 3 Verification](docs/PHASE3_VERIFICATION_REPORT.md) | Memory verification + integrity + security evidence |
+| [Phase 4 Life Management](docs/PHASE4_LIFE_MANAGEMENT.md) | 15 domains + integrations + orchestrator + analytics |
+| [Phase 5 Computer Control](docs/PHASE5_COMPUTER_CONTROL.md) | Computer control + workflows + scheduling + safety |
+| [Mission Progress](docs/PHASE345_PROGRESS.md) | Checklist + commits + blocked items |
 | [Decisions](ARCHITECTURE_DECISIONS.md) | ADRs |
 | [Roadmap TODO](TODO.md) · [Changelog](CHANGELOG.md) | Work tracking |
 

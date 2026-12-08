@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 
+import { ActivityTimeline } from "@/components/activity-timeline";
 import { AutonomyControl } from "@/components/autonomy-control";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardBody, CardHeader, Stat } from "@/components/ui/card";
@@ -134,43 +135,9 @@ export default async function DashboardPage() {
         </Card>
 
         <Card>
-          <CardHeader title="Now available" description="The foundation is ready for intelligence." />
+          <CardHeader title="Activity timeline" description="Unified activity across modules." />
           <CardBody>
-            <ol className="space-y-3 text-sm">
-              <li className="flex gap-3">
-                <span className="mt-0.5 text-xs font-semibold text-accent">03</span>
-                <span>
-                  <span className="font-medium">Intelligence core</span>
-                  <span className="block text-xs text-muted">
-                    Model routing, budgets, structured outputs, and approvals.
-                  </span>
-                  <Link
-                    href="/chat"
-                    className="mt-1 inline-block text-xs font-medium text-accent underline-offset-2 hover:underline"
-                  >
-                    Open chat →
-                  </Link>
-                </span>
-              </li>
-              <li className="flex gap-3 opacity-70">
-                <span className="mt-0.5 text-xs font-semibold text-accent">04</span>
-                <span>
-                  <span className="font-medium">Memory</span>
-                  <span className="block text-xs text-muted">
-                    Provenance-first recall on pgvector.
-                  </span>
-                </span>
-              </li>
-              <li className="flex gap-3 opacity-50">
-                <span className="mt-0.5 text-xs font-semibold text-accent">05</span>
-                <span>
-                  <span className="font-medium">Capability packs</span>
-                  <span className="block text-xs text-muted">
-                    Twenty declarative domains, one orchestrator.
-                  </span>
-                </span>
-              </li>
-            </ol>
+            <ActivityTimeline />
           </CardBody>
         </Card>
 

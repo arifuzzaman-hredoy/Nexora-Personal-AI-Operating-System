@@ -4,15 +4,37 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { type ReactNode, useState } from "react";
 
+import { GlobalSearch } from "@/components/global-search";
+import { NotificationCenter } from "@/components/notification-center";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { mutate } from "@/lib/client";
 import type { User } from "@/lib/types";
 
 const NAV = [
+  { href: "/dashboard", label: "Overview" },
+  { href: "/personal", label: "Personal" },
+  { href: "/productivity", label: "Productivity" },
+  { href: "/academics", label: "Academics" },
+  { href: "/skills-learning", label: "Skills & Learning" },
+  { href: "/career", label: "Career" },
+  { href: "/projects", label: "Projects" },
+  { href: "/health-fitness", label: "Health & Fitness" },
+  { href: "/relationships", label: "Relationships" },
+  { href: "/finance", label: "Finance" },
+  { href: "/extracurricular", label: "Extracurricular" },
+  { href: "/goals", label: "Goals" },
+  { href: "/knowledge", label: "Knowledge" },
+  { href: "/digital-life", label: "Digital Life" },
+  { href: "/ai-automation", label: "AI & Automation" },
+  { href: "/analytics", label: "Analytics" },
+  { href: "/integrations", label: "Integrations" },
+  { href: "/computer-control", label: "Computer Control" },
+  { href: "/workflows", label: "Workflows" },
+  { href: "/approvals", label: "Approvals" },
+  { href: "/settings", label: "Settings" },
+  // core areas preserved
   { href: "/chat", label: "Chat" },
   { href: "/memory", label: "Memory" },
-  { href: "/dashboard", label: "Dashboard" },
-  { href: "/settings", label: "Settings" },
 ];
 
 function NavLink({ href, label }: { href: string; label: string }) {
@@ -62,13 +84,13 @@ export function AppShell({ user, mode, children }: { user: User; mode: string; c
             </Link>
             <p className="mt-1 text-[11px] text-muted">Personal AI Operating System</p>
           </div>
-          <nav className="mt-4 space-y-1" aria-label="Primary">
+          <div className="mt-3 px-1">
+            <GlobalSearch />
+          </div>
+          <nav className="mt-4 max-h-[60dvh] space-y-1 overflow-y-auto" aria-label="Primary">
             {NAV.map((item) => (
               <NavLink key={item.href} {...item} />
             ))}
-            <span className="mt-3 block px-3 text-[11px] uppercase tracking-wide text-muted">
-              More modules in Phase 5
-            </span>
           </nav>
         </div>
         <div className="space-y-2 border-t border-line pt-3">
@@ -77,6 +99,7 @@ export function AppShell({ user, mode, children }: { user: User; mode: string; c
           </p>
           <p className="px-2 text-[11px] text-muted">Mode: {mode}</p>
           <div className="flex items-center gap-2 px-1">
+            <NotificationCenter />
             <ThemeToggle />
             <button
               type="button"

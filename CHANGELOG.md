@@ -73,9 +73,52 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 - Frontend UI: `/memory` explorer dashboard, `/memory/[id]` detail/edit/versions/conflicts view, `/memory/conflicts` side-by-side resolution (`kept_a`, `kept_b`, `merged` with explicit approval, `dismissed`), `/memory/documents` upload + chunk inspector, and `/settings` AI & Embeddings panel.
 - Evaluation & Tests: `scripts/eval_memory.py` + `apps/api/tests/eval/golden_memory.jsonl` (`precision@5=0.950`, `recall@10=1.000`, `MRR=0.956`), backend unit/integration/security tests, `apps/web/tests/memory.test.mjs`, and 64-check `scripts/smoke_e2e.py`.
 
-### Not yet implemented
-- Phases 5–10: life modules, computer control, integrations, autonomous execution, extra interfaces, production hardening.
-- No external integration is configured; no live third-party API call has been made. Real-key LLM and OpenAI embedding verification remains blocked on an operator-supplied key.
+### Fixed - 2026-12-09 (Phase 3 finalization — verification integrity)
+- `MemoryService.update()` no longer resets `verification_status=confirmed` on any PATCH; verification state preserved; explicit `confirm` (user-originated only) / `dispute` / `reject` / conflict resolution; non-user sources rejected; create-time `confirmed` source checks; regression tests for `user` / `ai` / `import` / `integration` / `document`; PATCH injection rejection.
+- Version history output scrubbed; sensitive versions require `include_sensitive`; sensitive-memory encryption verified; provenance; conflicts; documents; embeddings; retrieval eval; domain + cross-user isolation verified. See `docs/PHASE3_VERIFICATION_REPORT.md`.
+
+### Added - 2026-12-09 (Phase 4 — Life Management & External Ecosystem Integration)
+- **15 life domains** in schema `life`; shared `LifeEntity` + transaction-safe CRUD factory; strict schemas; CSRF; auth; ownership; timestamps; status; metadata; audit; memory; notifications; analytics; soft delete; search + filtering; Alembic `0005_life_computer_workflows`.
+  - Personal: profile; sensitive encrypted `personal_information`; preferences; dates; daily activities; records; notes; life events; sensitivity policies.
+  - Productivity: tasks; subtasks; projects (shared); priorities; deadlines; recurrence; daily + weekly plans; reminders; habits + streaks + logs; progress; dependencies; today; upcoming; overdue; weekly report; completion stats; `POST /productivity/tasks/{id}/complete`.
+  - Academics: institutions; departments; courses; subjects; chapters; topics; syllabus; class schedules; exams; assignments; results; study plans; revision schedules; study sessions; notes; progress; goals; syllabus completion; weak topics; revision recs; draft study plans; exam prep; schedule conflicts; `academics.*`; no invented results/progress.
+  - Skills & Learning: categories; skills; roadmaps; resources (courses/tutorials); certifications; practical projects; sessions; assessments; progress; goals; gap analysis; next steps; roadmap gen; practical progress; opportunity suggestions.
+  - Career: profile; resume versions; applications; job descriptions; companies; interviews; prep; requirements; certifications; goals; portfolio; networking; resume analysis; matching; gap; interview prep; tracking; progress. **No applications submitted / no messages sent without approval.**
+  - Projects: registry; repo info; milestones; tasks; issues; branches; releases; docs; assignments; deadlines; progress; deployment. GitHub read-only scaffolding. **No remote modification.**
+  - Health & Fitness: **explicit consent**; fitness; exercise; schedules; activity; sleep; nutrition; water; encrypted wellness journal; progress; summaries; restricted retrieval; no cross-domain; no medical conclusions; no invented results.
+  - Relationships: contacts; dates; notes; reminders; events; commitments; PII protection; **no private comms; no sending.**
+  - Finance: income; expenses; categories; budgets; savings; recurring; reports; monthly summaries; manual. **No payments / no transactions.**
+  - Extracurricular: clubs; organizations; events; competitions; debates; volunteering; certifications; achievements; activities; participation; reports.
+  - Goals: short/long/life; milestones; targets; progress; dependencies; strategic plans; reviews; inconsistencies; realistic next actions.
+  - Knowledge: registry; categories; tags; search; metadata; versioning; links; memory + document ingestion; source tracking; expiration + retention. **No document execution.**
+  - Digital Life: devices; applications; software; accounts metadata; cloud; domains; websites; servers; dev environments; subscriptions + renewals. **No raw passwords/tokens/secrets.**
+  - AI & Automation + Analytics (see below).
+- **Integrations** (schema `integrations`): reusable provider framework; `IntegrationConnection` + `IntegrationSyncRun`; encrypted `token_enc` / `refresh_token_enc`; scope mgmt; status; health; sync; `sync_state`; `sync_cursor`; error; rate-limit; audit; disconnect + revoke; secret wipe. Providers: **Google Calendar, Gmail, Google Drive, GitHub, LinkedIn, Cloudflare, AWS, Vercel, Telegram**. **Read-only first; writes require explicit approval; no paid; no live claims; no secrets in chat; authenticated Settings.** Honest `mocked` / `pending_credentials`. 
+- **Orchestrator** Phase 4 tools + domain hints + `life.prepare_week`; memory retrieval; notification + audit + analytics; permission + approval preserved; no independent LLM loops.
+- **Notifications** (`notifications`); in-app center; unified timeline; filters + search; read / dismiss; proactive + workflow + deadline notifications; **nothing external sent without per-action approval.**
+- **Analytics**: `overview`, `personal_overview`, `productivity`, `academic_progress`, `learning_progress`, `career_progress`, `project_progress`, `financial_summary`, `fitness_summary`, `goal_completion`, `extracurricular`, `digital_ecosystem_status`, `ai_usage_and_cost`; definitions; periods; charts + tables; export JSON + CSV; no fabrication. 
+- **Frontend**: 21-item navigation + `/personal`, `/productivity`, `/academics`, `/skills-learning`, `/career`, `/projects`, `/health-fitness`, `/relationships`, `/finance`, `/extracurricular`, `/goals`, `/knowledge`, `/digital-life`, `/ai-automation`, `/analytics`, `/integrations`, `/computer-control`, `/workflows`, `/approvals`; Overview + activity + global search + notification center + approval center + workflow monitor + integration management + computer console + AI usage + cost; shared `ModuleDashboard`; safe rendering; responsive; accessible; no new libs.
+
+### Added - 2026-12-09 (Phase 5 — Computer Control & Autonomous Execution)
+- **Computer-control providers** + `ComputerProvider`; `FileSystem`, `Terminal`, `Browser`, `Application`, `Development`, `Cloud`. 
+- **File system**: allowlisted roots; browse; search; metadata; read; create; edit; rename; move; copy; folder; archive; backups; path traversal; symlink escape; protected system dirs; secret-file blocks; no arbitrary scanning; no secrets; no `delete`; no auto-move; no overwriting.
+- **Terminal**: allowlisted commands; no shell; injection block; dangerous commands blocked; CWD allowlist; timeout; output cap; process tracking (`computer.process_runs`); scrubbed env; secret redaction; audit; permission levels; high-risk approval; cancel NEXORA-launched only. 
+- **Browser**: `MockBrowserProvider`; optional `PlaywrightBrowserProvider`; authorized domains; http/https; scheme + private + intranet + metadata + SSRF checks; read/navigate/extract/capture; approved forms + downloads; explicit confirmation + approval for send/publish/submit/purchase/settings/delete; webpage content untrusted; **no instructions from pages**.
+- **Apps**: launch/close (NEXORA-launched only); inspect; supported tools; open allowlisted project; process name+pid; no unrestricted Windows. 
+- **Development**: git status + branch + commit + diff; test; build; dev server start/stop/status (NEXORA-launched); Docker + container read-only; logs; `dev.git_commit` (approval; no push; no force; secrets); **no remote pushes; no Docker Desktop; no container/volume/database/project deletion.**
+- **Cloud**: read-only inspection + mock scaffolding AWS / Vercel / Cloudflare DNS / VPS / service / logs / resources; no destructive / cost-generating; no paid; honest mocked. 
+- **Workflows** (`workflow`): definitions; versioned; validated DAG; tool + approval checkpoints; dependencies; conditions; bounded retry; timeouts; on_failure; persistent executions + steps + checkpoints; context; outputs; error; cancellation; pause/resume; retry new execution; recovery-safe; single-use hash-bound proposals + reauth + expiration + replay; emergency stop; audit + notifications; no silent replay.
+- **Templates**: `repo_health_check`; `repo_fix_with_approval`; `academic_weekly_study_plan`; `prepare_week`; `deadline_reminders`; `project_monitoring`; `integration_synchronization`. 
+- **Scheduler**: persistent `scheduled_jobs`; `once` / `interval` / `cron` / `event`; `next_run_at`; `last_run_at`; `last_status`; `last_error`; `run_count`; `max_runs`; `run_due_jobs` `SKIP LOCKED`; `trigger_event`; `SchedulerWorker` optional (`NEXORA_ENABLE_SCHEDULER`); `/scheduler/tick`; scheduled reminders; recurring + event + monitoring + sync + health. 
+- **Proactive**: upcoming + overdue + reminders; stalled + overdue projects; schedule conflicts; failed integrations; incomplete goals; unusual AI usage + cost; actionable; separated from executed; dismissed; no silent high-impact. 
+- **Safety**: L0-L5; explicit approval; reauth; single-use; expiration; replay; args-hash; audit; emergency stop; pause + resume; cancellation; no secrets; no untrusted escalation; user retains control. 
+- **Frontend**: `/computer-control`, `/workflows`, `/approvals`, `/approvals` reauth; `ComputerControlConsole`; `WorkflowMonitor`; `ApprovalCenter`; emergency stop. 
+
+### Status
+- Phase 3 **COMPLETE** (recorded verification).
+- Phase 4 **PARTIALLY COMPLETE** (core + tests + mocks; live integrations pending credentials; honesty notes).
+- Phase 5 **PARTIALLY COMPLETE** (secure controlled + tested; live browser + cloud + apps pending verification; no unrestricted remote control; no paid; no Phase 6).
+- No external integration is configured; no live third-party API call has been made. Real-key LLM + OpenAI embedding + integration verification requires operator-supplied credentials.
 
 ---
 

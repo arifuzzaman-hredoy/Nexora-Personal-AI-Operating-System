@@ -1,7 +1,67 @@
 # NEXORA — TODO
 
-**Updated:** 2026-12-08
-Legend: `[ ]` open · `[x]` done · `[~]` in progress · `[!]` blocked
+**Updated:** 2026-12-09
+Legend: `[ ]` open `[x]` done `[~]` in progress `[!]` blocked
+
+---
+
+## NEW SIX-PHASE ROADMAP — current mission (Phases 3-5)
+
+### Phase 3 - Central Memory & Knowledge Intelligence `[x] COMPLETE (2026-12-09)`
+- [x] Verification-status bug fixed; no PATCH reset; explicit verification policy
+- [x] Regression tests for `user` / `ai` / `import` / `integration` / `document`
+- [x] Provenance; versioning; conflicts + resolution; sensitive encryption; redaction
+- [x] Document ingestion; embedding identity; retrieval quality eval
+- [x] Sensitive excluded; domain isolation; cross-user isolation; untrusted retrieval
+- [x] No memory-derived permissions; no approval bypass; no document instruction override
+- [x] Docs + verified completion report (`docs/PHASE3_VERIFICATION_REPORT.md`); Git checkpoint
+- [x] `IMPLEMENTATION_STATUS.md`; `CHANGELOG.md`; `README.md`; `TODO.md`; memory docs
+
+### Phase 4 - Life Management & External Ecosystem `[~] PARTIALLY COMPLETE`
+- [x] Shared architecture; schema `life`; per-domain models; migration; services; API; schemas; authz; audit; frontend; dashboard; search + filters; tests; docs
+- [x] **1 Personal** profile + info + preferences + dates + activities + records + notes + events; sensitive policy + encryption
+- [x] **2 Productivity** tasks + subtasks + projects + priorities + deadlines + recurrence + plans + reminders + habits + progress + dependencies; today + upcoming + overdue + weekly + stats
+- [x] **3 Academics** institutions + departments + courses + subjects + chapters + topics + syllabus + schedules + exams + assignments + results + study + revision + sessions + notes + progress + goals; AI drafts + analysis; no invention
+- [x] **4 Skills & Learning** skills + categories + roadmaps + resources + certifications + projects + sessions + assessments + progress + goals; gap + next + roadmap + practical + opportunities
+- [x] **5 Career** profile + resumes + applications + JDs + companies + interviews + prep + requirements + certifications + goals + portfolio + networking; analysis + matching + gap + interview + tracking + progress; no submit/send without approval
+- [x] **6 Projects + Assignments** registry + repo + milestones + tasks + issues + branches + releases + docs + assignments + deadlines + progress + deployment; GitHub read-only; monitoring + summaries + reports; no remote writes
+- [x] **7 Health & Fitness** consent + goals + exercise + schedules + activity + sleep + nutrition + water + encrypted journal + progress + summary; restricted; no medical; no invention
+- [x] **8 Relationships** contacts + dates + notes + reminders + events + commitments; PII; no private comms; no sending
+- [x] **9 Finance** income + expenses + categories + budgets + savings + recurring + reports + monthly; manual; no payments
+- [x] **10 Extracurricular** clubs + orgs + events + competitions + debates + volunteering + certifications + achievements + activities + participation + reports
+- [x] **11 Goals** life + short + long + milestones + targets + progress + dependencies + strategic + reviews; inconsistencies + realistic next
+- [x] **12 Knowledge** registry + categories + tags + search + metadata + versioning + links + memory + source + expiration + retention; no execution
+- [x] **13 Digital Life** devices + apps + software + accounts metadata + cloud + domains + websites + servers + dev env + subscriptions + renewals; no secrets
+- [x] **14 AI & Automation** orchestrator + capability + tool + workflow + templates + history + approvals + schedules + usage + errors + cost
+- [x] **15 Analytics** all listed reports; source-grounded; definitions; periods; charts + tables; export; no fabrication
+- [x] **Memory** per-domain provenance + sensitivity + unverified; cross-domain guard; no permission grants
+- [x] **Notifications** in-app + timeline + proactive + workflow; no external without approval
+- [x] **Integrations framework** auth strategy + encrypted tokens + scopes + status + health + sync + error + rate-limit + audit + disconnect/revoke
+- [x] Providers scaffolding + mock tests: Google Calendar; Gmail; Google Drive; GitHub; LinkedIn; Cloudflare; AWS; Vercel; Telegram
+- [x] Read-only first; writes require explicit approval; no paid; no secrets in chat; Settings configuration; **honest MOCKED / pending credentials; no pretend live**
+- [x] Orchestrator cross-domain; `life.prepare_week`; `prepare_week`; `academic_weekly_study_plan`
+- [ ] Live verification per integration when credentials are supplied
+- [ ] OAuth callbacks + provider-specific live adapters pending verification
+
+### Phase 5 - Computer Control & Autonomous Execution `[~] PARTIALLY COMPLETE`
+- [x] Provider-based `ComputerProvider`; FileSystem + Terminal + Browser + Application + Development + Cloud; common interface
+- [x] Everything through central `ToolRegistry` + L0-L5 + approval; nothing unrestricted
+- [x] **File system** allowlists; traversal; symlink; protected; secret; browse + search + metadata + read + create + edit + rename + move + copy + folder + archive; backups; no delete; no auto-move; no overwrite
+- [x] **Terminal** allowlist; no shell; injection; dangerous; CWD; timeout; output; process tracking; env scrub; secret redaction; audit; permission; approval; cancel NEXORA-launched
+- [x] **Browser** policy + `MockBrowserProvider` + optional Playwright; authorized sites; scheme + private + SSRF; read + extract + navigate + capture; approved forms + downloads; explicit confirmation + approval for hazardous; untrusted pages; no instruction override
+- [ ] Live Playwright verification when package + authorized test targets are available
+- [x] **Application** launch + close (NEXORA-launched) + inspect + supported dev tools + open project + process name/pid; no unrestricted Windows
+- [x] **Development** git status + branch + commit summary + diff; test; build; dev server; docker read-only; logs; `dev.git_commit`; no push; no Docker Desktop; no container/volume/db/project deletion
+- [x] **Cloud** read-only + mocked scaffolding AWS + Vercel + Cloudflare DNS + VPS + service + logs + monitoring; no destructive; no paid; honest mocked
+- [ ] Live read-only cloud verification when authorized credentials exist; no writes
+- [x] **Workflow** definitions + DAG + conditions + retries + timeouts + failure + checkpoints + history + cancellation + recovery-safe + persistent; approvals + reauth + single-use + expiration + replay + args-hash; emergency stop; pause/resume; audit; notifications
+- [x] **Scheduler** once + interval + cron + event; reminders; recurring; monitoring + sync + health; persistent; `SchedulerWorker` optional; `scheduler/tick`; per-user
+- [x] **Proactive** upcoming + overdue + stalled + conflicts + failed + incomplete + unusual costs + reminders; suggestions separated; no silent high-impact
+- [x] Templates `repo_health_check`; `repo_fix_with_approval`; `academic_weekly_study_plan`; `prepare_week`; `deadline_reminders`; `project_monitoring`; `integration_synchronization`
+- [x] `docs/PHASE5_COMPUTER_CONTROL.md`
+- [x] Security test pack; API + registry + workflow + scheduler + proactive tests
+
+### Phase 6 - Multi-Platform Interfaces & Production Hardening `[!] FUTURE PHASE — NOT STARTED`
 
 ---
 

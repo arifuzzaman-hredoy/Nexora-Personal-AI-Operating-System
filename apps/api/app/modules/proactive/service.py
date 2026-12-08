@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.base import utcnow
 from app.modules.life.base import notify
-from app.modules.life.models import Goal, Project, Task
+from app.modules.life.models import Goal, Project, Reminder, Task
 from app.modules.workflows.models import ProactiveSuggestion
 
 PRIORITIES = ("low", "normal", "high", "urgent")
@@ -138,6 +138,35 @@ async def scan(db: AsyncSession, *, user, settings=None) -> dict[str, Any]:
                 created.append(str(result.id))
 
     # --- conflicting schedules --------------------------------------------
+    kinds_scanned.append("scheduled_reminders")
+    reminders = list(
+        (
+            await db.scalars(
+                select(Reminder).where(Reminder.user_id == user_id, Reminder.status != "deleted")
+            )
+        ).all()
+    )
+    for reminder in reminders:
+        remind_at = reminder.remind_at
+        if remind_at.tzinfo is None:
+            remind_at = remind_at.replace(tzinfo=now.tzinfo)
+        if reminder.status in {"done", "completed", "dismissed"} or remind_at > horizon:
+            continue
+        overdue_reminder = remind_at < now
+        result = await _emit(
+            db,
+            user_id=user_id,
+            kind="reminder_overdue" if overdue_reminder else "reminder_due_soon",
+            title=f"Reminder: {reminder.title}",
+            description=f"Recorded reminder time {remind_at.isoformat()}; reminder still recorded.",
+            priority="high" if overdue_reminder else "normal",
+            domain="productivity",
+            source_ref=f"reminder:{reminder.id}",
+            suggested_action={"note": "Review + mark done or reschedule; nothing moved or sent."},
+        )
+        if result:
+            created.append(str(result.id))
+
     kinds_scanned.append("conflicting_schedules")
     dated = sorted([t for t in open_tasks if t.deadline], key=lambda t: t.deadline or horizon)
     conflicts_emitted = 0

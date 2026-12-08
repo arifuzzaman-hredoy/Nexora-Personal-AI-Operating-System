@@ -1,0 +1,197 @@
+"use client";
+
+import { useCallback, useEffect, useState, type FormEvent } from "react";
+
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardBody, CardHeader } from "@/components/ui/card";
+import { apiFetch } from "@/lib/api";
+import { mutate } from "@/lib/client";
+
+interface ComputerStatus {
+  enabled: boolean;
+  autonomy_paused: boolean;
+  emergency_stop: boolean;
+  permission_levels: { level: number; name: string }[];
+  providers: Record<string, unknown>;
+  tools: string[];
+  safety: Record<string, boolean>;
+}
+
+interface ProcessRow {
+  id?: string;
+  name?: string;
+  kind?: string;
+  status?: string;
+  command_display?: string;
+}
+
+export function ComputerControlConsole() {
+  const [status, setStatus] = useState<ComputerStatus | null>(null);
+  const [allowedDirs, setAllowedDirs] = useState<string[]>([]);
+  const [processes, setProcesses] = useState<ProcessRow[]>([]);
+  const [tool, setTool] = useState("fs.browse");
+  const [argsJson, setArgsJson] = useState("{}");
+  const [output, setOutput] = useState<unknown>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [statusRow, dirs, processRows] = await Promise.all([
+        apiFetch<ComputerStatus>("/api/v1/computer/status"),
+        apiFetch<{ allowed_roots: string[] }>("/api/v1/computer/allowed-directories"),
+        apiFetch<{ nexora_runs: ProcessRow[] }>("/api/v1/computer/processes"),
+      ]);
+      setStatus(statusRow);
+      setAllowedDirs(dirs.allowed_roots);
+      setProcesses(processRows.nexora_runs ?? []);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not load computer status.");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  async function invoke(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setFormError(null);
+    setError(null);
+    let args: Record<string, unknown>;
+    try {
+      args = JSON.parse(argsJson || "{}");
+      if (typeof args !== "object" || args === null || Array.isArray(args)) throw new Error();
+    } catch {
+      setFormError("Arguments must be a JSON object.");
+      return;
+    }
+    if (!tool.trim()) {
+      setFormError("Tool name is required.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const result = await mutate<unknown>("/api/v1/computer/invoke", { method: "POST", json: { tool: tool.trim(), args } });
+      setOutput(result);
+      await load();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Invocation failed.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function emergencyStop() {
+    if (!window.confirm("Emergency stop: pause autonomy, cancel active workflows, stop NEXORA-launched processes. Continue?")) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await mutate<unknown>("/api/v1/computer/emergency-stop", { method: "POST", json: {} });
+      setOutput(result);
+      await load();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Emergency stop failed.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <Badge tone={status?.autonomy_paused ? "warn" : "ok"}>{status?.autonomy_paused ? "Autonomy paused" : "Autonomy active"}</Badge>
+        <Button variant="danger" onClick={() => void emergencyStop()} disabled={busy}>Emergency stop</Button>
+      </div>
+
+      {error ? <p className="rounded-lg bg-danger-soft px-3 py-2 text-xs text-danger" role="alert">{error}</p> : null}
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Card>
+          <CardHeader title="Safety posture" description="Restrictions that stay on." />
+          <CardBody className="space-y-1 text-xs text-muted">
+            {status?.safety ? Object.entries(status.safety).map(([key, value]) => (
+              <div key={key} className="flex items-center justify-between gap-3">
+                <span>{key.replace(/_/g, " ")}</span>
+                <Badge tone={value ? "ok" : "warn"}>{value ? "yes" : "no"}</Badge>
+              </div>
+            )) : <p>Loading…</p>}
+          </CardBody>
+        </Card>
+        <Card>
+          <CardHeader title="Permission levels" description="L0–L5; mutating actions require approval + re-auth." />
+          <CardBody className="space-y-1 text-xs">
+            {(status?.permission_levels ?? []).map((level) => (
+              <div key={level.level} className="flex justify-between"><span>L{level.level}</span><span className="text-muted">{level.name}</span></div>
+            ))}
+          </CardBody>
+        </Card>
+      </div>
+
+      <Card>
+        <CardHeader title="Allowlisted directories" description="Only these roots are reachable. No arbitrary private scanning. Protected system + secret files are blocked." />
+        <CardBody>
+          {allowedDirs.length === 0 ? <p className="text-sm text-muted">No directories listed.</p> : (
+            <ul className="space-y-1 text-xs">{allowedDirs.map((dir) => <li key={dir} className="rounded bg-elevated px-2 py-1">{dir}</li>)}</ul>
+          )}
+        </CardBody>
+      </Card>
+
+      <Card>
+        <CardHeader title="Provider status" />
+        <CardBody>
+          <pre className="max-h-64 overflow-auto rounded-lg bg-elevated p-3 text-[11px]">{JSON.stringify(status?.providers ?? {}, null, 2)}</pre>
+        </CardBody>
+      </Card>
+
+      <Card>
+        <CardHeader title="Computer-control console" description="Operations route through the central tool registry. Mutating operations create approval proposals; nothing runs without explicit approval." />
+        <CardBody>
+          <form className="space-y-3" onSubmit={(event) => void invoke(event)}>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label className="label mb-1 block" htmlFor="computer-tool">Tool</label>
+                <input id="computer-tool" className="input w-full" value={tool} onChange={(e) => setTool(e.target.value)} list="computer-tools" required />
+                <datalist id="computer-tools">{(status?.tools ?? []).map((name) => <option key={name} value={name} />)}</datalist>
+              </div>
+              <div>
+                <label className="label mb-1 block" htmlFor="computer-args">Arguments (JSON)</label>
+                <input id="computer-args" className="input w-full font-mono" value={argsJson} onChange={(e) => setArgsJson(e.target.value)} />
+              </div>
+            </div>
+            <div className="flex items-center gap-3">
+              <Button type="submit" size="sm" disabled={busy}>{busy ? "Working…" : "Invoke"}</Button>
+              {formError ? <p className="text-xs text-danger" role="alert">{formError}</p> : null}
+            </div>
+          </form>
+        </CardBody>
+      </Card>
+
+      {output ? (
+        <Card>
+          <CardHeader title="Result" />
+          <CardBody><pre className="max-h-80 overflow-auto rounded-lg bg-elevated p-3 text-[11px]">{JSON.stringify(output, null, 2)}</pre></CardBody>
+        </Card>
+      ) : null}
+
+      <Card>
+        <CardHeader title="Process tracking" description="Recorded NEXORA-launched runs + system process names/pids; secrets not exposed." />
+        <CardBody>
+          {loading ? <p className="text-sm text-muted">Loading…</p> : processes.length === 0 ? <p className="text-sm text-muted">No recorded processes.</p> : (
+            <ul className="space-y-1 text-xs">
+              {processes.map((proc, index) => (
+                <li key={proc.id ?? index} className="flex justify-between border-t border-line py-1.5"><span className="truncate">{proc.name ?? proc.command_display ?? "process"}</span><Badge tone="neutral">{proc.status ?? proc.kind ?? ""}</Badge></li>
+              ))}
+            </ul>
+          )}
+        </CardBody>
+      </Card>
+    </div>
+  );
+}

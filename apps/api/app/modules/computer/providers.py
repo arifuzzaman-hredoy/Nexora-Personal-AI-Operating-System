@@ -814,6 +814,8 @@ class ApplicationProvider:
 # Development environment provider
 # ---------------------------------------------------------------------------
 
+DEV_SERVERS: dict[str, asyncio.subprocess.Process] = {}
+
 
 class DevelopmentProvider:
     name = "development"
@@ -982,6 +984,79 @@ class DevelopmentProvider:
             "lines": [policy.redact_secrets(line)[:2000] for line in tail],
             "untrusted": True,
         }
+
+    async def git_commit(
+        self, message: str, working_directory: str | None = None
+    ) -> dict[str, Any]:
+        """Create a local commit of tracked changes (approval-gated). No push.
+
+        Secrets-shaped files are not added (only ``git commit -a`` tracked
+        changes; untracked secrets are never staged); no force; no hooks
+        bypass; no remote operations.
+        """
+        cwd = policy.check_working_directory(working_directory)
+        cleaned = message.strip()[:500]
+        if not cleaned:
+            raise policy.PolicyViolation("MESSAGE_REQUIRED", "commit message is required")
+        if "\x00" in cleaned or "\n" in cleaned or "\r" in cleaned:
+            raise policy.PolicyViolation("COMMAND_INJECTION", "invalid commit message")
+        # Refuse to commit if any secret-shaped tracked file was modified.
+        status = await self._run(["git", "status", "--porcelain"], cwd)
+        for line in (status["stdout"] or "").splitlines():
+            name = line[3:].strip().strip('"')
+            if policy.is_secret_file_name(Path(name).name):
+                raise policy.PolicyViolation(
+                    "SECRET_FILE_BLOCKED", f"secret-shaped change blocked: {name}"
+                )
+        result = await self._run(["git", "commit", "-a", "-m", cleaned], cwd, timeout=60.0)
+        return {"working_directory": str(cwd), "message": cleaned, **result}
+
+    async def dev_server_start(
+        self, working_directory: str | None = None, *, app: str = "npm_run_dev"
+    ) -> dict[str, Any]:
+        """Start a NEXORA-launched development server (approval-gated)."""
+        cwd = policy.check_working_directory(working_directory)
+        key = app.strip().lower()
+        presets: dict[str, list[str]] = {
+            "npm_run_dev": ["npm", "run", "dev"],
+            "npm_run_start": ["npm", "run", "start"],
+            "uvicorn": ["uvicorn", "app.main:app", "--reload", "--host", "127.0.0.1"],
+            "next": ["npx", "next", "dev"],  # npx package install blocked; requires local install
+        }
+        if key == "next":
+            raise policy.PolicyViolation(
+                "EXECUTABLE_NOT_FOUND", "npx next requires a local install; use npm_run_dev"
+            )
+        argv = presets.get(key, presets["npm_run_dev"])
+        executable = policy.find_executable(argv[0])
+        if executable is None:
+            raise policy.PolicyViolation("EXECUTABLE_NOT_FOUND", f"executable not found: {argv[0]}")
+        spawned = [executable, *argv[1:]]
+        proc = await asyncio.create_subprocess_exec(
+            *spawned,
+            cwd=str(cwd),
+            env=policy.scrubbed_environment(),
+            shell=False,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        run_id = str(uuid7())
+        DEV_SERVERS[run_id] = proc
+        return {"run_id": run_id, "app": key, "pid": proc.pid, "working_directory": str(cwd)}
+
+    async def dev_server_stop(self, run_id: str) -> bool:
+        """Stop only a dev server NEXORA launched."""
+        proc = DEV_SERVERS.pop(run_id, None)
+        if proc is None:
+            return False
+        proc.terminate()
+        return True
+
+    def dev_server_status(self) -> list[dict[str, Any]]:
+        return [
+            {"run_id": run_id, "pid": proc.pid, "running": proc.returncode is None}
+            for run_id, proc in DEV_SERVERS.items()
+        ]
 
 
 # ---------------------------------------------------------------------------

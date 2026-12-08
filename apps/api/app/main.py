@@ -40,9 +40,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         environment=settings.env,
         deployment_scope=settings.deployment_scope,
     )
+    scheduler_worker = None
+    if settings.enable_scheduler:
+        from app.modules.workflows.scheduler import SchedulerWorker
+
+        scheduler_worker = SchedulerWorker(interval_seconds=30.0)
+        await scheduler_worker.start(settings=settings)
     try:
         yield
     finally:
+        if scheduler_worker is not None:
+            await scheduler_worker.stop()
         await dispose_engine()
         logger.info("app_stopped")
 

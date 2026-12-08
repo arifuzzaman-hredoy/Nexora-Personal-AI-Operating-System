@@ -1,11 +1,24 @@
 # NEXORA — Implementation Status
 
-**Last updated:** 2026-12-08
+**Last updated:** 2026-12-09
 **Rule:** a feature is only `DONE` when it has code, tests, and recorded verification evidence. Everything else is `PLANNED`, `IN PROGRESS`, or `BLOCKED`.
 
 ---
 
-## Phase status
+## NEW SIX-PHASE ROADMAP — Phases 3, 4, 5 (current mission)
+
+| Phase | Status | Evidence |
+|-------|--------|----------|
+| 3 - Central Memory & Knowledge Intelligence | **COMPLETE** | Verification-status bug fixed; all-source regression tests; integrity + security verified; `docs/PHASE3_VERIFICATION_REPORT.md`; checkpoint `81ee8fc`; full backend suite; `alembic check`; eval PASS; memory + frontend + contracts verified |
+| 4 - Life Management & External Ecosystem | **PARTIALLY COMPLETE** | All 15 domains implemented to documented scope in `docs/PHASE4_LIFE_MANAGEMENT.md`; `0005_life_computer_workflows`; shared `life` framework; API + strict schemas + authz + audit + CSRF; `Notification`; `Analytics`; `Search`; orchestrator `LIFE_TOOLS` + `life.prepare_week`; frontend 15+ module pages + dashboard + integrations; `test_phase4_life.py`. Integrations framework + 9 providers **MOCKED** / `pending_credentials`; **no live verification**; no external writes; no paid. |
+| 5 - Computer Control & Autonomous Execution | **PARTIALLY COMPLETE** | `docs/PHASE5_COMPUTER_CONTROL.md`; `ComputerProvider`; confined FS; terminal allowlist + no shell + injection block + secret redaction + backups + tracking; Browser policy + `MockBrowserProvider` + optional Playwright; App; Dev; read-only Cloud `MOCKED`; `workflow` persistent engine + checkpoints + reauth + replay + expiry + cancel + retry + emergency stop; `scheduled_jobs` + cron + interval + once + event + `SchedulerWorker`; `proactive`; `COMPUTER_TOOLS` + `WORKFLOW_TOOLS`; frontend `/computer-control` + `/workflows` + `/approvals`; `test_phase5_computer_workflows.py`. **No unrestricted remote control; no live Playwright / cloud; no paid; no remote pushes; no Docker deletion; no Phase 6.** |
+| 6 - Multi-Platform Interfaces & Production Hardening | **NOT IMPLEMENTED** | Future phase; not started. |
+
+**Honest status labels.** `COMPLETE` / `PARTIALLY COMPLETE` / `MOCKED` / `BLOCKED` / `NOT IMPLEMENTED` / `NOT VERIFIED`.
+
+---
+
+## Phase status (legacy 10-phase roadmap; superseded for this mission)
 
 | Phase | Status | Evidence |
 |-------|--------|----------|
@@ -377,6 +390,17 @@ dynamic `/memory/{memory_id}` routes to avoid FastAPI path shadowing.
 
 | Date | Check | Command | Result |
 |------|-------|---------|--------|
+| 2026-12-09 | Backend tests (Phases 3-5 final) | `cd apps/api && .venv/bin/python -m pytest` | **1353 passed** |
+| 2026-12-09 | Backend lint | `.venv/bin/ruff check app tests alembic` | clean |
+| 2026-12-09 | Backend types | `.venv/bin/mypy app` | no issues in 127 source files |
+| 2026-12-09 | Migration drift | `.venv/bin/alembic check` | no new upgrade operations; `0005_life_computer_workflows` applied |
+| 2026-12-09 | Migration apply | `.venv/bin/alembic upgrade head` (nexora + nexora_test) | applied `0005_life_computer_workflows` |
+| 2026-12-09 | OpenAPI contract | `python scripts/export_openapi.py --check` | up to date |
+| 2026-12-09 | Docs integrity | `python scripts/verify_docs.py` | OK |
+| 2026-12-09 | Memory retrieval eval | `python scripts/eval_memory.py` | PASS precision@5=0.950 recall@10=1.000 mrr=0.956 sensitive_leaks=0 cross_domain_leaks=0 |
+| 2026-12-09 | Frontend typecheck | `npm run typecheck` | clean |
+| 2026-12-09 | Frontend tests | `npm test` | **13 passed** |
+| 2026-12-09 | Frontend build | `npm run build` | all routes incl. Phase 4 + Phase 5 + `/memory` + `/chat` + `/dashboard` |
 | 2026-12-08 | Toolchain versions | `node -v; python --version; git --version; docker --version` | Recorded in audit |
 | 2026-12-08 | Docker daemon | `docker ps` | **Failed** — daemon not running |
 | 2026-12-08 | Disk free | `Get-PSDrive C,G` | C: 11.6 GB, G: 26.6 GB |
