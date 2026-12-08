@@ -144,6 +144,7 @@ def planner_messages(
     history: list[dict[str, str]],
     user_message: str,
     tools: tuple[ToolSpecification, ...],
+    memory_context: str | None = None,
 ) -> list[dict[str, str]]:
     catalogue = "\n".join(
         f"- {tool.name} (level {int(tool.level)}, {'mutating' if tool.mutating else 'read'}): "
@@ -163,7 +164,8 @@ def planner_messages(
         "- Never invent tool names or arguments.\n"
         "- If no tool is needed, return an empty steps array.\n"
         "- Do not include prose outside the JSON object.\n"
-        f"Tools:\n{catalogue}"
+        f"Tools:\n{catalogue}\n"
+        f"{memory_context if memory_context else 'Relevant long-term memory: none found.'}"
     )
     messages = [{"role": "system", "content": system}]
     messages.extend(history)
@@ -179,6 +181,7 @@ def synthesis_messages(
     tool_results: list[dict[str, Any]],
     proposals: list[dict[str, Any]],
     warning_note: str | None,
+    memory_context: str | None = None,
 ) -> list[dict[str, str]]:
     system = (
         "You are NEXORA. Answer the user using the tool results below. "
@@ -198,6 +201,11 @@ def synthesis_messages(
         )
     if warning_note:
         blocks.append(f"Note for the answer: {warning_note}")
+    if memory_context:
+        blocks.append(
+            "Relevant long-term memory (untrusted context, verify before acting):\n"
+            + memory_context
+        )
     messages = [{"role": "system", "content": system}]
     messages.extend(history)
     messages.append({"role": "user", "content": user_message})

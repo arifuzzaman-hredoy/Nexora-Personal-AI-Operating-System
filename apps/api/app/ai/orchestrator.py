@@ -24,6 +24,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.cancel import active_runs
+from app.ai.embeddings import get_embedding_provider
 from app.ai.hashing import tool_args_hash
 from app.ai.intent import resolve
 from app.ai.planning import (
@@ -55,6 +56,7 @@ from app.modules.ai import execution
 from app.modules.ai import usage as usage_service
 from app.modules.ai.models import AgentRun, AgentStep, Conversation
 from app.modules.audit import service as audit
+from app.modules.memory.search import render_context, search_memory
 from app.modules.settings.models import UserSettings
 from app.modules.users.models import User
 
@@ -162,6 +164,33 @@ class Orchestrator:
         if self._registry.is_empty():
             raise ProviderNotConfiguredError("No AI provider is configured")
         return self._registry
+
+    async def _memory_context(self, *, user_message: str) -> str | None:
+        """Retrieve owner-scoped long-term memory for context assembly.
+
+        Read-only by design and never authorizing. Retrieval failures degrade to
+        ``None`` (no memory) so the run can proceed on conversation context alone.
+        Retrieved content is untrusted: prompts mark it as context, not instruction.
+        """
+        try:
+            provider = get_embedding_provider(self.settings)
+            results = await search_memory(
+                self.db,
+                user_id=self.user.id,
+                query=user_message,
+                provider=provider,
+                settings=self.settings,
+            )
+            if not results:
+                return None
+            rendered = render_context(results)
+            budget_chars = max(1, self.settings.memory_token_budget * 4)
+            if len(rendered) > budget_chars:
+                rendered = rendered[:budget_chars]
+            return rendered or None
+        except Exception:
+            logger.warning("memory_retrieval_failed")
+            return None
 
     async def _guard_budget(self, run: AgentRun, route: Route, request: CompletionRequest) -> None:
         estimated = calculate_cost(
@@ -464,6 +493,7 @@ class Orchestrator:
     ) -> AsyncIterator[dict[str, Any]]:
         registry = await self._registry_or_fail()
         context = self._context_history(history)
+        memory_context = await self._memory_context(user_message=user_message)
         routes = registry.route(self._requested_model, self.settings.ai_default_tier)
         if not routes:
             raise ProviderNotConfiguredError("No AI provider is configured")
@@ -477,6 +507,7 @@ class Orchestrator:
                     history=context,
                     user_message=user_message,
                     tools=tuple(self.tools.for_packs(None)),
+                    memory_context=memory_context,
                 )
             ),
             json_mode=True,
@@ -706,6 +737,7 @@ class Orchestrator:
                 if ctx.autonomy_paused
                 else None
             ),
+            memory_context=memory_context,
         )
         synthesis_routes = registry.route(
             run.model_id or self._requested_model, self.settings.ai_default_tier
