@@ -67,8 +67,10 @@
    contracts).
 3. `3c35e9b` — Phase 4 + Phase 5 test packs + route/schema hardening +
    reformat; OpenAPI.
-4. Frontend commit + final verification commits (see `git log`; hashes in
-   `docs/FINAL_REPORT_PHASE345.md` + mission final answer).
+4. `ee68c3e` — frontend + scaffolding + cross-domain E2E + docs + verification
+   logs.
+5. `5e26d61` — `docs/FINAL_REPORT_PHASE345.md` + progress + verified
+   completion reports + Phase 6 starting point.
 
 ## Verification evidence (recorded honestly)
 
