@@ -1,11 +1,22 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import type { ReactNode } from "react";
+
+import { PwaRegister } from "@/components/pwa-register";
 
 import "./globals.css";
 
 export const metadata: Metadata = {
   title: "NEXORA",
   description: "Personal AI Operating System — one system, one intelligence, your entire life.",
+  applicationName: "NEXORA",
+  icons: { icon: "/icon.svg" },
+  appleWebApp: { capable: true, statusBarStyle: "black-translucent", title: "NEXORA" },
+};
+
+export const viewport: Viewport = {
+  themeColor: "#0b0f14",
+  width: "device-width",
+  initialScale: 1,
 };
 
 // Applies the stored theme before first paint to avoid a flash of the wrong theme.
@@ -17,7 +28,10 @@ export default function RootLayout({ children }: { children: ReactNode }) {
       <head>
         <script dangerouslySetInnerHTML={{ __html: themeScript }} />
       </head>
-      <body>{children}</body>
+      <body>
+        <PwaRegister />
+        {children}
+      </body>
     </html>
   );
 }

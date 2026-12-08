@@ -6,6 +6,7 @@ import { AutonomyPanel } from "@/components/settings/autonomy-panel";
 import { PreferencesForm } from "@/components/settings/preferences-form";
 import { SecurityPanel } from "@/components/settings/security-panel";
 import { SessionsPanel } from "@/components/settings/sessions-panel";
+import { NotificationPreferences } from "@/components/notification-preferences";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
 import {
   getServerAIProviders,
@@ -84,6 +85,16 @@ export default async function SettingsPage() {
             initialProviders={providersResult.data ?? []}
             initialEmbedding={embeddingResult.data ?? null}
           />
+        </CardBody>
+      </Card>
+
+      <Card>
+        <CardHeader
+          title="Notifications"
+          description="Channels, quiet hours (UTC), deduplication and delivery history. External sends require opt-in plus configured credentials."
+        />
+        <CardBody>
+          <NotificationPreferences />
         </CardBody>
       </Card>
 

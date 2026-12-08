@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { VoiceControls } from "@/components/chat/voice-controls";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { API_URL, ApiRequestError, apiFetch } from "@/lib/api";
@@ -104,6 +105,7 @@ export function ChatWorkspace({
   const [notice, setNotice] = useState<string | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
   const [rejectingId, setRejectingId] = useState<string | null>(null);
+  const [lastReply, setLastReply] = useState<string | null>(null);
   const [approveTarget, setApproveTarget] = useState<ProposalRecord | null>(null);
   const [password, setPassword] = useState("");
   const [approvalBusy, setApprovalBusy] = useState(false);
@@ -320,6 +322,8 @@ export function ChatWorkspace({
           `/api/v1/conversations/${conversationId}/messages?limit=200`,
         );
         setMessages(rows.map(toDisplay));
+        const lastAssistant = [...rows].reverse().find((row) => row.role === "assistant");
+        setLastReply(lastAssistant?.content ?? null);
       }
       if (finalStatus === "awaiting_approval") {
         setNotice("The response is complete. Review the pending action to continue.");
@@ -590,8 +594,13 @@ export function ChatWorkspace({
               }}
               disabled={streaming}
             />
-            <div className="mt-2 flex items-center justify-between">
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
               <span className="text-[11px] text-muted">{draft.length}/8000</span>
+              <VoiceControls
+                onTranscript={(text) => setDraft(text)}
+                lastReply={lastReply}
+                disabled={streaming}
+              />
               <Button onClick={() => void send()} disabled={streaming || !draft.trim()}>
                 {streaming ? "Working…" : "Send"}
               </Button>

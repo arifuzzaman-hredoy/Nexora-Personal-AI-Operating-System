@@ -48,3 +48,11 @@ export const getServerMemoryStats = () => serverGet<MemoryStats>("/api/v1/memory
 export const getServerAIProviders = () => serverGet<AIProviderRecord[]>("/api/v1/ai/providers");
 export const getServerEmbeddingConfig = () =>
   serverGet<EmbeddingConfigRecord>("/api/v1/ai/embeddings");
+export const getServerReadiness = () =>
+  serverGet<import("./types").ReadinessRecord>("/api/v1/system/readiness");
+export const getServerFreePolicy = () =>
+  serverGet<import("./types").FreePolicyRecord>("/api/v1/ai/free-policy");
+export const getServerModels = () =>
+  serverGet<import("./types").ModelRecord[]>("/api/v1/ai/models");
+export const getServerAgentModels = () =>
+  serverGet<import("./types").AgentAssignmentRecord[]>("/api/v1/ai/agent-models");

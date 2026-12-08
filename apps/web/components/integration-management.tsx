@@ -44,6 +44,8 @@ export function IntegrationManagement() {
   const [secret, setSecret] = useState(""); // authenticated Settings page only; never chat
   const [scopes, setScopes] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
+  const [linkCode, setLinkCode] = useState<string | null>(null);
+  const [telegramLinked, setTelegramLinked] = useState<boolean | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -60,6 +62,44 @@ export function IntegrationManagement() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  const loadTelegramLink = useCallback(async () => {
+    try {
+      const status = await apiFetch<{ linked: boolean }>("/api/v1/integrations/telegram/link");
+      setTelegramLinked(status.linked);
+    } catch {
+      setTelegramLinked(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadTelegramLink();
+  }, [loadTelegramLink]);
+
+  async function mintTelegramCode() {
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await mutate<{ code: string }>("/api/v1/integrations/telegram/link-code", {
+        method: "POST",
+        json: {},
+      });
+      setLinkCode(result.code);
+      setNotice("Linking code minted. Send /link <code> to the NEXORA bot within 10 minutes.");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not mint a linking code.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function unlinkTelegram() {
+    await action("Telegram unlinked.", async () => {
+      await mutate("/api/v1/integrations/telegram/link", { method: "DELETE", json: {} });
+      setLinkCode(null);
+      await loadTelegramLink();
+    });
+  }
 
   const current = providers.find((provider) => provider.name === selected) ?? null;
 
@@ -126,6 +166,32 @@ export function IntegrationManagement() {
           );
         })}
       </div>
+
+      <Card>
+        <CardHeader
+          title="Telegram bot — owner linking"
+          description="Only your linked Telegram account can talk to NEXORA. Unlinked users get a refusal and no data. Approvals still require web re-authentication; Telegram can only record intent."
+          action={<Badge tone={telegramLinked ? "ok" : "neutral"}>{telegramLinked === null ? "unknown" : telegramLinked ? "linked" : "not linked"}</Badge>}
+        />
+        <CardBody className="space-y-3">
+          {linkCode ? (
+            <p className="text-sm">
+              Send this one-time code to the bot: <code className="rounded bg-elevated px-2 py-0.5 font-mono text-sm">/link {linkCode}</code>
+              <span className="ml-2 text-[11px] text-muted">Expires in 10 minutes; shown once.</span>
+            </p>
+          ) : (
+            <p className="text-xs text-muted">Mint a code, then send <code className="rounded bg-elevated px-1">/link &lt;code&gt;</code> to your NEXORA bot. Commands: /status · /tasks · /pause · /chat · /help.</p>
+          )}
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" variant="secondary" disabled={busy} onClick={() => void mintTelegramCode()}>Mint linking code</Button>
+            <Button size="sm" variant="ghost" disabled={busy || !telegramLinked} onClick={() => void unlinkTelegram()}>Unlink Telegram</Button>
+          </div>
+          <p className="text-[11px] text-muted">
+            Requires TELEGRAM_BOT_TOKEN + TELEGRAM_WEBHOOK_SECRET on the server and a public HTTPS webhook URL pointed at
+            <code className="rounded bg-elevated px-1">/api/v1/integrations/telegram/webhook</code>. Without them the bot stays honestly unconfigured (no fake sends).
+          </p>
+        </CardBody>
+      </Card>
 
       {current ? (
         <Card>

@@ -164,6 +164,134 @@ export type AIProviderRecord = {
   last_checked_at: string | null;
   key_hint: string | null;
   model_count: number;
+  billing_class?: string;
+  hosting?: string;
+  data_policy_note?: string | null;
+  free_tier_note?: string | null;
+};
+
+// ---- Phase 6 platform types ----
+export type ModelRecord = {
+  id: string;
+  provider_name: string;
+  model_id: string;
+  display_name: string;
+  context_window: number;
+  max_output: number;
+  supports_tools: boolean;
+  supports_vision: boolean;
+  supports_json: boolean;
+  supports_coding: boolean;
+  supports_reasoning: boolean;
+  supports_audio: boolean;
+  supports_embedding: boolean;
+  input_cost_per_mtok: number | null;
+  output_cost_per_mtok: number | null;
+  tier: string;
+  is_default: boolean;
+  is_enabled: boolean;
+  billing: string;
+  hosting: string;
+  rate_limits: Record<string, unknown>;
+  quota_note: string | null;
+  last_verified_at: string | null;
+  avg_latency_ms: number | null;
+  is_verified_free: boolean;
+};
+
+export type AgentAssignmentRecord = {
+  id: string;
+  role: string;
+  provider_name: string | null;
+  model_id: string | null;
+  fallback_chain: string[];
+  is_enabled: boolean;
+};
+
+export type BenchmarkRecord = {
+  id: string;
+  provider_name: string;
+  model_id: string;
+  suite: string;
+  score: number | null;
+  passed: boolean;
+  latency_ms: number | null;
+  detail: Record<string, unknown>;
+  created_at: string;
+};
+
+export type FreePolicyRecord = {
+  free_only: boolean;
+  paid_providers_enabled: boolean;
+  paid_fallback_enabled: boolean;
+  max_paid_spend_usd: number;
+  paid_spend_allowed: boolean;
+  routable_models: string[];
+  blocked_models: string[];
+  note: string;
+};
+
+export type DeviceRecord = {
+  id: string;
+  name: string;
+  kind: string;
+  platform: string | null;
+  last_seen_at: string | null;
+  revoked: boolean;
+  created_at: string | null;
+};
+
+export type SyncStatusRecord = {
+  architecture: string;
+  active_devices: number;
+  revoked_devices: number;
+  conversations: number;
+  active_memories: number;
+  unread_notifications: number;
+  database_primary: string;
+  neon_configured: boolean;
+  note: string;
+};
+
+export type NotificationPreferencesRecord = {
+  channels: Record<string, boolean>;
+  quiet_start: string | null;
+  quiet_end: string | null;
+  dedup_window_minutes: number;
+  enabled: boolean;
+};
+
+export type NotificationDeliveryRecord = {
+  id: string;
+  notification_id: string;
+  channel: string;
+  status: string;
+  attempts: number;
+  error: string | null;
+  created_at: string;
+};
+
+export type ReadinessRecord = {
+  ready: boolean;
+  version: string;
+  environment: string;
+  uptime_seconds: number;
+  database_primary: string;
+  neon_configured: boolean;
+  free_only: boolean;
+  migration_version: string | null;
+  expected_head: string | null;
+  dependencies: Record<string, { status: string; detail: string | null }>;
+};
+
+export type VoiceStatusRecord = {
+  browser_web_speech: boolean;
+  local_whisper_installed: boolean;
+  groq_configured: boolean;
+  fake_allowed: boolean;
+  mode: string;
+  live_verified: boolean;
+  note: string;
 };
 
 export type EmbeddingModelOption = {
