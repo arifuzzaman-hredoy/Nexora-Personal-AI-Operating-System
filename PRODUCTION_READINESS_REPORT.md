@@ -22,8 +22,9 @@ registration remain **BLOCKED on owner-only DNS**.
 | API proxy from web | ✅ | `/api/v1/system/health` through web `200` |
 | CI/CD | ✅ | GitHub push → Vercel Ready production deployments |
 | Repository metadata | ✅ | public, MIT, description, 11 topics |
-| Custom domain TLS | ⛔ BLOCKED | `nexora.oxytumzone.com` NXDOMAIN |
-| Telegram webhook registered | ⛔ BLOCKED | needs the custom domain to resolve |
+| Custom domain TLS | ✅ | `https://nexora.oxytumzone.com` verified; health + login `200` |
+| Telegram webhook registered | ✅ | `setWebhook ok=true`, exact URL, no last error |
+| Telegram owner link | ⏳ | owner must send `/start` and link with a Settings code |
 
 ## Test evidence
 
@@ -62,17 +63,15 @@ No secret appears in the repository, reports, logs, or commit messages.
 
 ## Owner actions (ordered)
 
-1. **Cloudflare DNS** — add `CNAME nexora → cname.vercel-dns.com`, proxy
-   **DNS only**. This is the single blocker for the remaining items.
-2. **Vercel domain** — once DNS resolves, attach `nexora.oxytumzone.com` to
-   `nexora-web` and set `ALLOWED_ORIGINS=https://nexora.oxytumzone.com`.
-3. **Telegram** — register
-   `https://nexora.oxytumzone.com/api/telegram/webhook` and link the owner
-   account with a Settings code.
-4. **Rotate credentials** listed in S1 and update Vercel env vars.
-5. **Change the owner password** and delete
+1. **Telegram link** — open **@my_nexora404_bot**, send `/start`, then link the
+   account with the code from **Settings → Integrations → Telegram**.
+2. **Rotate credentials** — rotate what is listed in S1 and update `.env` plus
+   the Vercel environment variables.
+3. **Change the owner password** and delete
    `C:\Users\USER\AppData\Local\Temp\opencode\nexora-new-password.txt`.
-6. **Delete the old dev-nishi Vercel projects**.
+4. **Delete the old dev-nishi Vercel projects**.
+5. **Optional:** flush the local ISP DNS cache (it still has the old NXDOMAIN;
+   public resolvers already work).
 
 ## Operational posture
 
@@ -101,8 +100,9 @@ No secret appears in the repository, reports, logs, or commit messages.
 |------|---|
 | Implementation (code/migrations/docs) | 100% |
 | Automated tests | 100% (green after the two fixes above) |
-| Live integrations | 85% (DNS + Telegram registration blocked) |
+| Live integrations | 95% (custom domain + Telegram registration verified; owner link pending) |
 | Security hardening | 80% (rotation + temp password pending) |
-| **Overall Phase 6** | **~90%** |
+| **Overall Phase 6** | **~95%** |
 
-The remaining work is owner-only operational steps, not missing code.
+The remaining work is the owner's Telegram `/start` + link and credential
+rotation, not missing code.

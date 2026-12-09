@@ -13,9 +13,9 @@
 | Duplicate alias `/api/telegram/webhook` | ✅ shared handler + shared secret |
 | Secret validation (fail closed) | ✅ LIVE VERIFIED on Vercel |
 | Unlinked-account refusal | ✅ LIVE VERIFIED on Vercel |
-| Webhook registration with Telegram | ⛔ BLOCKED on DNS |
-| Owner Telegram account linked | ⛔ pending registration |
-| Live Telegram message round-trip | ⛔ BLOCKED on DNS |
+| Webhook registration with Telegram | ✅ LIVE VERIFIED (2026-12-09) |
+| Owner Telegram account linked | ⏳ owner must send `/start` and link with a code |
+| Live message round-trip | ⏳ pending owner link |
 
 ## Routing implementation
 
@@ -44,14 +44,41 @@ Interpretation: the endpoint is reachable, validates the shared secret, and
 refuses to act for an unlinked Telegram user. No message content was processed
 and no privileged action was possible.
 
-## Why registration is blocked
+## Registration evidence (2026-12-09)
 
-`nexora.oxytumzone.com` currently returns **NXDOMAIN**. Telegram only accepts an
-HTTPS webhook URL, so registering before DNS and TLS exist would create a broken
-webhook and repeated delivery failures. Registration is therefore deferred by
-policy, not skipped.
+`nexora.oxytumzone.com` now resolves (Cloudflare CNAME → `cname.vercel-dns.com`,
+DNS-only) and the zone's `_vercel` TXT ownership record is verified. The webhook
+was registered with Telegram:
 
-## Registration procedure (after DNS is live)
+```text
+bot: @my_nexora404_bot
+
+setWebhook → ok=true "Webhook was set"
+getWebhookInfo.url = https://nexora.oxytumzone.com/api/telegram/webhook
+pending_update_count = 0
+last_error_message  = None
+```
+
+The local development machine's ISP resolver still had the old NXDOMAIN cached,
+so the bundled helper's reachability pre-check failed locally; registration was
+done through the same Telegram Bot API after verifying the endpoint over HTTPS
+directly against the Vercel edge (`/api/v1/system/health` → `200`). Telegram's
+own resolvers see the record.
+
+## Remaining owner step
+
+A bot-initiated test message to `TELEGRAM_CHAT_ID` returned
+`Bad Request: chat not found`, meaning the owner has not started a conversation
+with the bot yet. To finish:
+
+1. Open **@my_nexora404_bot** in Telegram and press **Start** (send `/start`).
+2. In NEXORA, go to **Settings → Integrations → Telegram**, generate a link
+   code, and send it to the bot.
+3. Send a normal message and confirm NEXORA replies.
+
+Approvals remain web-only; the bot cannot approve high-risk actions.
+
+## Re-registration procedure
 
 1. Confirm `https://nexora.oxytumzone.com/api/v1/system/health` returns `200`.
 2. Run the safe helper (it reads `TELEGRAM_WEBHOOK_URL` from `.env`, prints
@@ -82,6 +109,7 @@ policy, not skipped.
 
 ## Verdict
 
-The Telegram **endpoint is live verified** and fails closed. **Webhook
-registration and a real message round-trip are BLOCKED** until
-`nexora.oxytumzone.com` resolves and serves TLS.
+The Telegram **endpoint and webhook registration are live verified**: the exact
+URL is registered, the secret check fails closed, and unlinked accounts are
+refused. The only remaining item is the owner starting the bot and linking the
+account, which cannot be done without the owner's Telegram client.

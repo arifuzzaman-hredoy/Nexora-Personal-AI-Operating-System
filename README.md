@@ -2,23 +2,23 @@
 
 **A personal AI operating system — one system, one intelligence, your entire life.**
 
-> **Status (2026-12-09): Phase 3 complete; Phases 4 + 5 + 6 implemented; free-only live AI, Neon, and Vercel verified at $0.00 spend.**
-> Live API and web are deployed on Vercel and connected to this GitHub repository for CI/CD. Neon PostgreSQL 18.7 + pgvector 0.8.7 are healthy, migrations are at `0006_phase6_platform`, and a hosted free model answered a real `system.health` tool call at **$0.00** with zero warnings. The custom domain `nexora.oxytumzone.com` is pending DNS, so Telegram webhook registration is intentionally deferred until that exact URL is reachable. See [Final integration audit](docs/FINAL_INTEGRATION_AUDIT.md), [Production readiness](PRODUCTION_READINESS_REPORT.md), and [Vercel deployment](VERCEL_DEPLOYMENT_REPORT.md).
+> **Status (2026-12-09): Phase 3 complete; Phases 4 + 5 + 6 implemented; free-only live AI, Neon, custom domain, and Vercel verified at $0.00 spend.**
+> Live API and web are deployed on Vercel and connected to this GitHub repository for CI/CD. Neon PostgreSQL 18.7 + pgvector 0.8.7 are healthy, migrations are at `0006_phase6_platform`, and a hosted free model answered a real `system.health` tool call at **$0.00** with zero warnings. `https://nexora.oxytumzone.com` serves the app over TLS and the Telegram webhook is registered at the exact required URL; only the owner's Telegram account link remains. See [Final integration audit](docs/FINAL_INTEGRATION_AUDIT.md), [Production readiness](PRODUCTION_READINESS_REPORT.md), and [Vercel deployment](VERCEL_DEPLOYMENT_REPORT.md).
 
 ## Live deployment
 
 | Surface | URL | Status |
 |---------|-----|--------|
-| Web app | `https://nexora-web-psi-ten.vercel.app` | ✅ live (Vercel production) |
+| Web app | `https://nexora.oxytumzone.com` | ✅ live (custom domain, TLS, Vercel production) |
+| Web app (Vercel) | `https://nexora-web-psi-ten.vercel.app` | ✅ live (Vercel production) |
 | API | `https://nexora-api-mu.vercel.app` | ✅ live (Vercel production) |
-| Custom domain | `https://nexora.oxytumzone.com` | ⏳ pending Cloudflare DNS |
 | GitHub | `https://github.com/arifuzzaman-hredoy/Nexora-Personal-AI-Operating-System` | ✅ public, MIT |
-| CI/CD | Vercel Git integration on `main` | ✅ auto-deploy verified |
-| Database | Neon PostgreSQL 18.7 + pgvector 0.8.7 | ✅ live standby/cloud primary |
+| CI/CD | GitHub → Vercel Git integration on `main` | ✅ auto-deploy verified |
+| Database | Neon PostgreSQL 18.7 + pgvector 0.8.7 | ✅ live cloud primary |
 | Free AI | OpenRouter `meta/muse-ember-1.1:free` | ✅ live, `$0.00`, tool calls pass |
-| Telegram | `@my_nexora404_bot` | ⏳ webhook not registered until DNS is live |
+| Telegram | `@my_nexora404_bot` | ✅ webhook registered; ⏳ owner `/start` + link pending |
 
-**Honest boundary:** “live” above means a real timestamped HTTP response from the deployed service. The custom domain and Telegram webhook are explicitly `BLOCKED` on the Cloudflare DNS step, not claimed as complete.
+**Honest boundary:** “live” above means a real timestamped HTTP response from the deployed service. The custom domain and Telegram webhook registration are verified. The only remaining Telegram step is the owner starting the bot and linking the account with a code; that is not claimed as done.
 
 ---
 

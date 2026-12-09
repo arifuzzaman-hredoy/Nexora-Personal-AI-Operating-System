@@ -31,8 +31,10 @@
 | Production auth | **LIVE VERIFIED** | Login through the web proxy as `owner@nexora.app` → `200`; session cookie set; CSRF token accepted. |
 | Telegram webhook handler | **LIVE VERIFIED (endpoint)** | Exact alias `/api/telegram/webhook` and canonical path both fail closed: missing/wrong secret → `401`; valid secret → `200 {"ok":true,...}`. |
 | Telegram webhook registration | **BLOCKED** | `nexora.oxytumzone.com` returns NXDOMAIN; no public URL to register. |
-| Cloudflare DNS | **BLOCKED** | `CLOUDFLARE_API_TOKEN` empty (length 0); browser OAuth login timed out; no DNS record exists. |
-| Custom domain | **BLOCKED** | `https://nexora.oxytumzone.com` not resolvable; Vercel domain attach refused with `domain_not_owned` until DNS exists. |
+| Cloudflare DNS | **LIVE VERIFIED** | `CNAME nexora → cname.vercel-dns.com` (DNS-only) created via the Cloudflare API; `_vercel` TXT ownership record added; public resolvers (1.1.1.1, 8.8.8.8) resolve the host. |
+| Custom domain | **LIVE VERIFIED** | Vercel `verified=true`; `https://nexora.oxytumzone.com/` → redirect to login, `/login` → `200`, `/api/v1/system/health` → `200` (PostgreSQL 18.7 / pgvector 0.8.7). |
+| Telegram webhook registration | **LIVE VERIFIED** | `setWebhook` → `ok=true`; `getWebhookInfo.url = https://nexora.oxytumzone.com/api/telegram/webhook`, `pending=0`, no last error. |
+| Telegram owner link | **PENDING OWNER** | Bot cannot message the owner yet (`chat not found`); the owner must send `/start` and link with a Settings code. |
 | Local PostgreSQL | **PRESERVED** | Local primary untouched; cloud uses Neon via Vercel env. No destructive migration or reset. |
 | Automated tests | **UNIT VERIFIED** | Backend **1412/1412** pass on real PostgreSQL 18.7; frontend typecheck + **19/19** tests + production build pass. |
 
@@ -92,14 +94,43 @@ POST /api/telegram/webhook (valid secret)  → 200 {"ok":true,"linked":false,
 
 ## Blockers and owner actions
 
-1. **Cloudflare DNS** — add `CNAME nexora → cname.vercel-dns.com` (DNS-only), or provide a DNS-edit token. This unblocks the custom domain and Telegram.
-2. **Vercel custom domain** — after DNS exists, attach `nexora.oxytumzone.com` to `nexora-web` and verify TLS.
-3. **Telegram webhook** — after the domain is reachable, register
-   `https://nexora.oxytumzone.com/api/telegram/webhook` with the existing secret,
-   then link the owner's Telegram account.
-4. **Credential rotation** — the Telegram bot token, Neon password, Groq key, and OpenRouter key were shared during provisioning. Rotate them after the domain/webhook is stable.
-5. **Old dev-nishi Vercel projects** — `nexora-api` and `nexora-web` were first created under the former `dev-nishi` team before the account switch. They are no longer accessible from the active account; delete them from that account to remove residual data.
-6. **Owner password** — change the temporary local owner password after first login.
+1. ~~Cloudflare DNS~~ — **done:** `CNAME nexora → cname.vercel-dns.com`
+   (DNS-only) created via the API; `_vercel` TXT verification added.
+2. ~~Vercel custom domain~~ — **done:** verified and attached to `nexora-web`;
+   TLS and health verified over `https://nexora.oxytumzone.com`.
+3. **Telegram owner link** — the webhook is registered, but the bot cannot reach
+   the owner yet (`chat not found`). Open **@my_nexora404_bot**, send `/start`,
+   then link the account with the code in **Settings → Integrations → Telegram**.
+4. **Credential rotation** — the Telegram bot token, Neon password, Groq key, and
+   OpenRouter key were shared during provisioning. Rotate them now that the
+   deployment is stable, then update `.env` and Vercel.
+5. **Old dev-nishi Vercel projects** — `nexora-api` and `nexora-web` were first
+   created under the former `dev-nishi` team before the account switch. They are
+   no longer accessible from the active account; delete them from that account
+   to remove residual data.
+6. **Owner password** — change the temporary local owner password after first
+   login and delete the temp file.
+
+### Custom domain + webhook evidence
+
+```text
+DNS  1.1.1.1: nexora.oxytumzone.com CNAME cname.vercel-dns.com
+DNS  8.8.8.8: 76.76.21.123 / 66.33.60.35
+Vercel: domain verified=true (project prj_wkfIVWJEiwbjY50qaAJQSvJNyNaG)
+
+GET https://nexora.oxytumzone.com/            → 307 (to /login)
+GET https://nexora.oxytumzone.com/login       → 200
+GET https://nexora.oxytumzone.com/api/v1/system/health
+    → 200 PostgreSQL 18.7 / pgvector 0.8.7
+
+Telegram setWebhook → ok=true "Webhook was set"
+getWebhookInfo.url = https://nexora.oxytumzone.com/api/telegram/webhook
+pending=0, last_error=None
+```
+
+> The developer machine's ISP resolver cached the old NXDOMAIN; public resolvers
+> and Telegram resolve the host correctly. The custom domain is verified through
+> `curl --resolve` to the Vercel edge IP.
 
 ## Security findings
 
@@ -130,8 +161,9 @@ No paid provider, paid fallback, paid Vercel feature, or paid Cloudflare feature
 | Area | Completion |
 |------|------------|
 | Phase 6 implementation | **100%** (code, migrations, docs, tests) |
-| Phase 6 live verification | **85%** (GitHub, Vercel, Neon, free AI, auth, Telegram endpoint verified; DNS + webhook registration blocked) |
-| Production readiness | **90%** (two owner-only DNS/webhook steps remain) |
-| **Overall Phase 6** | **~90%** |
+| Phase 6 live verification | **95%** (GitHub, Vercel, Neon, free AI, auth, custom domain, Telegram endpoint + registration verified; owner link pending) |
+| Production readiness | **95%** (Telegram owner link + credential rotation remain) |
+| **Overall Phase 6** | **~95%** |
 
-The remaining 10% is the Cloudflare DNS → Vercel domain → Telegram webhook chain and credential rotation. Nothing in that chain is claimed as live before it is evidenced.
+The remaining 5% is the Telegram owner `/start` + account link and credential
+rotation. Nothing is claimed as live before it is evidenced.

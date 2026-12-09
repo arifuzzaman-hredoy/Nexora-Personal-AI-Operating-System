@@ -14,7 +14,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 - **Free AI live:** OpenRouter `meta/muse-ember-1.1:free` answered a real production `system.health` tool call (PostgreSQL 18.7 / pgvector 0.8.7) at **$0.00** with zero warnings. Groq `qwen/qwen3.8-27b` verified for direct calls/benchmarks; Groq rejects the 8.5k-token planner payload with HTTP 413.
 - **Reliability fixes:** added `python-multipart` and `apps/api/requirements.txt`; `DB_POOL_MODE=null` for serverless/Neon; free-tier cost reports `$0.000000` instead of `unpriced`; provider keys accept server-side env fallback; synthesis now retries the next free model when a reasoning model returns empty content; latest free model IDs seeded.
 - **Telegram:** added the exact public alias `/api/telegram/webhook` (sharing the canonical handler and secret check); wrong/missing secret → `401`, valid secret → `200 {"ok":true,...}`. Registration is intentionally **BLOCKED** until `nexora.oxytumzone.com` resolves.
-- **Blocked/pending:** Cloudflare DNS record for `nexora.oxytumzone.com`; Telegram webhook registration and owner link; deletion of the old `dev-nishi` Vercel projects; rotation of credentials exposed during provisioning.
+- **Custom domain live:** Cloudflare `CNAME nexora → cname.vercel-dns.com` (DNS-only) + `_vercel` TXT verification; `nexora.oxytumzone.com` attached to `nexora-web` (`verified=true`), TLS + `/login` + `/api/v1/system/health` verified, `ALLOWED_ORIGINS` updated.
+- **Telegram registered:** `setWebhook` at `https://nexora.oxytumzone.com/api/telegram/webhook` returned `ok=true`; `getWebhookInfo` shows the exact URL, `pending=0`, no error. Owner `/start` + account link remains.
+- **CI fixed:** CI had been red on every push (32-byte master key mismatch, missing root `test` script, stale OpenAPI contract). All three are fixed; backend `1412` tests and frontend `19` tests pass locally.
+- **Voice honesty fix:** `VOICE_PROVIDER_MODE=fake` no longer attempts a hosted TTS call when a key exists; tests force fake mode.
+- **Pending:** Telegram owner link (`/start` + Settings code); rotation of credentials exposed during provisioning; deletion of the old `dev-nishi` Vercel projects.
 - **Spend:** $0.00 AI, Vercel Hobby, Neon free tier, Cloudflare free.
 
 ### Added - 2026-12-09 (Phase 6 — Multi-Platform Interfaces & Production Hardening)

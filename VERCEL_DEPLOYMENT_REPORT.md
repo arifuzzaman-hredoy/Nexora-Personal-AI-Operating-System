@@ -76,15 +76,27 @@ preview URLs should be treated as public too.
 
 ## Domain
 
-- `nexora.oxytumzone.com` is **not yet attached**: Vercel refuses
-  (`domain_not_owned`) until the domain is verified/claimed, and Cloudflare has
-  no record for the hostname.
-- The domain is owned by the user at Cloudflare. The intended record is
-  `CNAME nexora → cname.vercel-dns.com` (DNS-only), then add the domain to
-  `nexora-web` and update `ALLOWED_ORIGINS`.
-- Defined-exact behaviour on DNS being added: attach domain, wait for TLS,
-  verify `https://nexora.oxytumzone.com/api/v1/system/health`, then register the
-  Telegram webhook. These steps are **BLOCKED**, not done.
+- `nexora.oxytumzone.com` is **live**: Cloudflare `CNAME nexora →
+  cname.vercel-dns.com` (DNS-only) plus the `_vercel` TXT ownership record.
+- Added to `nexora-web` through the Vercel API; the project domain reports
+  `verified: true`.
+- Verified over HTTPS against the Vercel edge:
+
+  ```text
+  GET https://nexora.oxytumzone.com/            → 307 (to /login)
+  GET https://nexora.oxytumzone.com/login       → 200
+  GET https://nexora.oxytumzone.com/api/v1/system/health → 200
+  ```
+
+- `ALLOWED_ORIGINS` on the API project was updated to
+  `https://nexora.oxytumzone.com,https://nexora-web-psi-ten.vercel.app`
+  for production and preview.
+- The registration chain is: DNS record → `_vercel` TXT verification → domain
+  attached to `nexora-web` → TLS issued → Telegram webhook registered. All steps
+  are complete.
+
+> The development machine's ISP resolver cached the previous NXDOMAIN; public
+> resolvers (1.1.1.1/8.8.8.8) and Telegram resolve the host correctly.
 
 ## Known issues
 
@@ -92,7 +104,6 @@ preview URLs should be treated as public too.
 |-------|--------|--------|
 | CLI deploy from `apps/web` resolves the root dir twice (`apps/web/apps/web`) | CLI-only; Git deploys are fine | Workaround: push to Git |
 | Old `dev-nishi` projects (`only-me-49d1`) inaccessible after account switch | Residual deployments/env vars under the old account | Owner deletes them |
-| Custom domain pending DNS | No custom-domain TLS/cookie test yet | BLOCKED |
 
 ## Rollback
 
