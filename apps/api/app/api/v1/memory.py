@@ -26,11 +26,14 @@ from app.api.schemas_memory import (
     MemoryConflictResolve,
     MemoryLinkCreate,
     MemoryLinkOut,
+    MemoryOnboardingRequest,
+    MemoryOnboardingResponse,
     MemoryOut,
     MemorySearchResultOut,
     MemoryVersionOut,
     UpdateMemoryRequest,
 )
+from app.core.errors import Conflict
 from app.modules.memory.documents import (
     delete_document,
     get_document,
@@ -378,6 +381,143 @@ async def create_memory(
     )
     await db.commit()
     return _memory_out(item)
+
+
+@router.post(
+    "/onboarding",
+    response_model=MemoryOnboardingResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def memory_onboarding(
+    payload: MemoryOnboardingRequest,
+    db: DbSession,
+    user: CurrentUser,
+    settings: AppSettings,
+    _csrf: CsrfProtected,
+    _rate: MemoryWriteRateLimit,
+) -> MemoryOnboardingResponse:
+    """Guided owner onboarding (Mission 5.6): store ONLY owner-supplied statements.
+
+    No facts are inferred or seeded. Duplicates are reported, never merged
+    silently. Each stored item is user-sourced (confirmed) via MemoryService.
+    """
+    provider = await resolve_embedding_provider(db, settings)
+    service = MemoryService(db, user=user, settings=settings, provider=provider)
+
+    pending: list[tuple[str, str, str, str]] = []  # (category, content, kind, sensitivity)
+    if payload.profile and payload.profile.strip():
+        pending.append(("personal", payload.profile.strip(), "fact", "normal"))
+    if payload.education and payload.education.strip():
+        pending.append(("academic", payload.education.strip(), "fact", "normal"))
+    if payload.career_goal and payload.career_goal.strip():
+        pending.append(("career", payload.career_goal.strip(), "goal", "normal"))
+    for skill in payload.skills:
+        if skill.strip():
+            pending.append(("skills", f"Skill: {skill.strip()}", "fact", "normal"))
+    for project in payload.projects:
+        if project.strip():
+            pending.append(("projects", project.strip(), "fact", "normal"))
+    for goal in payload.goals:
+        if goal.strip():
+            pending.append(("goals", goal.strip(), "goal", "normal"))
+    for pref in payload.preferences:
+        if pref.strip():
+            pending.append(("preferences", pref.strip(), "preference", "normal"))
+    for stmt in payload.statements:
+        if stmt.content.strip():
+            pending.append(
+                (stmt.category.strip(), stmt.content.strip(), stmt.kind, stmt.sensitivity)
+            )
+
+    created: list[MemoryOut] = []
+    skipped: list[str] = []
+    for category, content, kind, sensitivity in pending:
+        try:
+            item = await service.create(
+                category=category,
+                content=content,
+                kind=kind,
+                source_type="user",
+                sensitivity=sensitivity,
+                metadata={"onboarding": True},
+            )
+        except Conflict as exc:
+            if exc.code != "DUPLICATE_MEMORY":
+                raise
+            skipped.append(content)
+            continue
+        created.append(_memory_out(item))
+    await db.commit()
+    return MemoryOnboardingResponse(
+        created=created,
+        skipped_duplicates=skipped,
+        created_count=len(created),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Memory graph (knowledge-graph relations, Mission 5.3)
+# ---------------------------------------------------------------------------
+
+
+@router.get("/graph")
+async def memory_graph(
+    db: DbSession,
+    user: CurrentUser,
+    settings: AppSettings,
+    limit: int = Query(200, ge=1, le=1000),
+) -> dict[str, Any]:
+    """Owner-scoped knowledge graph: memory nodes + relationship edges.
+
+    Nodes are active memories (label = truncated redacted content); edges are
+    ``memory_links`` rows whose endpoints are both present in the node set.
+    Defined before ``GET /{memory_id}`` so "graph" is not captured as an id.
+    """
+    items = list(
+        (
+            await db.scalars(
+                select(MemoryItem)
+                .where(MemoryItem.user_id == user.id, MemoryItem.status == "active")
+                .order_by(MemoryItem.created_at.desc())
+                .limit(limit)
+            )
+        ).all()
+    )
+    node_ids = {item.id for item in items}
+    links: list[MemoryLink] = []
+    if node_ids:
+        links = list(
+            (
+                await db.scalars(
+                    select(MemoryLink).where(
+                        MemoryLink.user_id == user.id,
+                        MemoryLink.memory_id.in_(node_ids),
+                        MemoryLink.target_memory_id.in_(node_ids),
+                    )
+                )
+            ).all()
+        )
+    return {
+        "nodes": [
+            {
+                "id": str(item.id),
+                "category": item.category,
+                "kind": item.kind,
+                "label": (item.content_redacted or "")[:80],
+                "verification_status": item.verification_status,
+            }
+            for item in items
+        ],
+        "edges": [
+            {
+                "source": str(link.memory_id),
+                "target": str(link.target_memory_id),
+                "relation": link.relation,
+            }
+            for link in links
+        ],
+        "truncated": len(items) >= limit,
+    }
 
 
 # ---------------------------------------------------------------------------

@@ -13,6 +13,7 @@ from app.ai.intelligence import (
     PROGRAMMING,
     PROJECT,
     classify_intelligence,
+    detect_language,
     has_action_intent,
     has_programming_context,
 )
@@ -139,3 +140,85 @@ def test_explain_kubernetes_relating_to_my_projects_is_mixed() -> None:
     )
     assert source.source == PERSONAL
     assert source.category == MIXED
+
+
+# ---- Bangla / Banglish (Mission 4.1/4.4) -----------------------------------
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Amar bishoye tumi ki jano?",
+        "আমার প্রজেক্ট সম্পর্কে বলো",
+        "Amar porashona ki obosthay ache?",
+    ],
+)
+def test_banglish_and_bangla_personal_questions(message: str) -> None:
+    source = classify_intelligence(message)
+    assert source.source == PERSONAL, message
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Docker ki?",
+        "Banglay bolo, Bangladesh somporke ki jano?",
+        "Quantum computing ki?",
+    ],
+)
+def test_bangla_general_questions_stay_general(message: str) -> None:
+    source = classify_intelligence(message)
+    assert source.source == GENERAL, message
+    assert has_action_intent(message) is False, message
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Amar theme ta change koro",
+        "Ekta notun task banao",
+        "আমার থিম পরিবর্তন করো",
+    ],
+)
+def test_bangla_action_requests(message: str) -> None:
+    assert has_action_intent(message) is True, message
+
+
+def test_detect_language_bangla_script() -> None:
+    assert detect_language("বাংলাদেশ সম্পর্কে বলো") == "bn"
+
+
+def test_detect_language_banglish() -> None:
+    assert detect_language("tumi ki amar bishoye jano?") == "banglish"
+
+
+def test_detect_language_english() -> None:
+    assert detect_language("What do you know about Bangladesh?") == "en"
+
+
+def test_synthesis_language_instruction_for_banglish() -> None:
+    from app.ai.planning import Plan, synthesis_messages
+
+    messages = synthesis_messages(
+        history=[],
+        user_message="Banglay bolo, Bangladesh somporke ki jano?",
+        plan=Plan(intent="chat"),
+        tool_results=[],
+        proposals=[],
+        warning_note=None,
+    )
+    assert "Banglish" in messages[0]["content"]
+
+
+def test_synthesis_no_language_instruction_for_english() -> None:
+    from app.ai.planning import Plan, synthesis_messages
+
+    messages = synthesis_messages(
+        history=[],
+        user_message="What do you know about Bangladesh?",
+        plan=Plan(intent="chat"),
+        tool_results=[],
+        proposals=[],
+        warning_note=None,
+    )
+    assert "Banglish" not in messages[0]["content"]

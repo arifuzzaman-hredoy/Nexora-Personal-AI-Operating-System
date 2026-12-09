@@ -6,7 +6,9 @@ import type {
   DocumentRecord,
   MemoryConflictRecord,
   MemoryFilters,
+  MemoryGraphRecord,
   MemoryItemRecord,
+  MemoryOnboardingResult,
   MemorySearchResultRecord,
   MemoryStats,
   MemoryVersionRecord,
@@ -79,6 +81,17 @@ export async function getMemoryConflicts(id: string): Promise<MemoryConflictReco
 
 export async function createMemory(payload: Json): Promise<MemoryItemRecord> {
   return mutate<MemoryItemRecord>("/api/v1/memory", { method: "POST", json: payload });
+}
+
+export async function submitMemoryOnboarding(payload: Json): Promise<MemoryOnboardingResult> {
+  return mutate<MemoryOnboardingResult>("/api/v1/memory/onboarding", {
+    method: "POST",
+    json: payload,
+  });
+}
+
+export async function getMemoryGraph(limit = 200): Promise<MemoryGraphRecord> {
+  return apiFetch<MemoryGraphRecord>(`/api/v1/memory/graph?limit=${limit}`);
 }
 
 export async function updateMemory(id: string, payload: Json): Promise<MemoryItemRecord> {
@@ -183,6 +196,8 @@ export type {
   MemoryConflictRecord,
   MemorySearchResultRecord,
   MemoryStats,
+  MemoryGraphRecord,
+  MemoryOnboardingResult,
   DocumentRecord,
   MemoryDocumentChunkRecord,
   MemoryFilters,

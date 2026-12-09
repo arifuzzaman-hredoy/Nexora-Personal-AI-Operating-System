@@ -537,3 +537,75 @@ async def test_orchestrator_retrieves_memory_and_resists_injection(
     assert "event: proposal" not in res.text
     prefs = (await client.get("/api/v1/settings", headers=owner["headers"])).json()
     assert prefs["theme"] == "system"
+
+
+@pytest.mark.asyncio
+async def test_memory_onboarding_stores_only_owner_statements(
+    client: AsyncClient, owner: dict
+) -> None:
+    payload = {
+        "profile": "Owner is a DevOps learner from Bangladesh",
+        "education": "Diploma in Computer Science at Rangpur Polytechnic Institute",
+        "skills": ["Linux administration", "Docker Compose"],
+        "goals": ["Become a job-ready junior DevOps engineer"],
+        "preferences": ["Bangla explanations with English technical terms"],
+    }
+    first = await client.post("/api/v1/memory/onboarding", headers=owner["headers"], json=payload)
+    assert first.status_code == 201, first.text
+    body = first.json()
+    assert body["created_count"] == 6
+    assert body["skipped_duplicates"] == []
+    categories = {item["category"] for item in body["created"]}
+    assert categories == {"personal", "academic", "skills", "goals", "preferences"}
+    assert all(item["verification_status"] == "confirmed" for item in body["created"])
+    assert all(item["source_type"] == "user" for item in body["created"])
+
+    # Re-submitting the identical onboarding payload must not duplicate rows.
+    second = await client.post("/api/v1/memory/onboarding", headers=owner["headers"], json=payload)
+    assert second.status_code == 201, second.text
+    again = second.json()
+    assert again["created_count"] == 0
+    assert len(again["skipped_duplicates"]) == 6
+
+    # Empty payload stores nothing (no seeding/invention).
+    empty = await client.post("/api/v1/memory/onboarding", headers=owner["headers"], json={})
+    assert empty.status_code == 201
+    assert empty.json()["created_count"] == 0
+
+
+@pytest.mark.asyncio
+async def test_memory_graph_returns_nodes_and_edges(client: AsyncClient, owner: dict) -> None:
+    a = await _create(
+        client,
+        owner,
+        {
+            "category": "projects",
+            "content": "Nexora personal AI operating system",
+            "source_type": "user",
+        },
+    )
+    b = await _create(
+        client,
+        owner,
+        {
+            "category": "skills",
+            "content": "Docker Compose for local deployment",
+            "source_type": "user",
+        },
+    )
+    linked = await client.post(
+        f"/api/v1/memory/{a['id']}/links",
+        headers=owner["headers"],
+        json={"target_id": b["id"], "relation": "related"},
+    )
+    assert linked.status_code in (200, 201), linked.text
+
+    graph = await client.get("/api/v1/memory/graph", headers=owner["headers"])
+    assert graph.status_code == 200, graph.text
+    body = graph.json()
+    node_ids = {node["id"] for node in body["nodes"]}
+    assert a["id"] in node_ids and b["id"] in node_ids
+    assert any(
+        edge["source"] == a["id"] and edge["target"] == b["id"] and edge["relation"] == "related"
+        for edge in body["edges"]
+    )

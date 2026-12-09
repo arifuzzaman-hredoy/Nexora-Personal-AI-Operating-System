@@ -18,7 +18,7 @@ from __future__ import annotations
 import hashlib
 import secrets
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
@@ -30,6 +30,53 @@ from app.db.base import utcnow
 from app.modules.integrations.models import TelegramLink, TelegramLinkCode
 
 logger = get_logger("nexora.telegram")
+
+_TG_PRUNE_INTERVAL_SECONDS = 3600
+_last_ledger_prune_at: float = 0.0
+
+
+async def prune_processed_updates(
+    db: AsyncSession, *, retention_days: int, now: datetime | None = None, batch: int = 1000
+) -> int:
+    """Delete ledger rows older than ``retention_days`` (batched, idempotent).
+
+    Returns the number of rows deleted. ``retention_days <= 0`` disables
+    pruning and returns 0. Runs inside the caller's transaction.
+    """
+    if retention_days <= 0:
+        return 0
+    from sqlalchemy import delete
+
+    from app.modules.integrations.models import TelegramProcessedUpdate
+
+    cutoff = (now or utcnow()) - timedelta(days=retention_days)
+    total = 0
+    while True:
+        result = await db.execute(
+            delete(TelegramProcessedUpdate)
+            .where(TelegramProcessedUpdate.processed_at < cutoff)
+            .where(
+                TelegramProcessedUpdate.id.in_(
+                    select(TelegramProcessedUpdate.id)
+                    .where(TelegramProcessedUpdate.processed_at < cutoff)
+                    .order_by(TelegramProcessedUpdate.processed_at.asc())
+                    .limit(batch)
+                )
+            )
+        )
+        await db.flush()
+        deleted = result.rowcount or 0
+        total += deleted
+        if deleted < batch:
+            return total
+
+
+def _prune_due(now_monotonic: float) -> bool:
+    global _last_ledger_prune_at
+    if now_monotonic - _last_ledger_prune_at >= _TG_PRUNE_INTERVAL_SECONDS:
+        _last_ledger_prune_at = now_monotonic
+        return True
+    return False
 
 
 def _hash_code(code: str) -> str:

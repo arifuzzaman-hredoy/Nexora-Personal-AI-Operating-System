@@ -107,6 +107,25 @@ _PERSONAL_MARKERS = (
     "what should i",
     "i am a student",
     "i'm a student",
+    # Banglish (Roman Bangla) owner-scoped phrasings.
+    "amar naam",
+    "amar bishoye",
+    "amar somporke",
+    "amake ki cheno",
+    "amar porashona",
+    "amar project",
+    "amar skills",
+    "amar lokkho",
+    "amar college",
+    "amar exam",
+    "ami ki kori",
+    # Bangla script owner-scoped phrasings.
+    "আমার সম্পর্কে",
+    "আমাকে চেনো",
+    "আমার পড়াশোনা",
+    "আমার প্রজেক্ট",
+    "আমার দক্ষতা",
+    "আমি কি করি",
 )
 
 # Owner-project mentions. Possessive-less mentions ("latest release of
@@ -172,6 +191,7 @@ _ACTION_VERBS = (
     "reschedule",
     "complete",
     "assign",
+    "make",
 )
 
 _ACTION_VERB_RE = re.compile(r"\b(" + "|".join(_ACTION_VERBS) + r")\b")
@@ -203,9 +223,61 @@ _CODE_OBJECT_RE = re.compile(
 )
 _OWNER_OBJECT_RE = re.compile(r"\b(my|the|this|that)\s+\w+(s)?\b")
 
+# Bangla/Banglish action phrasings (verb + ask-form). Checked verbatim so
+# content-generation uses ("ekta kobita banao" = make me a poem) stay general.
+_BANGLA_ACTION_PHRASES = (
+    "change koro",
+    "update koro",
+    "delete koro",
+    "add koro",
+    "create koro",
+    "task banao",
+    "note banao",
+    "list banao",
+    "theme change koro",
+    "muche dao",
+    "sariye dao",
+    "poriborton koro",
+    "পরিবর্তন করো",
+    "মুছে দাও",
+    "যোগ করো",
+    "হালনাগাদ করো",
+    "সেট করো",
+)
+
+_BANGLISH_TOKENS = frozenset(
+    {
+        "ami", "amar", "amake", "tumi", "tomi", "apni", "ki", "keno", "kobe",
+        "kothay", "korbo", "koro", "koren", "bolo", "bolen", "achi", "ache",
+        "hobe", "hobo", "chai", "jante", "somporke", "bishoye", "valobashi",
+        "dhonnobad", "ekhono", "ekhon", "ajke", "kalke",
+    }
+)
+_BENGALI_SCRIPT_RE = re.compile(r"[\u0980-\u09ff]")
+
+
+def detect_language(message: str) -> str:
+    """Classify the reply language: ``bn`` (Bangla script), ``banglish``
+    (Roman Bangla), or ``en`` (default). Deterministic; no model call."""
+    text = message or ""
+    if _BENGALI_SCRIPT_RE.search(text):
+        return "bn"
+    tokens = set(re.findall(r"[a-z]+", text.lower()))
+    if len(tokens & _BANGLISH_TOKENS) >= 2:
+        return "banglish"
+    return "en"
+
+
+def _marker_in(text: str, marker: str) -> bool:
+    """Substring match for script markers; word-boundary match for ASCII ones
+    (so "my task" cannot fire inside "my TaskFlow", "code" not in "decode")."""
+    if marker.isascii():
+        return re.search(r"(?<![a-z0-9])" + re.escape(marker) + r"(?![a-z0-9])", text) is not None
+    return marker in text
+
 
 def _contains_marker(text: str, markers: tuple[str, ...]) -> bool:
-    return any(marker in text for marker in markers)
+    return any(_marker_in(text, marker) for marker in markers)
 
 
 def is_personal_question(message: str) -> bool:
@@ -259,6 +331,8 @@ def has_action_intent(message: str) -> bool:
     text = raw.strip()
     if not text:
         return False
+    if any(phrase in text for phrase in _BANGLA_ACTION_PHRASES):
+        return True
     for phrase in _IDIOMATIC_PHRASES:
         text = text.replace(phrase, " ")
 
@@ -314,6 +388,15 @@ def classify_intelligence(message: str) -> IntelligenceSource:
         return IntelligenceSource(source=PERSONAL, category=MIXED)
     if action:
         return IntelligenceSource(source=PERSONAL, category=ACTION)
+    if project and personal and not programming:
+        # Personal only through project markers ("my project", TaskFlow...)
+        # → project category, not mixed. Programming present → mixed below.
+        non_project_markers = tuple(
+            m for m in _PERSONAL_MARKERS if m not in ("my project", "my projects", "my portfolio")
+        )
+        lowered = text
+        if not _contains_marker(lowered, non_project_markers):
+            return IntelligenceSource(source=PERSONAL, category=PROJECT)
     if personal and (programming or project):
         return IntelligenceSource(source=PERSONAL, category=MIXED)
     if personal:

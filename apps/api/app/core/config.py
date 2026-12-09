@@ -91,6 +91,13 @@ class Settings(BaseSettings):
     # Exact public URL registered with setWebhook. The app exposes this path as
     # an alias of /api/v1/integrations/telegram/webhook so both work.
     telegram_webhook_url: str = Field("", alias="TELEGRAM_WEBHOOK_URL")
+    # Retention for the durable processed-update ledger (days). Rows older
+    # than this are pruned opportunistically by the webhook handler (hourly
+    # throttle, batched). 0 disables pruning. Telegram retries arrive within
+    # hours, so the default comfortably exceeds any redelivery window.
+    telegram_processed_retention_days: int = Field(
+        90, alias="TELEGRAM_PROCESSED_RETENTION_DAYS", ge=0
+    )
 
     # ---- Phase 6 free-tier provider keys (env fallback; encrypted DB wins) ----
     # Keys entered via Settings/AI Models are stored encrypted in the database.

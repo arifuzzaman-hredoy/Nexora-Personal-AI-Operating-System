@@ -6,6 +6,8 @@ import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardBody, CardHeader, Stat } from "@/components/ui/card";
+import MemoryGraphPanel from "@/components/memory/memory-graph-panel";
+import MemoryOnboardingPanel from "@/components/memory/memory-onboarding";
 import { ApiRequestError } from "@/lib/api";
 import {
   archiveMemory,
@@ -59,6 +61,7 @@ export default function MemoryDashboard({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [graphRefreshKey, setGraphRefreshKey] = useState(0);
 
   // Create form state
   const [showCreate, setShowCreate] = useState(false);
@@ -367,6 +370,17 @@ export default function MemoryDashboard({
         <div className="lg:col-span-4">
           <ActionsPanel stats={stats} onList={handleList} />
         </div>
+      </div>
+
+      <div className="grid gap-6 lg:grid-cols-2">
+        <MemoryOnboardingPanel
+          onImported={() => {
+            void handleList();
+            void refreshStats();
+            setGraphRefreshKey((key) => key + 1);
+          }}
+        />
+        <MemoryGraphPanel refreshKey={graphRefreshKey} />
       </div>
 
       {message ? (

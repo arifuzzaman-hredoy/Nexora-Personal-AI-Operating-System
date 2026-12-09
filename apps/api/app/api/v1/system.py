@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from typing import Any
 
 from fastapi import APIRouter, Request, Response, status
 from fastapi.responses import PlainTextResponse
@@ -177,7 +178,62 @@ async def metrics(
         "# TYPE nexora_db_pool_checkouts_total counter",
         f"nexora_db_pool_checkouts_total {int(db_perf['pool_checkouts_total'])}",
     ]
+    # AI provider latency/cost aggregates (last 24h, llm_calls ledger).
+    # Aggregates only — never prompts, completions, or per-user content.
+    try:
+        from app.db.session import get_session_factory
+
+        factory = get_session_factory()
+        async with factory() as session:
+            ai_stats = await _ai_latency_aggregates(session)
+    except Exception:
+        ai_stats = {"calls": 0, "avg_ms": 0.0, "p95_ms": 0.0, "cost_usd_24h": 0.0}
+    lines += [
+        "# HELP nexora_ai_calls_total_24h LLM calls in the last 24 hours.",
+        "# TYPE nexora_ai_calls_total_24h gauge",
+        f"nexora_ai_calls_total_24h {int(ai_stats['calls'])}",
+        "# HELP nexora_ai_latency_ms_avg Average provider latency, last 24h (ms).",
+        "# TYPE nexora_ai_latency_ms_avg gauge",
+        f"nexora_ai_latency_ms_avg {round(float(ai_stats['avg_ms']), 2)}",
+        "# HELP nexora_ai_latency_ms_p95 p95 provider latency, last 24h (ms).",
+        "# TYPE nexora_ai_latency_ms_p95 gauge",
+        f"nexora_ai_latency_ms_p95 {round(float(ai_stats['p95_ms']), 2)}",
+        "# HELP nexora_ai_cost_usd_24h Recorded AI cost, last 24h (USD).",
+        "# TYPE nexora_ai_cost_usd_24h gauge",
+        f"nexora_ai_cost_usd_24h {round(float(ai_stats['cost_usd_24h']), 6)}",
+    ]
     return PlainTextResponse("\n".join(lines) + "\n")
+
+
+async def _ai_latency_aggregates(db: Any) -> dict[str, float]:
+    """Last-24h LLM ledger aggregates (counts/latency/cost only, no content)."""
+    from sqlalchemy import text
+
+    row = (
+        await db.execute(
+            text(
+                """
+                SELECT COUNT(*) AS calls,
+                       COALESCE(AVG(latency_ms), 0) AS avg_ms,
+                       COALESCE(
+                           percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms),
+                           0
+                       ) AS p95_ms,
+                       COALESCE(SUM(cost_usd), 0) AS cost_usd
+                FROM ai.llm_calls
+                WHERE created_at >= now() - interval '24 hours'
+                """
+            )
+        )
+    ).first()
+    if row is None:
+        return {"calls": 0.0, "avg_ms": 0.0, "p95_ms": 0.0, "cost_usd_24h": 0.0}
+    return {
+        "calls": float(row[0] or 0),
+        "avg_ms": float(row[1] or 0),
+        "p95_ms": float(row[2] or 0),
+        "cost_usd_24h": float(row[3] or 0),
+    }
 
 
 @router.get("/info", response_model=InfoResponse)

@@ -11374,6 +11374,119 @@
         "title": "MemoryLinkOut",
         "type": "object"
       },
+      "MemoryOnboardingRequest": {
+        "additionalProperties": false,
+        "description": "Owner-provided onboarding statements (Mission 5.6).\n\nEvery field is optional and owner-authored. Nothing is inferred or\nseeded: only the exact statements supplied here are stored (as\nuser-sourced, confirmed memories), with duplicate detection applied.",
+        "properties": {
+          "career_goal": {
+            "anyOf": [
+              {
+                "maxLength": 8000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Career Goal"
+          },
+          "education": {
+            "anyOf": [
+              {
+                "maxLength": 8000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Education"
+          },
+          "goals": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Goals",
+            "type": "array"
+          },
+          "preferences": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Preferences",
+            "type": "array"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "maxLength": 8000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Profile"
+          },
+          "projects": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Projects",
+            "type": "array"
+          },
+          "skills": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Skills",
+            "type": "array"
+          },
+          "statements": {
+            "items": {
+              "$ref": "#/components/schemas/OnboardingStatement"
+            },
+            "maxItems": 200,
+            "title": "Statements",
+            "type": "array"
+          }
+        },
+        "title": "MemoryOnboardingRequest",
+        "type": "object"
+      },
+      "MemoryOnboardingResponse": {
+        "properties": {
+          "created": {
+            "items": {
+              "$ref": "#/components/schemas/MemoryOut"
+            },
+            "title": "Created",
+            "type": "array"
+          },
+          "created_count": {
+            "title": "Created Count",
+            "type": "integer"
+          },
+          "skipped_duplicates": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Skipped Duplicates",
+            "type": "array"
+          }
+        },
+        "required": [
+          "created",
+          "skipped_duplicates",
+          "created_count"
+        ],
+        "title": "MemoryOnboardingResponse",
+        "type": "object"
+      },
       "MemoryOut": {
         "properties": {
           "archived_at": {
@@ -12626,6 +12739,39 @@
           "state"
         ],
         "title": "OAuthStartRequest",
+        "type": "object"
+      },
+      "OnboardingStatement": {
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Category",
+            "type": "string"
+          },
+          "content": {
+            "maxLength": 8000,
+            "minLength": 1,
+            "title": "Content",
+            "type": "string"
+          },
+          "kind": {
+            "default": "fact",
+            "title": "Kind",
+            "type": "string"
+          },
+          "sensitivity": {
+            "default": "normal",
+            "title": "Sensitivity",
+            "type": "string"
+          }
+        },
+        "required": [
+          "category",
+          "content"
+        ],
+        "title": "OnboardingStatement",
         "type": "object"
       },
       "OrganizationsCreate": {
@@ -55461,6 +55607,96 @@
           }
         },
         "summary": "List User Document Chunks",
+        "tags": [
+          "memory"
+        ]
+      }
+    },
+    "/api/v1/memory/graph": {
+      "get": {
+        "description": "Owner-scoped knowledge graph: memory nodes + relationship edges.\n\nNodes are active memories (label = truncated redacted content); edges are\n``memory_links`` rows whose endpoints are both present in the node set.\nDefined before ``GET /{memory_id}`` so \"graph\" is not captured as an id.",
+        "operationId": "memory_graph_api_v1_memory_graph_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 200,
+              "maximum": 1000,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Memory Graph Api V1 Memory Graph Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Memory Graph",
+        "tags": [
+          "memory"
+        ]
+      }
+    },
+    "/api/v1/memory/onboarding": {
+      "post": {
+        "description": "Guided owner onboarding (Mission 5.6): store ONLY owner-supplied statements.\n\nNo facts are inferred or seeded. Duplicates are reported, never merged\nsilently. Each stored item is user-sourced (confirmed) via MemoryService.",
+        "operationId": "memory_onboarding_api_v1_memory_onboarding_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MemoryOnboardingRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryOnboardingResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Memory Onboarding",
         "tags": [
           "memory"
         ]

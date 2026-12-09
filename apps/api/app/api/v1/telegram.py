@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import hmac
+import time
 from typing import Any
 
 from fastapi import APIRouter, Header, Request, Response, status
@@ -127,6 +128,10 @@ async def _handle_webhook(
     if not isinstance(update, dict):
         return {"ok": False, "detail": "invalid update"}
     result = await telegram_service.handle_update(db, settings=settings, update=update)
+    # Opportunistic ledger retention (hourly throttle; same transaction).
+    retention_days = getattr(settings, "telegram_processed_retention_days", 0)
+    if retention_days and retention_days > 0 and telegram_service._prune_due(time.monotonic()):
+        await telegram_service.prune_processed_updates(db, retention_days=retention_days)
     await audit.record(
         db, actor_type="system", actor_id="telegram-webhook", action="telegram.webhook",
         outcome="allowed", target_type="telegram", target_id=client_ip(request), level=1,

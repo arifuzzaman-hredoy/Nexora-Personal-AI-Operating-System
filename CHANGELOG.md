@@ -11,6 +11,10 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 - **Universal AI routing:** new deterministic classifier (`apps/api/app/ai/intelligence.py`) splits turns into general vs personal sources with six categories; general/programming questions skip personal-memory retrieval and tool planning and answer from provider knowledge, while personal/project/action/mixed turns keep memory retrieval + planning with approval gates intact.
 - **Telegram natural chat:** normal text from a linked owner routes to the master AI orchestrator without the `/chat` prefix (`/chat` remains an optional alias); unknown slash commands get a helpful reply.
 - **Durable Telegram idempotency:** processed `update_id` ledger `integrations.telegram_processed_updates` (migration `0007`) replaces the in-memory guard — duplicates, concurrent deliveries, and post-restart retries are ignored exactly once.
+- **Telegram ledger retention:** rows older than `TELEGRAM_PROCESSED_RETENTION_DAYS` (default 90) are pruned opportunistically by the webhook handler (hourly throttle, batched).
+- **Multilingual intelligence (Mission 4):** Bangla-script and Banglish intent/action phrases, word-boundary marker matching, `detect_language` (en/bn/banglish) driving language-adapted synthesis prompts, and a 16-case intent evaluation set.
+- **Memory onboarding + knowledge graph (Mission 5):** owner-supplied-only onboarding endpoint + Memory page panel (duplicates reported, nothing seeded), and `GET /memory/graph` with a graph panel.
+- **AI provider latency metrics:** last-24h call count / avg / p95 latency / cost aggregates on `/system/metrics`.
 - **Database instrumentation:** per-statement slow-query logging (`DB_SLOW_QUERY_MS`, statement text only — never parameters), transaction timing, pool checkout/hold counters, and DB metrics on `/system/metrics`.
 - **Stage timings:** `memory_retrieval_ms` and `plan_ms` logged per AI run. See `docs/CORE_INTELLIGENCE_ARCHITECTURE.md`, `docs/TELEGRAM_NATURAL_CHAT.md`, `docs/PERFORMANCE_OPTIMIZATION_REPORT.md`.
 - **Spend:** $0.00 — free-only policy unchanged.

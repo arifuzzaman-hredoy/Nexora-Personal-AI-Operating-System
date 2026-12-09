@@ -32,6 +32,35 @@ class CreateMemoryRequest(BaseModel):
     metadata: dict[str, Any] | None = None
 
 
+class OnboardingStatement(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    category: str = Field(..., min_length=1, max_length=64)
+    content: str = Field(..., min_length=1, max_length=8000)
+    kind: str = Field("fact")
+    sensitivity: str = Field("normal")
+
+
+class MemoryOnboardingRequest(BaseModel):
+    """Owner-provided onboarding statements (Mission 5.6).
+
+    Every field is optional and owner-authored. Nothing is inferred or
+    seeded: only the exact statements supplied here are stored (as
+    user-sourced, confirmed memories), with duplicate detection applied.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    profile: str | None = Field(None, max_length=8000)
+    education: str | None = Field(None, max_length=8000)
+    career_goal: str | None = Field(None, max_length=8000)
+    skills: list[str] = Field(default_factory=list, max_length=100)
+    projects: list[str] = Field(default_factory=list, max_length=100)
+    goals: list[str] = Field(default_factory=list, max_length=100)
+    preferences: list[str] = Field(default_factory=list, max_length=100)
+    statements: list[OnboardingStatement] = Field(default_factory=list, max_length=200)
+
+
 class UpdateMemoryRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -68,6 +97,12 @@ class MemoryOut(BaseModel):
     metadata: dict[str, Any]
     created_at: datetime
     updated_at: datetime
+
+
+class MemoryOnboardingResponse(BaseModel):
+    created: list[MemoryOut]
+    skipped_duplicates: list[str]
+    created_count: int
 
 
 class MemoryVersionOut(BaseModel):

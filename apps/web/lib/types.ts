@@ -382,6 +382,32 @@ export type MemoryLinkRecord = {
   created_at: string;
 };
 
+export type MemoryGraphNode = {
+  id: string;
+  category: string;
+  kind: string;
+  label: string;
+  verification_status: string;
+};
+
+export type MemoryGraphEdge = {
+  source: string;
+  target: string;
+  relation: string;
+};
+
+export type MemoryGraphRecord = {
+  nodes: MemoryGraphNode[];
+  edges: MemoryGraphEdge[];
+  truncated: boolean;
+};
+
+export type MemoryOnboardingResult = {
+  created: MemoryItemRecord[];
+  skipped_duplicates: string[];
+  created_count: number;
+};
+
 export type MemoryConflictRecord = {
   id: string;
   user_id: string;

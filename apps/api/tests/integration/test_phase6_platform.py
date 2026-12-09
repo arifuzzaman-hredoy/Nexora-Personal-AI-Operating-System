@@ -622,6 +622,71 @@ async def test_telegram_duplicate_callback_update_is_idempotent(db, owner: dict)
 
 
 @pytest.mark.asyncio
+async def test_telegram_ledger_retention_prunes_only_expired(db, owner: dict) -> None:
+    """Retention (Mission 3 debt): old ledger rows pruned, fresh rows kept."""
+    from datetime import UTC, datetime, timedelta
+
+    from app.modules.integrations import telegram_service
+    from app.modules.integrations.models import TelegramProcessedUpdate
+
+    now = datetime.now(UTC)
+    old_id, fresh_id = 888000111, 888000222
+    db.add_all(
+        [
+            TelegramProcessedUpdate(update_id=old_id, processed_at=now - timedelta(days=200)),
+            TelegramProcessedUpdate(update_id=fresh_id, processed_at=now - timedelta(days=1)),
+        ]
+    )
+    await db.commit()
+
+    deleted = await telegram_service.prune_processed_updates(db, retention_days=90, now=now)
+    assert deleted == 1
+    await db.commit()
+
+    from sqlalchemy import select
+
+    remaining = set(
+        (
+            await db.scalars(
+                select(TelegramProcessedUpdate.update_id).where(
+                    TelegramProcessedUpdate.update_id.in_([old_id, fresh_id])
+                )
+            )
+        ).all()
+    )
+    assert remaining == {fresh_id}
+
+    # Idempotent: a second prune deletes nothing; disabled retention is a no-op.
+    assert await telegram_service.prune_processed_updates(db, retention_days=90, now=now) == 0
+    assert await telegram_service.prune_processed_updates(db, retention_days=0, now=now) == 0
+    await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_ai_latency_aggregates_from_ledger(db, owner: dict) -> None:
+    """Provider-latency aggregates (Mission 3 debt): ledger → metrics helper."""
+    from app.api.v1.system import _ai_latency_aggregates
+    from app.modules.ai.models import LLMCall
+
+    for latency in (100, 200, 900):
+        db.add(
+            LLMCall(
+                provider="fake",
+                model_id="nexora-fake-1",
+                purpose="synthesize",
+                latency_ms=latency,
+                status="ok",
+            )
+        )
+    await db.flush()
+    stats = await _ai_latency_aggregates(db)
+    assert stats["calls"] >= 3
+    assert 300 <= stats["avg_ms"] <= 500
+    assert stats["p95_ms"] >= 200
+    await db.rollback()
+
+
+@pytest.mark.asyncio
 async def test_telegram_webhook_fails_closed_without_secret(
     client: AsyncClient, owner: dict
 ) -> None:
