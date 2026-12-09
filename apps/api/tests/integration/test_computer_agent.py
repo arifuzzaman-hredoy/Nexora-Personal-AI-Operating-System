@@ -203,17 +203,58 @@ async def test_level2_requires_approval_before_dispatch(client: AsyncClient, own
     poll = await client.post("/api/v1/computer/agent/poll", headers=_auth(pairing))
     assert poll.json()["task"] is None
 
-    # Level 3 cannot be approved from the chat-only surface.
+    # Level 3 cannot be approved without a fresh re-authentication grant.
     denied = await client.post(
         f"/api/v1/computer/agent/tasks/{task['id']}/approve", headers=owner["headers"]
     )
-    assert denied.status_code == 403
+    assert denied.status_code == 401
+    assert denied.json()["error"]["code"] == "REAUTH_REQUIRED"
 
     rejected = await client.post(
         f"/api/v1/computer/agent/tasks/{task['id']}/reject", headers=owner["headers"]
     )
     assert rejected.status_code == 200
     assert rejected.json()["status"] == "rejected"
+
+
+async def test_level3_approval_requires_and_consumes_reauth(
+    client: AsyncClient, owner: dict
+) -> None:
+    pairing = await _pair(client, owner)
+    created = await _create_task(
+        client, owner, "fs.delete", {"path": "C:\\Users\\USER\\Documents\\tmp.txt"}
+    )
+    task = created["body"]
+    assert task["level"] == 3
+
+    grant = await client.post(
+        "/api/v1/auth/reauth",
+        headers=owner["headers"],
+        json={"password": "correct-horse-battery-staple"},
+    )
+    assert grant.status_code == 200, grant.text
+    reauth_token = grant.json()["reauth_token"]
+
+    approved = await client.post(
+        f"/api/v1/computer/agent/tasks/{task['id']}/approve",
+        headers={**owner["headers"], "X-Reauth-Token": reauth_token},
+    )
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["status"] == "queued"
+
+    # The grant was single-use: a second Level-3 task cannot reuse it.
+    second = await _create_task(
+        client, owner, "fs.delete", {"path": "C:\\Users\\USER\\Documents\\tmp2.txt"}
+    )
+    replay = await client.post(
+        f"/api/v1/computer/agent/tasks/{second['body']['id']}/approve",
+        headers={**owner["headers"], "X-Reauth-Token": reauth_token},
+    )
+    assert replay.status_code == 401
+
+    # The queued Level-3 task is dispatched to the agent exactly once.
+    poll = await client.post("/api/v1/computer/agent/poll", headers=_auth(pairing))
+    assert poll.json()["task"]["id"] == task["id"]
 
 
 async def test_level2_approve_then_execute(client: AsyncClient, owner: dict) -> None:

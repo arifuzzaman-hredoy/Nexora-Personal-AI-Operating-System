@@ -21,14 +21,21 @@ import hashlib
 import secrets
 import uuid
 from datetime import timedelta
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Header, Query, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select, update
 
-from app.api.deps import AppSettings, CsrfProtected, CurrentUser, DbSession, audit_actor
-from app.core.errors import NotFound, PermissionDenied, Unauthenticated, ValidationFailed
+from app.api.deps import (
+    AppSettings,
+    CsrfProtected,
+    CurrentSession,
+    CurrentUser,
+    DbSession,
+    audit_actor,
+)
+from app.core.errors import NotFound, Unauthenticated, ValidationFailed
 from app.db.base import utcnow
 from app.modules.audit import service as audit
 from app.modules.computer.agent_policy import (
@@ -39,6 +46,7 @@ from app.modules.computer.agent_policy import (
 )
 from app.modules.computer.models import AgentTask
 from app.modules.devices.models import Device
+from app.modules.sessions import service as session_service
 
 owner_router = APIRouter(prefix="/computer/agent", tags=["computer-agent"])
 agent_router = APIRouter(prefix="/computer/agent", tags=["computer-agent"])
@@ -367,8 +375,19 @@ async def _transition(db, task: AgentTask, *, expected: set[str], new: str, user
 
 @owner_router.post("/tasks/{task_id}/approve")
 async def approve_task(
-    task_id: uuid.UUID, db: DbSession, user: CurrentUser, _csrf: CsrfProtected
+    task_id: uuid.UUID,
+    db: DbSession,
+    user: CurrentUser,
+    session: CurrentSession,
+    _csrf: CsrfProtected,
+    reauth_token: Annotated[str | None, Header(alias="X-Reauth-Token")] = None,
 ) -> dict[str, Any]:
+    """Approve a pending task.
+
+    Level 2 needs only the owner session (the UI shows the exact operation).
+    Level 3 (delete/shutdown-class actions) additionally requires a fresh
+    single-use re-authentication grant, consumed on success.
+    """
     task = await _owned_task(db, user, task_id)
     if task.status != "pending_approval":
         raise ValidationFailed("Only pending proposals can be approved", code="TASK_STATE_CONFLICT")
@@ -377,22 +396,25 @@ async def approve_task(
         await db.commit()
         raise ValidationFailed("Proposal has expired", code="TASK_EXPIRED")
     if task.level >= 3:
-        # High-impact operations are never approvable from a chat-only surface.
-        await audit.record(
-            db,
-            actor_type="user",
-            actor_id=audit_actor(user),
-            action="computer.task.approval_denied",
-            outcome="denied",
-            target_type="computer_task",
-            target_id=str(task.id),
-            level=task.level,
-            meta={"reason": "level3_requires_local_confirmation"},
-        )
-        await db.commit()
-        raise PermissionDenied(
-            "Level 3 tasks require confirmation in the NEXORA desktop app or web reauth flow"
-        )
+        if not session_service.reauth_valid(session, reauth_token):
+            await audit.record(
+                db,
+                actor_type="user",
+                actor_id=audit_actor(user),
+                action="computer.task.approval_denied",
+                outcome="denied",
+                target_type="computer_task",
+                target_id=str(task.id),
+                level=task.level,
+                meta={"reason": "level3_requires_reauth"},
+            )
+            await db.commit()
+            raise Unauthenticated(
+                "Level 3 tasks require re-authentication", code="REAUTH_REQUIRED"
+            )
+        # A re-auth grant is single-use.
+        session.reauth_token_hash = None
+        session.reauth_expires_at = None
     task = await _transition(db, task, expected={"pending_approval"}, new="queued", user=user)
     await audit.record(
         db,

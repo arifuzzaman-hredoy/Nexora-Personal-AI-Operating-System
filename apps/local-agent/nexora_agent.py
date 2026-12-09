@@ -48,7 +48,24 @@ CAPABILITIES = {
     "fs.list", "fs.search", "fs.read", "fs.mkdir", "fs.copy", "fs.write",
     "fs.rename", "fs.move", "fs.delete", "docker.ps", "git.status",
     "comm.whatsapp_draft", "terminal.run",
+    "window.list", "window.focus", "window.minimize", "window.maximize",
+    "window.restore", "input.type", "input.keys", "screen.capture",
 }
+
+# Processes NEXORA may never focus or type into (system/security critical).
+PROTECTED_PROCESSES = {
+    "lsass", "winlogon", "csrss", "services", "svchost", "system", "registry",
+    "smss", "dwm", "msmpeng", "securityhealthservice", "wininit", "fontdrvhost",
+}
+
+KEY_COMBOS = {
+    "^a", "^c", "^v", "^s", "^z", "^f", "^w", "^t", "^n",
+    "{ENTER}", "{TAB}", "{ESC}", "{BACKSPACE}", "{DELETE}",
+    "{UP}", "{DOWN}", "{LEFT}", "{RIGHT}", "{HOME}", "{END}",
+    "{PGUP}", "{PGDN}", "^+s", "^+t",
+}
+
+MAX_TYPE_CHARS = 2000
 
 APP_ALLOWLIST = {
     "chrome": "chrome", "google chrome": "chrome",
@@ -89,14 +106,24 @@ def clip(value: Any, limit: int = MAX_OUTPUT) -> str:
 
 
 def run_ps(script: str, timeout: float = 45.0) -> tuple[int, str, str]:
-    """Run a PowerShell script through the fixed powershell.exe launcher."""
-    completed = subprocess.run(
-        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        check=False,
-    )
+    """Run a PowerShell script through the fixed powershell.exe launcher.
+
+    stdin is detached (DEVNULL): an inherited pipe handle can make PowerShell
+    block forever waiting for input after certain UI operations. Timeouts are
+    converted into an explicit error instead of crashing the agent.
+    """
+    try:
+        completed = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            stdin=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("PowerShell operation timed out") from exc
     return completed.returncode, completed.stdout, completed.stderr
 
 
@@ -389,6 +416,320 @@ def whatsapp_draft(text: str) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
+# Desktop interaction engine (Mission 16)
+#
+# Pure Win32 via ctypes in the agent process: no PowerShell startup cost, no
+# cross-process foreground race, no compile lock. Targeting is by process name
+# (validated); the foreground handle is re-checked immediately before input.
+# ---------------------------------------------------------------------------
+
+_IS_WINDOWS = platform.system() == "Windows"
+_user32 = None
+_kernel32 = None
+if _IS_WINDOWS:
+    import ctypes
+    from ctypes import wintypes
+
+    _user32 = ctypes.windll.user32
+    _kernel32 = ctypes.windll.kernel32
+    _user32.GetForegroundWindow.restype = wintypes.HWND
+    _user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+    _user32.SetForegroundWindow.restype = wintypes.BOOL
+    _user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    _user32.IsIconic.argtypes = [wintypes.HWND]
+    _user32.IsZoomed.argtypes = [wintypes.HWND]
+    _user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    _user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    _user32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
+    _user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    _user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+    _user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    _kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+    _kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    _kernel32.OpenProcess.restype = wintypes.HANDLE
+    _kernel32.QueryFullProcessImageNameW.argtypes = [
+        wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)
+    ]
+    _kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+
+_WNDENUMPROC = None
+if _IS_WINDOWS:
+    _WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+KEY_COMBOS = {
+    "^a", "^c", "^v", "^s", "^z", "^f", "^w", "^t", "^n",
+    "{ENTER}", "{TAB}", "{ESC}", "{BACKSPACE}", "{DELETE}",
+    "{UP}", "{DOWN}", "{LEFT}", "{RIGHT}", "{HOME}", "{END}",
+    "{PGUP}", "{PGDN}", "^+s", "^+t",
+}
+
+_VK_SPECIALS = {
+    "{ENTER}": 0x0D, "{TAB}": 0x09, "{ESC}": 0x1B, "{BACKSPACE}": 0x08,
+    "{DELETE}": 0x2E, "{UP}": 0x26, "{DOWN}": 0x28, "{LEFT}": 0x25,
+    "{RIGHT}": 0x27, "{HOME}": 0x24, "{END}": 0x23, "{PGUP}": 0x21, "{PGDN}": 0x22,
+}
+_VK_CONTROL = 0x11
+_VK_SHIFT = 0x10
+_KEYEVENTF_KEYUP = 0x0002
+_KEYEVENTF_UNICODE = 0x0004
+_INPUT_KEYBOARD = 1
+
+
+def _require_windows() -> None:
+    if not _IS_WINDOWS:
+        raise PermissionError("Desktop interaction requires Windows")
+
+
+if _IS_WINDOWS:
+
+    class _KEYBDINPUT(ctypes.Structure):
+        _fields_ = [
+            ("wVk", wintypes.WORD),
+            ("wScan", wintypes.WORD),
+            ("dwFlags", wintypes.DWORD),
+            ("time", wintypes.DWORD),
+            ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong)),
+        ]
+
+    class _MOUSEINPUT(ctypes.Structure):
+        # Present only so the INPUT union has its real Windows size (40 bytes
+        # on 64-bit); SendInput rejects inputs whose cbSize is smaller.
+        _fields_ = [
+            ("dx", wintypes.LONG),
+            ("dy", wintypes.LONG),
+            ("mouseData", wintypes.DWORD),
+            ("dwFlags", wintypes.DWORD),
+            ("time", wintypes.DWORD),
+            ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong)),
+        ]
+
+    class _INPUTUNION(ctypes.Union):
+        _fields_ = [("ki", _KEYBDINPUT), ("mi", _MOUSEINPUT)]
+
+    class _INPUT(ctypes.Structure):
+        _anonymous_ = ("u",)
+        _fields_ = [("type", wintypes.DWORD), ("u", _INPUTUNION)]
+
+    _user32.SendInput.argtypes = [
+        wintypes.UINT,
+        ctypes.POINTER(_INPUT),
+        ctypes.c_int,
+    ]
+    _user32.SendInput.restype = wintypes.UINT
+
+
+def _process_image_name(pid: int) -> str:
+    handle = _kernel32.OpenProcess(0x1000, False, pid)  # QUERY_LIMITED_INFORMATION
+    if not handle:
+        return ""
+    try:
+        buffer = ctypes.create_unicode_buffer(1024)
+        size = wintypes.DWORD(1024)
+        if not _kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size)):
+            return ""
+        return Path(buffer.value).name.lower()
+    finally:
+        _kernel32.CloseHandle(handle)
+
+
+def _find_window(process_name: str) -> int:
+    """First visible top-level window of ``process_name`` (e.g. notepad)."""
+    _require_windows()
+    wanted = process_name.lower().removesuffix(".exe") + ".exe"
+    found: list[int] = []
+
+    def callback(hwnd, _lparam):
+        if not _user32.IsWindowVisible(hwnd):
+            return True
+        pid = wintypes.DWORD()
+        _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value and _process_image_name(pid.value) == wanted:
+            found.append(hwnd)
+            return False
+        return True
+
+    _user32.EnumWindows(_WNDENUMPROC(callback), 0)
+    return found[0] if found else 0
+
+
+def _activate(hwnd: int) -> bool:
+    foreground = _user32.GetForegroundWindow()
+    target_tid = _user32.GetWindowThreadProcessId(hwnd, None)
+    foreground_tid = _user32.GetWindowThreadProcessId(foreground, None)
+    current_tid = _kernel32.GetCurrentThreadId()
+    attached_fg = bool(_user32.AttachThreadInput(current_tid, foreground_tid, True))
+    attached_target = bool(_user32.AttachThreadInput(current_tid, target_tid, True))
+    try:
+        if _user32.IsIconic(hwnd):
+            _user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+        _user32.ShowWindow(hwnd, 5)  # SW_SHOW
+        _user32.SetForegroundWindow(hwnd)
+    finally:
+        if attached_target:
+            _user32.AttachThreadInput(current_tid, target_tid, False)
+        if attached_fg:
+            _user32.AttachThreadInput(current_tid, foreground_tid, False)
+    time.sleep(0.2)
+    return _user32.GetForegroundWindow() == hwnd
+
+
+def _validated_process(name: str) -> str:
+    cleaned = (name or "").strip().removesuffix(".exe")
+    if not cleaned or not all(ch.isalnum() or ch in "-_." for ch in cleaned):
+        raise ValueError("Invalid process name")
+    if cleaned.lower() in PROTECTED_PROCESSES:
+        raise PermissionError(f"Refusing to control protected system process: {cleaned}")
+    return cleaned
+
+
+def window_list() -> dict[str, Any]:
+    _require_windows()
+    rows: list[dict[str, Any]] = []
+
+    def callback(hwnd, _lparam):
+        if len(rows) >= 60 or not _user32.IsWindowVisible(hwnd):
+            return True
+        pid = wintypes.DWORD()
+        _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        image = _process_image_name(pid.value) if pid.value else ""
+        length = _user32.GetWindowTextLengthW(hwnd)
+        if image and length:
+            buf = ctypes.create_unicode_buffer(length + 1)
+            _user32.GetWindowTextW(hwnd, buf, length + 1)
+            if buf.value.strip():
+                rows.append({"process": image.removesuffix(".exe"), "pid": pid.value,
+                             "title": buf.value, "hwnd": int(hwnd)})
+        return True
+
+    _user32.EnumWindows(_WNDENUMPROC(callback), 0)
+    return {"windows": rows}
+
+
+def window_action(process: str, action: str) -> dict[str, Any]:
+    name = _validated_process(process)
+    hwnd = _find_window(name)
+    if not hwnd:
+        raise RuntimeError(f"No visible window for process: {name}")
+    if action in ("focus", "restore"):
+        if not _activate(hwnd):
+            raise RuntimeError("Windows refused to bring the target window to the foreground")
+        outcome = "focused"
+    else:
+        _user32.ShowWindow(hwnd, 6 if action == "minimize" else 3)
+        outcome = f"{action}ed"
+    return {"process": name, "action": action, "outcome": outcome}
+
+
+def _send_input(events: list[tuple[int, int, int]]) -> None:
+    """events: (vk_or_scan, flags, is_unicode)."""
+    inputs = (_INPUT * len(events))()
+    for index, (scan, flags, _unicode) in enumerate(events):
+        inputs[index].type = _INPUT_KEYBOARD
+        inputs[index].ki = _KEYBDINPUT(wVk=0, wScan=scan, dwFlags=flags, time=0, dwExtraInfo=None)
+    sent = _user32.SendInput(len(events), inputs, ctypes.sizeof(_INPUT))
+    if sent != len(events):
+        raise RuntimeError("Windows rejected part of the keyboard input")
+
+
+def _key_events(vk: int, *, down: bool) -> tuple[int, int, int]:
+    flags = 0 if down else _KEYEVENTF_KEYUP
+    return (vk, flags, 0)
+
+
+def _focus_for_input(name: str) -> int:
+    hwnd = _find_window(name)
+    if not hwnd:
+        raise RuntimeError(f"No visible window for process: {name}")
+    if not _activate(hwnd):
+        raise RuntimeError("Windows refused to bring the target window to the foreground")
+    if _user32.GetForegroundWindow() != hwnd:
+        raise RuntimeError("Target window is not in the foreground; input aborted")
+    return hwnd
+
+
+def input_type(process: str, text: str) -> dict[str, Any]:
+    name = _validated_process(process)
+    if not text or len(text) > MAX_TYPE_CHARS:
+        raise ValueError(f"text must be 1..{MAX_TYPE_CHARS} characters")
+    if any(ord(ch) < 32 and ch not in "\n\t" for ch in text):
+        raise ValueError("text contains unsupported control characters")
+    _focus_for_input(name)
+    events: list[tuple[int, int, int]] = []
+    for ch in text:
+        if ch == "\n":
+            events += [_key_events(0x0D, down=True), _key_events(0x0D, down=False)]
+        elif ch == "\t":
+            events += [_key_events(0x09, down=True), _key_events(0x09, down=False)]
+        else:
+            scan = ord(ch)
+            events += [(scan, _KEYEVENTF_UNICODE, 1), (scan, _KEYEVENTF_UNICODE | _KEYEVENTF_KEYUP, 1)]
+    _send_input(events)
+    return {"process": name, "chars": len(text), "method": "unicode_input"}
+
+
+def input_keys(process: str, keys: str) -> dict[str, Any]:
+    name = _validated_process(process)
+    if keys not in KEY_COMBOS:
+        raise PermissionError(f"Key combination not allowed: {keys}")
+    _focus_for_input(name)
+    modifiers: list[int] = []
+    rest = keys
+    while rest[:1] in {"^", "+"}:
+        modifiers.append(_VK_CONTROL if rest[0] == "^" else _VK_SHIFT)
+        rest = rest[1:]
+    if rest in _VK_SPECIALS:
+        vk = _VK_SPECIALS[rest]
+    elif len(rest) == 1 and rest.isalnum():
+        vk = ord(rest.upper())
+    else:
+        raise PermissionError(f"Key combination not allowed: {keys}")
+    events: list[tuple[int, int, int]] = [_key_events(mod, down=True) for mod in modifiers]
+    events += [_key_events(vk, down=True), _key_events(vk, down=False)]
+    events += [_key_events(mod, down=False) for mod in reversed(modifiers)]
+    _send_input(events)
+    return {"process": name, "keys": keys}
+
+
+def screen_capture(path: str | None, allowed_roots: list[str]) -> dict[str, Any]:
+    if path:
+        target = resolve_confined(path, allowed_roots)
+    else:
+        if not allowed_roots:
+            raise PermissionError("No allowed directories are configured")
+        base = Path(allowed_roots[0]).expanduser().resolve()
+        shot_dir = base / "nexora-screenshots"
+        shot_dir.mkdir(parents=True, exist_ok=True)
+        target = shot_dir / f"screen-{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}.png"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    ps = r"""
+Add-Type -AssemblyName System.Drawing
+Add-Type -AssemblyName System.Windows.Forms
+$bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+$bmp = New-Object System.Drawing.Bitmap($bounds.Width, $bounds.Height)
+$graphics = [System.Drawing.Graphics]::FromImage($bmp)
+$graphics.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+$bmp.Save($env:NEXORA_AGENT_SHOT, [System.Drawing.Imaging.ImageFormat]::Png)
+$graphics.Dispose(); $bmp.Dispose()
+"$($bounds.Width)x$($bounds.Height)"
+"""
+    env = dict(os.environ)
+    env["NEXORA_AGENT_SHOT"] = str(target)
+    completed = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps],
+        capture_output=True, text=True, timeout=60, env=env, check=False,
+    )
+    if completed.returncode != 0:
+        raise RuntimeError(clip(completed.stderr, 300))
+    size = target.stat().st_size if target.exists() else 0
+    return {
+        "path": str(target),
+        "resolution": (completed.stdout or "").strip(),
+        "size_bytes": size,
+        "note": "Screenshot stays on this computer; only metadata is reported.",
+    }
+
+
+# ---------------------------------------------------------------------------
 # Dispatcher
 # ---------------------------------------------------------------------------
 
@@ -434,6 +775,16 @@ def execute(capability: str, args: dict[str, Any], config: dict[str, Any]) -> di
         return terminal_run(a.get("command", ""), a.get("cwd"), roots)
     if capability == "comm.whatsapp_draft":
         return whatsapp_draft(a.get("text", ""))
+    if capability == "window.list":
+        return window_list()
+    if capability in {"window.focus", "window.minimize", "window.maximize", "window.restore"}:
+        return window_action(a.get("process", ""), capability.split(".", 1)[1])
+    if capability == "input.type":
+        return input_type(a.get("process", ""), a.get("text", ""))
+    if capability == "input.keys":
+        return input_keys(a.get("process", ""), a.get("keys", ""))
+    if capability == "screen.capture":
+        return screen_capture(a.get("path"), roots)
     raise PermissionError(f"Unsupported capability: {capability}")
 
 

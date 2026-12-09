@@ -52,6 +52,9 @@ export function ComputerControlConsole() {
   const [processes, setProcesses] = useState<ProcessRow[]>([]);
   const [agentDevices, setAgentDevices] = useState<AgentDeviceRow[]>([]);
   const [agentTasks, setAgentTasks] = useState<AgentTaskRow[]>([]);
+  const [level3Target, setLevel3Target] = useState<AgentTaskRow | null>(null);
+  const [password, setPassword] = useState("");
+  const [approvalError, setApprovalError] = useState<string | null>(null);
   const [tool, setTool] = useState("fs.browse");
   const [argsJson, setArgsJson] = useState("{}");
   const [output, setOutput] = useState<unknown>(null);
@@ -137,6 +140,31 @@ export function ComputerControlConsole() {
       await load();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : `Could not ${action} the task.`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function approveLevel3() {
+    if (!level3Target || busy) return;
+    setBusy(true);
+    setApprovalError(null);
+    try {
+      // Fresh single-use reauth grant; consumed by the approval.
+      const grant = await mutate<{ reauth_token: string }>("/api/v1/auth/reauth", {
+        method: "POST",
+        json: { password },
+      });
+      await mutate<unknown>(`/api/v1/computer/agent/tasks/${level3Target.id}/approve`, {
+        method: "POST",
+        json: {},
+        headers: { "X-Reauth-Token": grant.reauth_token },
+      });
+      setLevel3Target(null);
+      setPassword("");
+      await load();
+    } catch (caught) {
+      setApprovalError(caught instanceof Error ? caught.message : "Level-3 approval failed.");
     } finally {
       setBusy(false);
     }
@@ -282,14 +310,24 @@ export function ComputerControlConsole() {
                     <span className="text-muted">L{task.level}</span>
                     {task.error_code ? <span className="text-danger">{task.error_code}</span> : null}
                     {task.status === "pending_approval" ? (
-                      task.level >= 3 ? (
-                        <span className="text-muted">Level 3: approve in web/desktop with re-auth</span>
-                      ) : (
-                        <>
-                          <Button size="sm" disabled={busy} onClick={() => void taskAction(task.id, "approve")}>Approve</Button>
-                          <Button size="sm" variant="ghost" disabled={busy} onClick={() => void taskAction(task.id, "reject")}>Reject</Button>
-                        </>
-                      )
+                      <>
+                        <Button
+                          size="sm"
+                          disabled={busy}
+                          onClick={() => {
+                            if (task.level >= 3) {
+                              setLevel3Target(task);
+                              setPassword("");
+                              setApprovalError(null);
+                            } else {
+                              void taskAction(task.id, "approve");
+                            }
+                          }}
+                        >
+                          Approve{task.level >= 3 ? " (re-auth)" : ""}
+                        </Button>
+                        <Button size="sm" variant="ghost" disabled={busy} onClick={() => void taskAction(task.id, "reject")}>Reject</Button>
+                      </>
                     ) : null}
                     {task.status === "queued" ? (
                       <Button size="sm" variant="ghost" disabled={busy} onClick={() => void taskAction(task.id, "cancel")}>Cancel</Button>
@@ -301,6 +339,39 @@ export function ComputerControlConsole() {
           </div>
         </CardBody>
       </Card>
+
+      {level3Target ? (
+        <Card>
+          <CardHeader
+            title="High-impact approval (Level 3)"
+            description={`${level3Target.capability} · task ${level3Target.id}`}
+          />
+          <CardBody className="space-y-3">
+            <p className="text-xs text-muted">
+              This operation is sensitive or destructive. Confirm with your password. The grant is
+              single-use and expires quickly.
+            </p>
+            <input
+              className="input w-full"
+              type="password"
+              autoComplete="current-password"
+              placeholder="Owner password"
+              value={password}
+              onChange={(event) => setPassword(event.target.value)}
+              aria-label="Owner password for Level-3 approval"
+            />
+            {approvalError ? <p className="text-xs text-danger" role="alert">{approvalError}</p> : null}
+            <div className="flex gap-2">
+              <Button size="sm" disabled={busy || password.length === 0} onClick={() => void approveLevel3()}>
+                {busy ? "Confirming…" : "Confirm & approve"}
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => { setLevel3Target(null); setPassword(""); }}>
+                Cancel
+              </Button>
+            </div>
+          </CardBody>
+        </Card>
+      ) : null}
 
       <Card>
         <CardHeader title="Process tracking" description="Recorded NEXORA-launched runs + system process names/pids; secrets not exposed." />

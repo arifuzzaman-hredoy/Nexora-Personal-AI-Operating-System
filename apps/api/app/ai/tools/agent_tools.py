@@ -49,6 +49,10 @@ class AgentTaskArgs(_Base):
     args: dict[str, Any] = Field(default_factory=dict)
 
 
+class OpenUrlArgs(_Base):
+    url: str = Field(min_length=8, max_length=2000)
+
+
 async def _active_device(ctx: ToolContext) -> Device | None:
     return await ctx.db.scalar(
         select(Device)
@@ -165,6 +169,13 @@ async def open_app(ctx: ToolContext, args: OpenAppArgs) -> dict[str, Any]:
     return await _enqueue(ctx, "app.open", {"name": args.name}, wait=True)
 
 
+async def open_url(ctx: ToolContext, args: OpenUrlArgs) -> dict[str, Any]:
+    url = args.url.strip()
+    if not url.lower().startswith(("http://", "https://")):
+        raise ToolError("INVALID_URL", "Only http(s) URLs can be opened")
+    return await _enqueue(ctx, "browser.open", {"url": url}, wait=True)
+
+
 async def agent_task(ctx: ToolContext, args: AgentTaskArgs) -> dict[str, Any]:
     if args.capability not in CAPABILITIES:
         raise ToolError("UNKNOWN_CAPABILITY", f"Unknown computer capability: {args.capability}")
@@ -201,6 +212,15 @@ AGENT_TOOLS: list[tuple[str, str, str, Level, type[BaseModel], Any, bool]] = [
         1,
         OpenAppArgs,
         open_app,
+        False,
+    ),
+    (
+        "computer.open_url",
+        "computer",
+        "Open an http(s) website in the owner's default browser on their Windows computer.",
+        1,
+        OpenUrlArgs,
+        open_url,
         False,
     ),
     (

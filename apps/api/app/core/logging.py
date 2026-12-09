@@ -22,7 +22,23 @@ _SENSITIVE_KEY = re.compile(
     r"private[_-]?key|session|csrf|totp)"
 )
 _SENSITIVE_VALUE = re.compile(r"(sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})")
+# Inline ``NAME=value`` assignments for secret-bearing names inside arbitrary
+# text blobs (e.g. an accidentally printed .env line). The value is masked; the
+# variable name is preserved so operators can still see *what* leaked.
+_SENSITIVE_ASSIGNMENT = re.compile(
+    r"(?i)\b([A-Z0-9_]*(?:PASSWORD|PASSWD|SECRET|TOKEN|API[_-]?KEY|MASTER[_-]?KEY|"
+    r"PRIVATE[_-]?KEY|CLIENT[_-]?SECRET)[A-Z0-9_]*)\s*=\s*([^\s]+)"
+)
+# Credentials embedded in connection URLs: scheme://user:password@host.
+_URL_CREDENTIALS = re.compile(r"(://[^/\s:@]+):([^/\s@]+)@")
 REDACTED = "[REDACTED]"
+
+
+def _redact_text(value: str) -> str:
+    """Mask secrets embedded in free-form text (assignments, URL credentials)."""
+    masked = _SENSITIVE_ASSIGNMENT.sub(lambda m: f"{m.group(1)}={REDACTED}", value)
+    masked = _URL_CREDENTIALS.sub(lambda m: f"{m.group(1)}:{REDACTED}@", masked)
+    return masked
 
 _MAX_DEPTH = 6
 
@@ -38,8 +54,11 @@ def redact(value: Any, _depth: int = 0) -> Any:
         }
     if isinstance(value, (list, tuple, set)):
         return [redact(item, _depth + 1) for item in value]
-    if isinstance(value, str) and _SENSITIVE_VALUE.search(value):
-        return REDACTED
+    if isinstance(value, str):
+        masked = _redact_text(value)
+        if _SENSITIVE_VALUE.search(masked):
+            return REDACTED
+        return masked
     return value
 
 

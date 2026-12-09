@@ -39298,6 +39298,7 @@
     },
     "/api/v1/computer/agent/tasks/{task_id}/approve": {
       "post": {
+        "description": "Approve a pending task.\n\nLevel 2 needs only the owner session (the UI shows the exact operation).\nLevel 3 (delete/shutdown-class actions) additionally requires a fresh\nsingle-use re-authentication grant, consumed on success.",
         "operationId": "approve_task_api_v1_computer_agent_tasks__task_id__approve_post",
         "parameters": [
           {
@@ -39308,6 +39309,22 @@
               "format": "uuid",
               "title": "Task Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Reauth-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Reauth-Token"
             }
           }
         ],

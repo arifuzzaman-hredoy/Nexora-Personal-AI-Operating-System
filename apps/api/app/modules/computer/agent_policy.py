@@ -48,6 +48,17 @@ CAPABILITIES: dict[str, Capability] = {
         "comm.whatsapp_draft", 2, "Open WhatsApp with a prepared draft (owner sends)"
     ),
     "terminal.run": Capability("terminal.run", 2, "Run an allowlisted development command"),
+    # ---- Mission 16: desktop interaction engine ---------------------------
+    "window.list": Capability("window.list", 1, "List visible application windows"),
+    "window.focus": Capability("window.focus", 1, "Bring an application window to the foreground"),
+    "window.minimize": Capability("window.minimize", 1, "Minimize an application window"),
+    "window.maximize": Capability("window.maximize", 1, "Maximize an application window"),
+    "window.restore": Capability("window.restore", 1, "Restore an application window"),
+    "input.type": Capability("input.type", 2, "Type text into a verified target window"),
+    "input.keys": Capability("input.keys", 2, "Send an allowlisted key combination"),
+    "screen.capture": Capability(
+        "screen.capture", 1, "Capture a screenshot locally (metadata only is reported)"
+    ),
 }
 
 # Executable allowlist for app.open (lower-case process/alias name -> launcher).
