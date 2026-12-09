@@ -40,6 +40,8 @@ def _configure_environment() -> str:
         os.environ.setdefault(key, value)
 
     os.environ["NEXORA_ENV"] = "test"
+    # Tests must never hit live STT/TTS even if the developer's .env has keys.
+    os.environ["VOICE_PROVIDER_MODE"] = "fake"
     os.environ.setdefault("LOG_LEVEL", "WARNING")
 
     base_url = os.environ.get("TEST_DATABASE_URL") or os.environ.get("DATABASE_URL", "")

@@ -2,8 +2,23 @@
 
 **A personal AI operating system — one system, one intelligence, your entire life.**
 
-> **Status: Phase 3 complete; Phases 4 + 5 + 6 core implemented (honestly partial where live credentials are required); $0 spent.**
-> NEXORA on the six-phase roadmap: **Phase 3 Central Memory** verified; **Phase 4 Life Management** (15 domains + integrations framework); **Phase 5 Computer Control** (confined FS/terminal/browser/workflows); **Phase 6 Multi-Platform & Hardening** — free-first model registry with paid-spend lock, PWA mobile, Tauri desktop shell, Telegram + voice surfaces, device registry, readiness/metrics, CI, encrypted backups. Live third-party verification (Neon, hosted free AI, Telegram bot, Playwright) is blocked only on owner-only credential steps and is labelled `NOT VERIFIED`/`BLOCKED` — never faked. See [Implementation Status](IMPLEMENTATION_STATUS.md), [Phase 6 report](docs/PHASE6_IMPLEMENTATION_REPORT.md), [Final project report](docs/FINAL_NEXORA_PROJECT_REPORT.md).
+> **Status (2026-12-09): Phase 3 complete; Phases 4 + 5 + 6 implemented; free-only live AI, Neon, and Vercel verified at $0.00 spend.**
+> Live API and web are deployed on Vercel and connected to this GitHub repository for CI/CD. Neon PostgreSQL 18.7 + pgvector 0.8.7 are healthy, migrations are at `0006_phase6_platform`, and a hosted free model answered a real `system.health` tool call at **$0.00** with zero warnings. The custom domain `nexora.oxytumzone.com` is pending DNS, so Telegram webhook registration is intentionally deferred until that exact URL is reachable. See [Final integration audit](docs/FINAL_INTEGRATION_AUDIT.md), [Production readiness](PRODUCTION_READINESS_REPORT.md), and [Vercel deployment](VERCEL_DEPLOYMENT_REPORT.md).
+
+## Live deployment
+
+| Surface | URL | Status |
+|---------|-----|--------|
+| Web app | `https://nexora-web-psi-ten.vercel.app` | ✅ live (Vercel production) |
+| API | `https://nexora-api-mu.vercel.app` | ✅ live (Vercel production) |
+| Custom domain | `https://nexora.oxytumzone.com` | ⏳ pending Cloudflare DNS |
+| GitHub | `https://github.com/arifuzzaman-hredoy/Nexora-Personal-AI-Operating-System` | ✅ public, MIT |
+| CI/CD | Vercel Git integration on `main` | ✅ auto-deploy verified |
+| Database | Neon PostgreSQL 18.7 + pgvector 0.8.7 | ✅ live standby/cloud primary |
+| Free AI | OpenRouter `meta/muse-ember-1.1:free` | ✅ live, `$0.00`, tool calls pass |
+| Telegram | `@my_nexora404_bot` | ⏳ webhook not registered until DNS is live |
+
+**Honest boundary:** “live” above means a real timestamped HTTP response from the deployed service. The custom domain and Telegram webhook are explicitly `BLOCKED` on the Cloudflare DNS step, not claimed as complete.
 
 ---
 
@@ -23,7 +38,7 @@ It is built as a **modular monolith** with one orchestrator and 20 declarative c
 | AI | Provider gateway (OpenAI · Anthropic · Gemini · OpenAI-compatible) | No vendor lock-in, cost-aware fallback |
 | Agents | 1 orchestrator + 20 capability packs | Specialization without 20 runtimes |
 | Automation | APScheduler worker · Playwright · outbound-only local agent | Works on a laptop |
-| Deploy | Docker Compose, loopback-only | Zero fixed cost, local-first |
+| Deploy | Docker Compose (local) · Vercel + Neon (cloud) | Zero fixed cost, local-first with a free cloud path |
 
 ## Documentation
 
@@ -46,6 +61,12 @@ It is built as a **modular monolith** with one orchestrator and 20 declarative c
 | [Cost Model](docs/COST_MODEL.md) | $0 floor, LLM scenarios, guardrails |
 | [Complexity Estimate](docs/COMPLEXITY_ESTIMATE.md) | Honest sizing |
 | [Implementation Status](IMPLEMENTATION_STATUS.md) | What is actually done vs. planned |
+| [Final Integration Audit](docs/FINAL_INTEGRATION_AUDIT.md) | Every live integration, evidence, blockers, and completion % |
+| [Neon Live Report](NEON_LIVE_INTEGRATION_REPORT.md) | Database schema, migrations, pgvector, readiness evidence |
+| [Telegram Live Report](TELEGRAM_LIVE_INTEGRATION_REPORT.md) | Webhook security, alias, linking, and registration status |
+| [Free AI Verification](FREE_AI_PROVIDER_VERIFICATION.md) | Groq/OpenRouter live checks, benchmarks, and $0 policy |
+| [Production Readiness](PRODUCTION_READINESS_REPORT.md) | Deploy gates, security findings, and pending owner actions |
+| [Vercel Deployment](VERCEL_DEPLOYMENT_REPORT.md) | Projects, CI/CD, env vars, DNS, and rollback |
 | [Phase 3 Verification](docs/PHASE3_VERIFICATION_REPORT.md) | Memory verification + integrity + security evidence |
 | [Phase 4 Life Management](docs/PHASE4_LIFE_MANAGEMENT.md) | 15 domains + integrations + orchestrator + analytics |
 | [Phase 5 Computer Control](docs/PHASE5_COMPUTER_CONTROL.md) | Computer control + workflows + scheduling + safety |

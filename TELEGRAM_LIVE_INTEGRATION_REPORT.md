@@ -1,0 +1,87 @@
+# Telegram Live Integration Report
+
+**Date:** 2026-12-09
+**Bot:** `@my_nexora404_bot`
+**Canonical URL:** `https://nexora.oxytumzone.com/api/v1/integrations/telegram/webhook`
+**Exact required public URL:** `https://nexora.oxytumzone.com/api/telegram/webhook`
+
+## Status summary
+
+| Item | Status |
+|------|--------|
+| Webhook handler implemented | ✅ |
+| Duplicate alias `/api/telegram/webhook` | ✅ shared handler + shared secret |
+| Secret validation (fail closed) | ✅ LIVE VERIFIED on Vercel |
+| Unlinked-account refusal | ✅ LIVE VERIFIED on Vercel |
+| Webhook registration with Telegram | ⛔ BLOCKED on DNS |
+| Owner Telegram account linked | ⛔ pending registration |
+| Live Telegram message round-trip | ⛔ BLOCKED on DNS |
+
+## Routing implementation
+
+- `apps/api/app/api/v1/telegram.py` holds the handler and secret check.
+- The canonical route is `/api/v1/integrations/telegram/webhook`.
+- The alias `/api/telegram/webhook` is mounted from the same handler and the
+  same `X-Telegram-Bot-Api-Secret-Token` check, so the exact URL required by the
+  deployment is served without duplicating logic.
+- Telegram button approvals are intentionally web-only; the bot cannot approve
+  high-risk actions.
+
+## Live verification (Vercel production)
+
+All three probes were sent through the public web origin
+(`https://nexora-web-psi-ten.vercel.app`) so they exercise the real deployment
+path:
+
+```text
+POST /api/telegram/webhook  (no secret)     -> 401 {"ok":false,"detail":"invalid webhook secret"}
+POST /api/telegram/webhook  (wrong secret)  -> 401 {"ok":false,"detail":"invalid webhook secret"}
+POST /api/telegram/webhook  (valid secret)  -> 200 {"ok":true,"linked":false,
+                                                   "detail":"blocked: Telegram account not linked"}
+```
+
+Interpretation: the endpoint is reachable, validates the shared secret, and
+refuses to act for an unlinked Telegram user. No message content was processed
+and no privileged action was possible.
+
+## Why registration is blocked
+
+`nexora.oxytumzone.com` currently returns **NXDOMAIN**. Telegram only accepts an
+HTTPS webhook URL, so registering before DNS and TLS exist would create a broken
+webhook and repeated delivery failures. Registration is therefore deferred by
+policy, not skipped.
+
+## Registration procedure (after DNS is live)
+
+1. Confirm `https://nexora.oxytumzone.com/api/v1/system/health` returns `200`.
+2. Run the safe helper (it reads `TELEGRAM_WEBHOOK_URL` from `.env`, prints
+   status, and requires `--confirm` for any write):
+
+   ```bash
+   python scripts/telegram_webhook.py status
+   python scripts/telegram_webhook.py register --confirm
+   ```
+
+   `TELEGRAM_WEBHOOK_URL` must be exactly
+   `https://nexora.oxytumzone.com/api/telegram/webhook`. The helper sends
+   `secret_token` from `TELEGRAM_WEBHOOK_SECRET` and never prints the bot token.
+3. Send `/start` and then a normal message from the owner's Telegram account.
+4. Link the account with a code shown in **Settings → Integrations → Telegram**
+   (codes are required; the bot cannot self-authorize).
+5. Verify a reply arrives and that approvals remain web-only.
+
+## Security notes
+
+- The webhook secret is compared exactly; missing, empty, or wrong values all
+  return `401`.
+- Unlinked Telegram IDs are rejected with `200 {"ok":true,"linked":false}` so
+  Telegram does not retry forever, while no privileged work is done.
+- The bot token was shared during provisioning and **must be revoked via
+  BotFather `/revoke`**, then the new token stored only in `.env`/Vercel.
+- No secrets appear in this report, logs, or the repository.
+
+## Verdict
+
+The Telegram **endpoint is live verified** and fails closed. **Webhook
+registration and a real message round-trip are BLOCKED** until
+`nexora.oxytumzone.com` resolves and serves TLS.

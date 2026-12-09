@@ -54,6 +54,30 @@ def _local_whisper_available() -> bool:
         return False
 
 
+def _fake_transcription(language: str | None) -> dict[str, Any]:
+    return {
+        "text": "",
+        "provider": "fake",
+        "language": language,
+        "live_verified": False,
+        "note": (
+            "Fake voice provider (dev/test only): no transcription performed. "
+            "Install faster-whisper locally or configure a Groq key in "
+            "Settings → AI Models, or use browser voice in chat."
+        ),
+    }
+
+
+def _fake_synthesis() -> dict[str, Any]:
+    return {
+        "audio": _silent_wav(),
+        "content_type": "audio/wav",
+        "provider": "fake",
+        "live_verified": False,
+        "note": "Fake TTS (dev/test only): silent WAV placeholder, no speech synthesized.",
+    }
+
+
 async def transcribe(
     db: AsyncSession,
     *,
@@ -66,6 +90,10 @@ async def transcribe(
         raise ValidationFailed("audio is empty")
     if len(audio) > MAX_AUDIO_BYTES:
         raise ValidationFailed("audio exceeds 10 MB limit")
+
+    # Fake mode is a hard guarantee: never touch the network or load a model.
+    if settings.voice_provider_mode == "fake":
+        return _fake_transcription(language)
 
     if _local_whisper_available():
         # Local CPU whisper: load the small model lazily, one model at a time.
@@ -111,17 +139,7 @@ async def transcribe(
         }
 
     if voice_fake_allowed(settings):
-        return {
-            "text": "",
-            "provider": "fake",
-            "language": language,
-            "live_verified": False,
-            "note": (
-                "Fake voice provider (dev/test only): no transcription performed. "
-                "Install faster-whisper locally or configure a Groq key in "
-                "Settings → AI Models, or use browser voice in chat."
-            ),
-        }
+        return _fake_transcription(language)
     raise DependencyUnavailable(
         "No speech-to-text provider configured (install local whisper, add a "
         "free-tier Groq key, or use browser voice)"
@@ -149,6 +167,9 @@ async def synthesize(
         raise ValidationFailed("text is empty")
     if len(text) > 4_000:
         raise ValidationFailed("text exceeds 4000 characters")
+    # Fake mode is a hard guarantee: never touch the network.
+    if settings.voice_provider_mode == "fake":
+        return _fake_synthesis()
     key = await _groq_key(db, settings)
     if key:
         import httpx
@@ -171,13 +192,7 @@ async def synthesize(
                 "note": "Groq TTS via configured key.",
             }
     if voice_fake_allowed(settings):
-        return {
-            "audio": _silent_wav(),
-            "content_type": "audio/wav",
-            "provider": "fake",
-            "live_verified": False,
-            "note": "Fake TTS (dev/test only): silent WAV placeholder, no speech synthesized.",
-        }
+        return _fake_synthesis()
     raise DependencyUnavailable(
         "No text-to-speech provider configured (add a free-tier key or use browser speech)"
     )

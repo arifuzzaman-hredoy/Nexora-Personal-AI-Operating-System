@@ -437,7 +437,9 @@ async def test_usage_accumulates_and_respects_budgets(client: AsyncClient, owner
     assert response.status_code == 200
     body = response.json()
     assert body["today"]["calls"] >= 2
-    assert body["today"]["cost_usd"] > 0
+    # Free-only policy: the fake/free model is billed at exactly zero, and the
+    # usage ledger must reflect that honestly instead of inventing a price.
+    assert body["today"]["cost_usd"] == 0.0
     assert body["totals_30_days"]["calls"] >= 2
     assert body["daily_budget_usd"] > 0
     assert body["run_budget_usd"] > 0
