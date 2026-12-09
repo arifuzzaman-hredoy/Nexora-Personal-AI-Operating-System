@@ -26172,6 +26172,57 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/telegram/webhook": {
+      "post": {
+        "operationId": "telegram_webhook_public_api_telegram_webhook_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Telegram-Bot-Api-Secret-Token",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Telegram-Bot-Api-Secret-Token"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Telegram Webhook Public Api Telegram Webhook Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Telegram Webhook Public",
+        "tags": [
+          "telegram"
+        ]
+      }
+    },
     "/api/v1/academics/assignments": {
       "get": {
         "operationId": "list_academic_assignments_api_v1_academics_assignments_get",
@@ -52519,7 +52570,7 @@
     },
     "/api/v1/integrations/telegram/webhook": {
       "post": {
-        "description": "Telegram Bot API webhook. Secret-verified; never session-authenticated.\n\nUnconfigured deployments fail closed (503) rather than accepting updates.",
+        "description": "Telegram Bot API webhook (canonical v1 path). See ``_handle_webhook``.",
         "operationId": "telegram_webhook_api_v1_integrations_telegram_webhook_post",
         "parameters": [
           {

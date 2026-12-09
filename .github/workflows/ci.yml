@@ -1,9 +1,7 @@
 name: CI
 
 # Phase 6 CI: gates only — this workflow NEVER deploys. Production deploys
-# stay a manual, approved operation (see docs/PHASE6_DEPLOYMENT_GUIDE.md).
-# The repository currently has no remote; this pipeline activates on push
-# once a remote is configured by the owner.
+# happen through the Vercel Git integration, which is configured separately.
 
 on:
   push:
@@ -35,8 +33,9 @@ jobs:
     env:
       NEXORA_ENV: test
       DATABASE_URL: postgresql+psycopg://nexora:ci-only-not-a-secret@127.0.0.1:5432/nexora
-      # Throwaway CI-only master key (32 bytes, base64). Never used outside CI.
-      NEXORA_MASTER_KEY: Y2ktb25seS1jaS1vbmx5LWNpLW9ubHktY2ktb25seS0zMi1ieXRlcw==
+      # Throwaway CI-only master key (exactly 32 bytes, base64). Never used
+      # outside CI; it only exists so settings validation can run.
+      NEXORA_MASTER_KEY: Y2ktb25seS1tYXN0ZXIta2V5LTMyLWJ5dGVzLW9rISE=
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
