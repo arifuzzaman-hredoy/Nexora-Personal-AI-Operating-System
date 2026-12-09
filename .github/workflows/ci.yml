@@ -57,6 +57,10 @@ jobs:
         run: |
           alembic upgrade head
           alembic check
+      - name: Create test database
+        env:
+          PGPASSWORD: ci-only-not-a-secret
+        run: psql -h 127.0.0.1 -U nexora -d nexora -c 'CREATE DATABASE nexora_test'
       - name: Backend tests
         working-directory: apps/api
         run: python -m pytest
