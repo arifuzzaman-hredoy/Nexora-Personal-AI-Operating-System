@@ -273,11 +273,11 @@ async def _approve_computer_task(
         return await say("No pending approval matches. Nothing was executed.")
     if len(pending) > 1:
         lines = "\n".join(
-            f"• {t.capability} (id {str(t.id)[:12]})" for t in pending
+            f"• {t.capability} (id {t.id})" for t in pending
         )
         return await say(
             "Several approvals are pending; reply with the task ID:\n"
-            f"{lines}\nExample: approve {str(pending[0].id)[:12]}"
+            f"{lines}\nExample: approve {pending[0].id}"
         )
     task = pending[0]
     if task.level >= 3:

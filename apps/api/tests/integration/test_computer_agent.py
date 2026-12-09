@@ -425,9 +425,9 @@ async def test_telegram_approve_ambiguous_requires_id(client: AsyncClient, owner
         )
         assert row.json()["status"] == "pending_approval"
 
-    # Explicit ID resolves the ambiguity for exactly that task. 12 chars:
-    # UUIDv7 IDs created in the same millisecond share their first 8.
-    short_id = first["body"]["id"][:12]
+    # Explicit ID resolves the ambiguity for exactly that task. The full ID is
+    # used because UUIDv7 prefixes are timestamp-based (same-ms tasks collide).
+    short_id = first["body"]["id"]
     await _tg_message(db, 660002, f"approve {short_id}")
     await db.commit()
     assert (
