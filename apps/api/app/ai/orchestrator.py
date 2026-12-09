@@ -39,6 +39,7 @@ from app.ai.pricing import calculate_cost, zero_if_unknown
 from app.ai.providers.base import (
     ChatMessage,
     CompletionRequest,
+    ProviderBadResponseError,
     ProviderError,
     ProviderNotConfiguredError,
     Usage,
@@ -830,7 +831,9 @@ class Orchestrator:
         build = lambda model: CompletionRequest(  # noqa: E731
             model=model.model_id,
             messages=self._to_chat(messages),
-            max_tokens=min(1200, model.max_output),
+            # Reasoning models can consume the whole budget before emitting
+            # any content; 1200 was too small and produced empty syntheses.
+            max_tokens=min(3000, model.max_output),
             temperature=0.2,
         )
         await self._guard_budget(run, request, build(request.model))
@@ -842,6 +845,7 @@ class Orchestrator:
         for route in synthesis_routes:
             started = time.perf_counter()
             emitted = False
+            usage = Usage()
             try:
                 async for chunk in route.provider.stream(build(route.model)):
                     if event.is_set():
@@ -852,7 +856,6 @@ class Orchestrator:
                         yield _event("token", {"text": chunk.text})
                     if chunk.usage is not None:
                         usage = chunk.usage
-                used_route = route
                 latency = int((time.perf_counter() - started) * 1000)
                 if usage.total_tokens == 0:
                     usage = Usage(
@@ -860,6 +863,24 @@ class Orchestrator:
                         completion_tokens=max(1, len("".join(text_parts)) // 4),
                     )
                 cost = calculate_cost(route.model, usage)
+                if not emitted:
+                    # Reasoning-only completions can return no visible text.
+                    # Treat that as a failed route so the next free model gets
+                    # a chance instead of showing an empty answer.
+                    last_error = ProviderBadResponseError("model returned empty response")
+                    self._warn(f"empty_model:{route.provider_name}")
+                    await self._record_call(
+                        run=run,
+                        route=route,
+                        usage=usage,
+                        cost=zero_if_unknown(cost),
+                        purpose="synthesize",
+                        latency_ms=latency,
+                        status="error",
+                        error_code="EMPTY_RESPONSE",
+                    )
+                    continue
+                used_route = route
                 if cost is None:
                     self._warn("unpriced_model")
                 if route.provider_name == "fake":
@@ -894,17 +915,23 @@ class Orchestrator:
             if last_error is None:
                 raise ProviderNotConfiguredError("No synthesis provider available")
             self._warn("synthesis_fallback")
-            text_parts = [
-                "The model provider is unavailable. Here are the tool results:\n\n"
-                + (
-                    "\n".join(
-                        f"- **{item['tool']}** → "
-                        f"`{json.dumps(item['result'], ensure_ascii=False)[:300]}`"
-                        for item in tool_results
+            if last_error.code == "EMPTY_RESPONSE":
+                text_parts = [
+                    "The free models returned no visible text. Please try again "
+                    "or choose another model in Settings → AI."
+                ]
+            else:
+                text_parts = [
+                    "The model provider is unavailable. Here are the tool results:\n\n"
+                    + (
+                        "\n".join(
+                            f"- **{item['tool']}** → "
+                            f"`{json.dumps(item['result'], ensure_ascii=False)[:300]}`"
+                            for item in tool_results
+                        )
+                        or "No tool results were produced."
                     )
-                    or "No tool results were produced."
-                )
-            ]
+                ]
             yield _event("token", {"text": text_parts[0]})
 
         text = "".join(text_parts).strip()
