@@ -74,7 +74,7 @@ class AgentTask(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     args: Mapped[dict[str, Any]] = mapped_column(
         JSONB, nullable=False, default=dict, server_default="{}"
     )
-    level: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    level: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
     status: Mapped[str] = mapped_column(
         String(24), nullable=False, default="queued", server_default="queued"
     )

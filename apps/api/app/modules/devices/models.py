@@ -28,6 +28,7 @@ class Device(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     __tablename__ = "devices"
     __table_args__ = (
         Index("ix_devices_user_active", "user_id", "revoked_at", "last_seen_at"),
+        Index("ix_devices_agent_token_hash", "agent_token_hash", unique=True),
         {"schema": "core"},
     )
 
