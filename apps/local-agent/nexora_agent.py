@@ -169,6 +169,17 @@ $disks = Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' | Select-Object
     return data
 
 
+def spawn_detached(argv: list[str]) -> None:
+    """Launch a GUI/app process without inheriting our pipes (no hang, no leak)."""
+    subprocess.Popen(
+        argv,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        close_fds=True,
+    )
+
+
 def app_open(name: str, extra: str | None = None) -> dict[str, Any]:
     key = (name or "").strip().lower()
     if key not in APP_ALLOWLIST:
@@ -179,12 +190,12 @@ def app_open(name: str, extra: str | None = None) -> dict[str, Any]:
             payload = extra[len("draft:"):]
             os.startfile(f"whatsapp://send?text={urllib.parse.quote(payload)}")
             return {"opened": "whatsapp", "mode": "draft_prefilled", "draft_chars": len(payload)}
-        subprocess.Popen(["cmd", "/c", "start", "", "whatsapp://"], shell=False)
+        spawn_detached(["cmd", "/c", "start", "", "whatsapp://"])
         return {"opened": "whatsapp", "mode": "app"}
     if target in {"chrome", "msedge", "firefox"} and extra and extra.startswith("http"):
-        subprocess.Popen(["cmd", "/c", "start", "", extra], shell=False)
+        spawn_detached(["cmd", "/c", "start", "", extra])
         return {"opened": target, "url": extra}
-    subprocess.Popen(["cmd", "/c", "start", "", target], shell=False)
+    spawn_detached(["cmd", "/c", "start", "", target])
     return {"opened": target}
 
 
