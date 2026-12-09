@@ -32,6 +32,11 @@ PBKDF2_ITERATIONS = 600_000
 
 
 def load_database_url() -> str:
+    # An explicit environment value wins (lets operators target Neon/another
+    # deployment without editing .env); otherwise read the repo .env.
+    override = os.environ.get("DATABASE_URL")
+    if override:
+        return override
     env_path = REPO_ROOT / ".env"
     for line in env_path.read_text(encoding="utf-8").splitlines():
         stripped = line.strip()

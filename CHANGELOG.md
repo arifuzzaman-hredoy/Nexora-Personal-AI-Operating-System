@@ -7,6 +7,13 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 ## [Unreleased]
 
+### Performance & owner knowledge integration (2026-12-09)
+- **Root-cause performance fix:** Vercel functions were in `iad1` (US East) while Neon runs in `ap-southeast-1` (Singapore). Both projects moved to `sin1` (project setting, verified, redeployed). Measured medians: readiness 4,528 → 229 ms; analytics overview 11,784 → 293 ms; memory search 4,887 → 210 ms; tasks 4,515 → 234 ms; general chat total 20,093 → 3,449 ms (TTFT 17,210 → 3,375 ms).
+- **Owner context import:** `scripts/import_owner_context.py` (validated JSON dataset, dry-run, duplicate detection, `chatgpt_context_import` provenance, rollback file). 18 owner-provided records imported to production memory after a verified Neon backup; owner profile populated via the audited API. Historical records remain unverified until owner confirmation.
+- **Backup tooling:** `scripts/backup_postgres.py` honors an explicit `DATABASE_URL` override.
+- **Tests:** 5 new import-tool tests; full suite 1,498 passed. Docs: `docs/PERFORMANCE_AND_MEMORY_INTEGRATION_REPORT.md`.
+- **Spend:** $0.00.
+
 ### Final completion mission — platform integration & hardening (2026-12-09)
 - **Desktop:** Tauri shell pointed at the production origin (CSP extended); Windows debug build verified (13.0 MB exe); release/signing documented in `docs/DESKTOP_BUILD.md`.
 - **Mobile:** Capacitor 7 source scaffold (`apps/mobile-capacitor`, remote-URL shell, INTERNET-only manifest); APK blocked on Android SDK (documented); iOS readiness documented (needs macOS/Xcode).
