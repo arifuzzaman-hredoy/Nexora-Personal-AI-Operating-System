@@ -33,16 +33,16 @@ def voice_fake_allowed(settings: Any) -> bool:
 
 
 async def _groq_key(db: AsyncSession, settings: Any) -> str | None:
-    """Decrypt a configured Groq key (DB-first, like other providers)."""
+    """Decrypt a configured Groq key (DB-first, environment fallback)."""
     row = await db.get(AIProvider, "groq")
-    if row is None or not row.api_key_enc:
-        return None
-    from app.ai.providers.registry import _key_box
+    if row is not None and row.api_key_enc:
+        from app.ai.providers.registry import _key_box
 
-    try:
-        return _key_box(settings).decrypt_text(row.api_key_enc, associated_data=b"groq")
-    except Exception:
-        return None
+        try:
+            return _key_box(settings).decrypt_text(row.api_key_enc, associated_data=b"groq")
+        except Exception:
+            return None
+    return settings.provider_env_key("groq")
 
 
 def _local_whisper_available() -> bool:

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import Any
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import (
@@ -27,16 +28,27 @@ _session_factory: async_sessionmaker[AsyncSession] | None = None
 
 
 def build_engine(settings: Settings) -> AsyncEngine:
-    return create_async_engine(
-        settings.database_url.get_secret_value(),
-        pool_size=settings.db_pool_size,
-        max_overflow=settings.db_max_overflow,
-        pool_pre_ping=True,
-        pool_recycle=1800,
-        echo=False,
+    common: dict[str, Any] = {
+        "pool_pre_ping": True,
+        "echo": False,
         # Fail fast instead of hanging the health endpoint for 30s.
         # Pin the session timezone so timestamps round-trip predictably.
-        connect_args={"connect_timeout": 5, "options": "-c timezone=UTC"},
+        "connect_args": {"connect_timeout": 5, "options": "-c timezone=UTC"},
+    }
+    if settings.db_pool_mode == "null":
+        from sqlalchemy.pool import NullPool
+
+        return create_async_engine(
+            settings.effective_database_url,
+            poolclass=NullPool,
+            **common,
+        )
+    return create_async_engine(
+        settings.effective_database_url,
+        pool_size=settings.db_pool_size,
+        max_overflow=settings.db_max_overflow,
+        pool_recycle=1800,
+        **common,
     )
 
 

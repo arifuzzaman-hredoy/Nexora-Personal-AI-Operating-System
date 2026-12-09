@@ -75,7 +75,40 @@ async def telegram_webhook(
     settings: AppSettings,
     secret_header: str | None = Header(default=None, alias="X-Telegram-Bot-Api-Secret-Token"),
 ) -> dict[str, Any]:
-    """Telegram Bot API webhook. Secret-verified; never session-authenticated.
+    """Telegram Bot API webhook (canonical v1 path). See ``_handle_webhook``."""
+    return await _handle_webhook(
+        request, response, db, settings, secret_header=secret_header
+    )
+
+
+# Public alias for the exact URL configured in Telegram (``TELEGRAM_WEBHOOK_URL``),
+# e.g. https://<host>/api/telegram/webhook. Both paths share one implementation
+# and one security check; there is no second webhook surface to reason about.
+alias_router = APIRouter(prefix="/api/telegram", tags=["telegram"])
+
+
+@alias_router.post("/webhook")
+async def telegram_webhook_public(
+    request: Request,
+    response: Response,
+    db: DbSession,
+    settings: AppSettings,
+    secret_header: str | None = Header(default=None, alias="X-Telegram-Bot-Api-Secret-Token"),
+) -> dict[str, Any]:
+    return await _handle_webhook(
+        request, response, db, settings, secret_header=secret_header
+    )
+
+
+async def _handle_webhook(
+    request: Request,
+    response: Response,
+    db: DbSession,
+    settings: AppSettings,
+    *,
+    secret_header: str | None,
+) -> dict[str, Any]:
+    """Secret-verified update handler; never session-authenticated.
 
     Unconfigured deployments fail closed (503) rather than accepting updates.
     """

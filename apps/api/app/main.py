@@ -147,6 +147,10 @@ def create_app() -> FastAPI:
         )
 
     app.include_router(api_router)
+    # Exact public webhook URL configured in Telegram (see TELEGRAM_WEBHOOK_URL).
+    from app.api.v1.telegram import alias_router as telegram_public_router
+
+    app.include_router(telegram_public_router)
     return app
 
 

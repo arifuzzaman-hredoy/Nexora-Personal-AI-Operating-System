@@ -463,10 +463,13 @@ async def _provider_out(db: AsyncSession, row: AIProvider, settings: AppSettings
     count = await db.scalar(
         select(func.count()).select_from(AIModel).where(AIModel.provider_name == row.name)
     )
+    env_configured = settings.provider_env_key(row.name) is not None
     return ProviderOut(
         name=row.name,
         configured=(
-            row.api_key_enc is not None or row.name in {"fake", "ollama"}
+            row.api_key_enc is not None
+            or env_configured
+            or row.name in {"fake", "ollama"}
         ),
         is_enabled=row.is_enabled,
         base_url=row.base_url,
@@ -526,7 +529,12 @@ async def update_provider(
     if payload.base_url is not None:
         row.base_url = payload.base_url or None
     if payload.is_enabled is not None:
-        if payload.is_enabled and row.api_key_enc is None and name not in {"fake", "ollama"}:
+        if (
+            payload.is_enabled
+            and row.api_key_enc is None
+            and settings.provider_env_key(name) is None
+            and name not in {"fake", "ollama"}
+        ):
             raise ValidationFailed("An API key is required before enabling a provider")
         row.is_enabled = payload.is_enabled
     if row.is_enabled and name == "openai_compatible" and not row.base_url:
@@ -978,6 +986,8 @@ async def discover_models(
     if prow.api_key_enc:
         key = _key_box(settings).decrypt_text(prow.api_key_enc, associated_data=name.encode())
         headers["authorization"] = f"Bearer {key}"
+    elif settings.provider_env_key(name):
+        headers["authorization"] = f"Bearer {settings.provider_env_key(name)}"
     elif name != "ollama":
         raise ValidationFailed("Store an API key for this provider before discovery")
     import httpx

@@ -43,8 +43,17 @@ class Settings(BaseSettings):
 
     # ---- database ----
     database_url: SecretStr = Field(..., alias="DATABASE_URL")
+    # Optional Neon (or any remote) DSN. Used only when DATABASE_PRIMARY=neon,
+    # so the local database stays the default until the operator flips one flag
+    # after verifying the remote. Never logged; ``SecretStr`` keeps it out of
+    # reprs and error payloads.
+    neon_database_url: SecretStr | None = Field(None, alias="NEON_DATABASE_URL")
+    database_primary: Literal["local", "neon"] = Field("local", alias="DATABASE_PRIMARY")
     db_pool_size: int = 5
     db_max_overflow: int = 5
+    # Serverless (Vercel) must not keep per-instance pools open; ``null`` uses
+    # NullPool and lets the Neon pooler do the pooling.
+    db_pool_mode: Literal["pool", "null"] = Field("pool", alias="DB_POOL_MODE")
 
     # ---- ai guardrails ----
     ai_daily_budget_usd: float = Field(3.0, alias="AI_DAILY_BUDGET_USD", ge=0)
@@ -75,13 +84,28 @@ class Settings(BaseSettings):
     # connection; the env value is the webhook deployment fallback.
     telegram_bot_token: SecretStr = Field(SecretStr(""), alias="TELEGRAM_BOT_TOKEN")
     telegram_webhook_secret: SecretStr = Field(SecretStr(""), alias="TELEGRAM_WEBHOOK_SECRET")
+    # Exact public URL registered with setWebhook. The app exposes this path as
+    # an alias of /api/v1/integrations/telegram/webhook so both work.
+    telegram_webhook_url: str = Field("", alias="TELEGRAM_WEBHOOK_URL")
+
+    # ---- Phase 6 free-tier provider keys (env fallback; encrypted DB wins) ----
+    # Keys entered via Settings/AI Models are stored encrypted in the database.
+    # These env values let a headless deployment provide the same keys without
+    # touching the UI. Empty defaults are safe; no provider is enabled by a key.
+    groq_api_key: SecretStr = Field(SecretStr(""), alias="GROQ_API_KEY")
+    openrouter_api_key: SecretStr = Field(SecretStr(""), alias="OPENROUTER_API_KEY")
+    cerebras_api_key: SecretStr = Field(SecretStr(""), alias="CEREBRAS_API_KEY")
+    huggingface_api_key: SecretStr = Field(SecretStr(""), alias="HUGGINGFACE_API_KEY")
+    github_models_token: SecretStr = Field(SecretStr(""), alias="GITHUB_MODELS_TOKEN")
+    google_ai_studio_api_key: SecretStr = Field(
+        SecretStr(""), alias="GOOGLE_AI_STUDIO_API_KEY"
+    )
     voice_provider_mode: Literal["auto", "fake", "live"] = Field(
         "auto", alias="VOICE_PROVIDER_MODE"
     )
     # Neon-ready: pooled endpoints (``-pooler`` host) + ``sslmode=require`` in
-    # DATABASE_URL are honoured as-is by the driver; this flag only documents
-    # the operator's primary-database intent for status reporting.
-    database_primary: Literal["local", "neon"] = Field("local", alias="DATABASE_PRIMARY")
+    # DATABASE_URL are honoured as-is by the driver; ``DATABASE_PRIMARY``
+    # (declared with the database fields) selects local vs NEON_DATABASE_URL.
 
     # ---- memory / embeddings ----
     embedding_provider: Literal["fake", "openai"] = Field("fake", alias="EMBEDDING_PROVIDER")
@@ -123,15 +147,41 @@ class Settings(BaseSettings):
             raise ValueError("NEXORA_MASTER_KEY must decode to exactly 32 bytes")
         return value
 
-    @field_validator("database_url")
+    @field_validator("database_url", "neon_database_url", mode="before")
     @classmethod
-    def _validate_database_url(cls, value: SecretStr) -> SecretStr:
-        url = value.get_secret_value()
-        if not url.startswith("postgresql+psycopg://"):
-            raise ValueError("DATABASE_URL must use the postgresql+psycopg:// scheme")
-        if "CHANGE_ME" in url:
-            raise ValueError("DATABASE_URL still contains the CHANGE_ME placeholder")
+    def _normalize_database_url(cls, value: object) -> object:
+        """Accept the common ``postgresql://`` form and canonicalise the driver.
+
+        Neon (and most dashboards) hand out ``postgresql://…``; the async
+        engine requires the psycopg3 dialect prefix. Validation still rejects
+        placeholders so a half-configured deployment fails fast.
+        """
+        if value is None:
+            return None
+        raw = value.get_secret_value() if isinstance(value, SecretStr) else str(value)
+        raw = raw.strip()
+        if not raw:
+            return None
+        if raw.startswith("postgresql://"):
+            raw = "postgresql+psycopg://" + raw[len("postgresql://") :]
+        if not raw.startswith("postgresql+psycopg://"):
+            raise ValueError("Database URLs must use the postgresql+psycopg:// scheme")
+        if "CHANGE_ME" in raw:
+            raise ValueError("Database URL still contains the CHANGE_ME placeholder")
+        return raw
+
+    @field_validator("telegram_webhook_url")
+    @classmethod
+    def _validate_webhook_url(cls, value: str) -> str:
+        if value and not value.startswith("https://"):
+            raise ValueError("TELEGRAM_WEBHOOK_URL must be an https:// URL")
         return value
+
+    @model_validator(mode="after")
+    def _check_primary_database(self) -> Settings:
+        if self.database_primary == "neon" and self.neon_database_url is None:
+            raise ValueError("DATABASE_PRIMARY=neon requires NEON_DATABASE_URL")
+        return self
 
     @model_validator(mode="after")
     def _check_free_only_policy(self) -> Settings:
@@ -165,10 +215,42 @@ class Settings(BaseSettings):
         return self.env == "production"
 
     @property
+    def effective_database_url(self) -> str:
+        """DSN the application actually uses (local by default, Neon when opted in)."""
+        if self.database_primary == "neon" and self.neon_database_url is not None:
+            return self.neon_database_url.get_secret_value()
+        return self.database_url.get_secret_value()
+
+    @property
     def is_neon_database(self) -> bool:
-        """True when DATABASE_URL points at Neon (host only; never log the URL)."""
-        url = self.database_url.get_secret_value()
-        return "neon.tech" in url
+        """True when the effective DSN points at Neon (host only; never log the URL)."""
+        return "neon.tech" in self.effective_database_url
+
+    @property
+    def telegram_configured(self) -> bool:
+        return bool(
+            self.telegram_bot_token.get_secret_value()
+            and self.telegram_webhook_secret.get_secret_value()
+        )
+
+    def provider_env_key(self, provider: str) -> str | None:
+        """Env-provided API key for a Phase 6 provider (None when unset).
+
+        Encrypted database keys take precedence; this is the deployment
+        fallback so a headless host never requires the settings UI.
+        """
+        field = {
+            "groq": "groq_api_key",
+            "openrouter": "openrouter_api_key",
+            "cerebras": "cerebras_api_key",
+            "huggingface": "huggingface_api_key",
+            "github_models": "github_models_token",
+            "google_ai_studio": "google_ai_studio_api_key",
+        }.get(provider)
+        if field is None:
+            return None
+        value = getattr(self, field).get_secret_value()
+        return value or None
 
     @property
     def paid_spend_allowed(self) -> bool:

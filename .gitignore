@@ -47,6 +47,9 @@ backups/
 *.dump.sha256
 logs/
 *.log
+# Test/eval reports are generated artifacts
+apps/api/tests/report.json
+apps/api/tests/**/report.json
 uploads/
 tmp/
 

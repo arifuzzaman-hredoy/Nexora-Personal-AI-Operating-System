@@ -149,14 +149,19 @@ class ProviderRegistry:
                 base_url=row.base_url, timeout=max(timeout, 120.0)
             )
         if row.api_key_enc is None:
-            return None
-        try:
-            api_key = _key_box(settings).decrypt_text(
-                row.api_key_enc, associated_data=row.name.encode("utf-8")
-            )
-        except SecretBoxError:
-            logger.warning("provider_key_unreadable", provider=row.name)
-            return None
+            # Deployment fallback: keys supplied via environment (headless host).
+            env_key = settings.provider_env_key(row.name)
+            if env_key is None:
+                return None
+            api_key = env_key
+        else:
+            try:
+                api_key = _key_box(settings).decrypt_text(
+                    row.api_key_enc, associated_data=row.name.encode("utf-8")
+                )
+            except SecretBoxError:
+                logger.warning("provider_key_unreadable", provider=row.name)
+                return None
         if row.name == "openai":
             return OpenAIProvider(api_key, base_url=row.base_url, timeout=timeout)
         if row.name == "anthropic":
