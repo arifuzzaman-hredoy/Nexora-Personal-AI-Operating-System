@@ -10,6 +10,7 @@ from app.api.v1 import (
     analytics,
     auth,
     computer,
+    computer_agent,
     devices,
     integrations,
     memory,
@@ -46,3 +47,7 @@ api_router.include_router(workflows.router)
 api_router.include_router(devices.router)
 api_router.include_router(telegram.router)
 api_router.include_router(voice.router)
+
+# Mission 15 - Windows Local Agent (paired device task queue)
+api_router.include_router(computer_agent.owner_router)
+api_router.include_router(computer_agent.agent_router)

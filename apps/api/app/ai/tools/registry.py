@@ -50,6 +50,7 @@ def _builtin_registry() -> dict[str, ToolSpecification]:
         )
 
     # Phase 4 + Phase 5 extension tools (same enforcement, same catalogue).
+    from app.ai.tools.agent_tools import AGENT_TOOLS
     from app.ai.tools.computer_tools import COMPUTER_TOOLS
     from app.ai.tools.life_tools import LIFE_TOOLS
     from app.ai.tools.workflow_tools import WORKFLOW_TOOLS
@@ -58,6 +59,7 @@ def _builtin_registry() -> dict[str, ToolSpecification]:
         *LIFE_TOOLS,
         *COMPUTER_TOOLS,
         *WORKFLOW_TOOLS,
+        *AGENT_TOOLS,
     ):
         if name in specs:
             raise ValueError(f"duplicate tool registration: {name}")
@@ -79,6 +81,8 @@ def _builtin_registry() -> dict[str, ToolSpecification]:
 # controlled terminal commands, test runs, builds, and workflow steps.
 _TOOL_TIMEOUTS: dict[str, float] = {
     "terminal.run": 330.0,
+    "computer.system_info": 45.0,
+    "computer.open_app": 40.0,
     "dev.test": 320.0,
     "dev.build": 320.0,
     "dev.server_start": 30.0,

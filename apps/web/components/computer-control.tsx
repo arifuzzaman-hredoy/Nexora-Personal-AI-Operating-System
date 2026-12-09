@@ -26,10 +26,32 @@ interface ProcessRow {
   command_display?: string;
 }
 
+interface AgentDeviceRow {
+  id: string;
+  name: string;
+  paired: boolean;
+  revoked: boolean;
+  paused: boolean;
+  online: boolean;
+  agent_version: string | null;
+  last_seen_at: string | null;
+}
+
+interface AgentTaskRow {
+  id: string;
+  capability: string;
+  level: number;
+  status: string;
+  created_at: string | null;
+  error_code: string | null;
+}
+
 export function ComputerControlConsole() {
   const [status, setStatus] = useState<ComputerStatus | null>(null);
   const [allowedDirs, setAllowedDirs] = useState<string[]>([]);
   const [processes, setProcesses] = useState<ProcessRow[]>([]);
+  const [agentDevices, setAgentDevices] = useState<AgentDeviceRow[]>([]);
+  const [agentTasks, setAgentTasks] = useState<AgentTaskRow[]>([]);
   const [tool, setTool] = useState("fs.browse");
   const [argsJson, setArgsJson] = useState("{}");
   const [output, setOutput] = useState<unknown>(null);
@@ -41,14 +63,18 @@ export function ComputerControlConsole() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const [statusRow, dirs, processRows] = await Promise.all([
+      const [statusRow, dirs, processRows, agentDeviceRows, agentTaskRows] = await Promise.all([
         apiFetch<ComputerStatus>("/api/v1/computer/status"),
         apiFetch<{ allowed_roots: string[] }>("/api/v1/computer/allowed-directories"),
         apiFetch<{ nexora_runs: ProcessRow[] }>("/api/v1/computer/processes"),
+        apiFetch<AgentDeviceRow[]>("/api/v1/computer/agent/devices").catch(() => []),
+        apiFetch<AgentTaskRow[]>("/api/v1/computer/agent/tasks?limit=8").catch(() => []),
       ]);
       setStatus(statusRow);
       setAllowedDirs(dirs.allowed_roots);
       setProcesses(processRows.nexora_runs ?? []);
+      setAgentDevices(agentDeviceRows);
+      setAgentTasks(agentTaskRows);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Could not load computer status.");
     } finally {
@@ -98,6 +124,35 @@ export function ComputerControlConsole() {
       await load();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Emergency stop failed.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function taskAction(taskId: string, action: "approve" | "reject" | "cancel") {
+    setBusy(true);
+    setError(null);
+    try {
+      await mutate<unknown>(`/api/v1/computer/agent/tasks/${taskId}/${action}`, { method: "POST", json: {} });
+      await load();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : `Could not ${action} the task.`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function toggleAgentPause(device: AgentDeviceRow) {
+    setBusy(true);
+    setError(null);
+    try {
+      await mutate<unknown>(`/api/v1/computer/agent/devices/${device.id}/pause`, {
+        method: "POST",
+        json: { paused: !device.paused },
+      });
+      await load();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not change the agent state.");
     } finally {
       setBusy(false);
     }
@@ -179,6 +234,73 @@ export function ComputerControlConsole() {
           <CardBody><pre className="max-h-80 overflow-auto rounded-lg bg-elevated p-3 text-[11px]">{JSON.stringify(output, null, 2)}</pre></CardBody>
         </Card>
       ) : null}
+
+      <Card>
+        <CardHeader
+          title="Windows Local Agent"
+          description="Runs on your computer and executes only typed, approved tasks. The cloud never acts directly; pause or revoke any time."
+        />
+        <CardBody className="space-y-3">
+          {agentDevices.length === 0 ? (
+            <p className="text-sm text-muted">
+              No agent paired yet. Pair one with <code>POST /api/v1/computer/agent/pair</code> and run{" "}
+              <code>apps/local-agent/nexora_agent.py</code> on your Windows machine.
+            </p>
+          ) : (
+            <ul className="space-y-2 text-sm">
+              {agentDevices.map((device) => (
+                <li key={device.id} className="flex flex-wrap items-center gap-2 border-t border-line pt-2">
+                  <span className="font-medium">{device.name}</span>
+                  <Badge tone={device.online ? "ok" : "neutral"}>{device.online ? "online" : "offline"}</Badge>
+                  {device.paused ? <Badge tone="warn">paused</Badge> : null}
+                  {device.revoked ? <Badge tone="danger">revoked</Badge> : null}
+                  {device.agent_version ? <span className="text-xs text-muted">v{device.agent_version}</span> : null}
+                  <span className="text-xs text-muted">
+                    last seen {device.last_seen_at ? new Date(device.last_seen_at).toLocaleString() : "never"}
+                  </span>
+                  {!device.revoked ? (
+                    <Button size="sm" variant="ghost" disabled={busy} onClick={() => void toggleAgentPause(device)}>
+                      {device.paused ? "Resume" : "Pause"}
+                    </Button>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="border-t border-line pt-3">
+            <h4 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted">Recent tasks</h4>
+            {agentTasks.length === 0 ? (
+              <p className="text-sm text-muted">No tasks yet. Ask NEXORA: “Open YouTube” or “Check my computer RAM”.</p>
+            ) : (
+              <ul className="space-y-1.5 text-xs">
+                {agentTasks.map((task) => (
+                  <li key={task.id} className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono">{task.capability}</span>
+                    <Badge tone={task.status === "completed" ? "ok" : task.status === "failed" ? "danger" : task.status === "pending_approval" ? "warn" : "neutral"}>
+                      {task.status}
+                    </Badge>
+                    <span className="text-muted">L{task.level}</span>
+                    {task.error_code ? <span className="text-danger">{task.error_code}</span> : null}
+                    {task.status === "pending_approval" ? (
+                      task.level >= 3 ? (
+                        <span className="text-muted">Level 3: approve in web/desktop with re-auth</span>
+                      ) : (
+                        <>
+                          <Button size="sm" disabled={busy} onClick={() => void taskAction(task.id, "approve")}>Approve</Button>
+                          <Button size="sm" variant="ghost" disabled={busy} onClick={() => void taskAction(task.id, "reject")}>Reject</Button>
+                        </>
+                      )
+                    ) : null}
+                    {task.status === "queued" ? (
+                      <Button size="sm" variant="ghost" disabled={busy} onClick={() => void taskAction(task.id, "cancel")}>Cancel</Button>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </CardBody>
+      </Card>
 
       <Card>
         <CardHeader title="Process tracking" description="Recorded NEXORA-launched runs + system process names/pids; secrets not exposed." />

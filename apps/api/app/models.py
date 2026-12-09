@@ -28,7 +28,7 @@ from app.modules.audit.models import AuditLog
 
 # Phase 4 & 5 models (schemas: life, integrations, computer, workflow, proactive,
 # notifications). Registered so Alembic + app share one metadata registry.
-from app.modules.computer.models import ComputerProcessRun
+from app.modules.computer.models import AgentTask, ComputerProcessRun
 from app.modules.devices.models import Device
 from app.modules.integrations.models import (
     IntegrationConnection,
@@ -90,6 +90,7 @@ __all__ = [  # noqa: RUF022
     # Phase 4 & 5
     "AgentModelAssignment",
     "ComputerProcessRun",
+    "AgentTask",
     "Device",
     "IntegrationConnection",
     "IntegrationSyncRun",

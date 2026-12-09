@@ -18,7 +18,19 @@ MUTATING_METHODS = {"POST", "PATCH", "PUT", "DELETE"}
 # These routes legitimately have no session yet (they create one), or are liveness.
 # telegram_webhook (Phase 6): authenticated by the Telegram secret-token header
 # instead of a session (fail-closed 401/503); it must never accept session auth.
-EXEMPT_ENDPOINTS = {"login", "bootstrap_owner", "telegram_webhook", "telegram_webhook_public"}
+# Windows Local Agent routes (Mission 15): authenticated by a paired device
+# Bearer token (SHA-256 stored, revocation enforced) instead of a browser
+# session; they must never accept session auth. Bearer enforcement is tested in
+# tests/integration/test_computer_agent.py.
+EXEMPT_ENDPOINTS = {
+    "login",
+    "bootstrap_owner",
+    "telegram_webhook",
+    "telegram_webhook_public",
+    "heartbeat",
+    "poll_task",
+    "submit_result",
+}
 # readiness mirrors health: unauthenticated probes must reach it; it exposes
 # only version/status aggregates, no user data.
 PUBLIC_ENDPOINTS = {"root", "health", "info", "ping", "setup_status", "readiness"}

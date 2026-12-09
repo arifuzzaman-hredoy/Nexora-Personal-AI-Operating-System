@@ -1,0 +1,9 @@
+{
+  "api_base": "https://nexora.oxytumzone.com",
+  "agent_token": "nxra_PASTE_THE_TOKEN_SHOWN_ONCE_AT_PAIRING",
+  "device_id": "PASTE_DEVICE_ID",
+  "allowed_roots": [
+    "C:\\Users\\USER\\Documents",
+    "G:\\My Skill Learn Plan"
+  ]
+}

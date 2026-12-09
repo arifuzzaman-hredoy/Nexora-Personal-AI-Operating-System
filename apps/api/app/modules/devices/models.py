@@ -44,6 +44,15 @@ class Device(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_ip: Mapped[str | None] = mapped_column(String(80), nullable=True)  # metadata only
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Windows Local Agent identity (Mission 15). Only the SHA-256 of the device
+    # token is stored; the plaintext is shown once at pairing. Pausing stops task
+    # dispatch without revoking; revoking invalidates the token immediately.
+    agent_token_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    agent_version: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    agent_paused_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    agent_capabilities: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default="{}"
+    )
     meta: Mapped[dict[str, Any]] = mapped_column(
         "metadata", JSONB, nullable=False, default=dict, server_default="{}"
     )

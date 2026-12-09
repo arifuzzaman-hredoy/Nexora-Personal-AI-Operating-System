@@ -46,3 +46,46 @@ class ComputerProcessRun(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     meta: Mapped[dict[str, Any]] = mapped_column(
         "metadata", JSONB, nullable=False, default=dict, server_default="{}"
     )
+
+
+class AgentTask(Base, UUIDPrimaryKeyMixin, TimestampMixin):
+    """Durable task queue for the Windows Local Agent (Mission 15).
+
+    Lifecycle: pending_approval -> queued -> executing -> completed | failed,
+    with rejected / expired / cancelled terminal branches. Claiming is atomic
+    (FOR UPDATE SKIP LOCKED), and the status check on result submission makes
+    duplicate or replayed deliveries unable to execute an action twice.
+    """
+
+    __tablename__ = "agent_tasks"
+    __table_args__ = (
+        Index("ix_agent_tasks_device_status", "device_id", "status", "created_at"),
+        Index("ix_agent_tasks_user_status", "user_id", "status", "created_at"),
+        {"schema": S},
+    )
+
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("core.users.id", ondelete="CASCADE"), nullable=False
+    )
+    device_id: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("core.devices.id", ondelete="SET NULL"), nullable=True
+    )
+    capability: Mapped[str] = mapped_column(String(80), nullable=False)
+    args: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default="{}"
+    )
+    level: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    status: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="queued", server_default="queued"
+    )
+    idempotency_key: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    result: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    error_code: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    attempt: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    requested_by: Mapped[str] = mapped_column(
+        String(40), nullable=False, default="owner", server_default="owner"
+    )

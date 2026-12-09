@@ -239,6 +239,83 @@ async def _say(
     return {"ok": True, "linked": True, **extra, **reply}
 
 
+async def _approve_computer_task(
+    db: AsyncSession, *, settings: Any, user_id: uuid.UUID, chat_id: int, arg: str
+) -> dict[str, Any]:
+    """Approve exactly one unambiguous pending Level-2 computer task from Telegram.
+
+    Level 3 (high-impact) tasks are refused here: they require the
+    reauth-capable web/desktop flow. Ambiguous matches ask for the task ID.
+    """
+    from sqlalchemy import update
+
+    from app.modules.audit import service as audit
+    from app.modules.computer.models import AgentTask
+
+    async def say(text: str) -> dict[str, Any]:
+        return await _say(
+            db, settings=settings, user_id=user_id, chat_id=chat_id, text=text
+        )
+
+    pending = list(
+        (
+            await db.scalars(
+                select(AgentTask)
+                .where(AgentTask.user_id == user_id, AgentTask.status == "pending_approval")
+                .order_by(AgentTask.created_at.asc())
+                .limit(10)
+            )
+        ).all()
+    )
+    if arg:
+        pending = [t for t in pending if str(t.id).startswith(arg)]
+    if not pending:
+        return await say("No pending approval matches. Nothing was executed.")
+    if len(pending) > 1:
+        lines = "\n".join(
+            f"• {t.capability} (id {str(t.id)[:12]})" for t in pending
+        )
+        return await say(
+            "Several approvals are pending; reply with the task ID:\n"
+            f"{lines}\nExample: approve {str(pending[0].id)[:12]}"
+        )
+    task = pending[0]
+    if task.level >= 3:
+        return await say(
+            f"Task {task.capability} ({str(task.id)[:12]}) is high-impact (Level 3) "
+            "and can only be approved in NEXORA web/desktop with re-authentication. "
+            "Nothing was executed."
+        )
+    if task.expires_at is not None and task.expires_at <= utcnow():
+        task.status = "expired"
+        await db.flush()
+        return await say("That approval expired. Nothing was executed.")
+    claimed = await db.execute(
+        update(AgentTask)
+        .where(AgentTask.id == task.id, AgentTask.status == "pending_approval")
+        .values(status="queued", updated_at=utcnow())
+    )
+    if claimed.rowcount != 1:
+        return await say("That approval was already handled. Nothing was executed twice.")
+    await audit.record(
+        db,
+        actor_type="user",
+        actor_id=str(user_id),
+        action="computer.task.approved",
+        outcome="allowed",
+        target_type="computer_task",
+        target_id=str(task.id),
+        level=task.level,
+        meta={"capability": task.capability, "channel": "telegram"},
+    )
+    await db.flush()
+    return await say(
+        f"Approved {task.capability} ({str(task.id)[:12]}). "
+        "The Windows Local Agent will execute it now; "
+        "check the Computer Control page or ask me again for the result."
+    )
+
+
 async def handle_update(
     db: AsyncSession, *, settings: Any, update: dict[str, Any]
 ) -> dict[str, Any]:
@@ -375,7 +452,9 @@ async def handle_update(
             "NEXORA commands:\n/status — unread + autonomy state\n/tasks — top open tasks\n"
             "/pause — emergency-pause autonomy\n"
             "/chat <text> — ask NEXORA (same permissions as web)\n"
-            "Approvals always require web re-authentication."
+            "approve / approve <id> — approve a pending computer task (Level 2)\n"
+            "Send any normal message to chat with NEXORA.\n"
+            "Level 3 approvals always require web re-authentication."
         )
         return await _say(db, settings=settings, user_id=user_id, chat_id=chat_id, text=body)
 
@@ -454,6 +533,16 @@ async def handle_update(
         answer = await _run_chat(db, settings=settings, user_id=user_id, prompt=prompt)
         return await _say(
             db, settings=settings, user_id=user_id, chat_id=chat_id, text=answer[:4000]
+        )
+
+    # --- computer-task approvals (Mission 15) --------------------------------
+    # "approve" / "approved" / "yes execute" with exactly one unambiguous
+    # pending Level-2 task executes it; Level 3 and authz-sensitive proposals
+    # stay web-only (reauth-capable surface).
+    approve_words = {"approve", "approved", "yes execute", "yes, execute", "execute"}
+    if command in {"approve", "approved"} or text.lower() in approve_words:
+        return await _approve_computer_task(
+            db, settings=settings, user_id=user_id, chat_id=chat_id, arg=arg.strip()
         )
 
     if command.startswith("/") and command not in {

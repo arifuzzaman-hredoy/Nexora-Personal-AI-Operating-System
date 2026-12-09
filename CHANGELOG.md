@@ -7,6 +7,15 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 ## [Unreleased]
 
+### Mission 15 — Universal Local Computer Agent (2026-12-09)
+- **Windows Local Agent** (`apps/local-agent/nexora_agent.py`): outbound-only, capability-limited executor (stdlib Python) with local re-validation, allowlisted apps/commands, path confinement, structured results. No inbound port, no remote shell, no stealth.
+- **Durable dispatch**: `computer.agent_tasks` queue + migration `0008`; device pairing with SHA-256-stored bearer tokens, pause/revoke, atomic `FOR UPDATE SKIP LOCKED` claims, exactly-once result recording, expiry sweep.
+- **Approval lifecycle**: Level 1 direct, Level 2 explicit approval (web UI and Telegram `approve [id]`), Level 3 web/desktop reauth only. Explicit states `pending_approval → queued → executing → completed/failed` (+ rejected/expired/cancelled).
+- **AI integration**: `computer.agent_status`, `computer.system_info`, `computer.open_app`, `computer.agent_task` tools in the existing registry/approval system.
+- **UI**: Local Agent card on Computer Control (online/paused status, task approvals).
+- **Tests:** 18 agent API/lifecycle/isolation tests; real Windows verification of hardware info, app launch/close, file ops, confinement refusals.
+- **Spend:** $0.00.
+
 ### Performance & owner knowledge integration (2026-12-09)
 - **Root-cause performance fix:** Vercel functions were in `iad1` (US East) while Neon runs in `ap-southeast-1` (Singapore). Both projects moved to `sin1` (project setting, verified, redeployed). Measured medians: readiness 4,528 → 229 ms; analytics overview 11,784 → 293 ms; memory search 4,887 → 210 ms; tasks 4,515 → 234 ms; general chat total 20,093 → 3,449 ms (TTFT 17,210 → 3,375 ms).
 - **Owner context import:** `scripts/import_owner_context.py` (validated JSON dataset, dry-run, duplicate detection, `chatgpt_context_import` provenance, rollback file). 18 owner-provided records imported to production memory after a verified Neon backup; owner profile populated via the audited API. Historical records remain unverified until owner confirmation.
