@@ -114,6 +114,27 @@ Approvals remain web-only; the bot cannot approve high-risk actions.
   BotFather `/revoke`**, then the new token stored only in `.env`/Vercel.
 - No secrets appear in this report, logs, or the repository.
 
+## Addendum — Mission #3 finalization live verification (2026-12-09, build `229b575`)
+
+After migration `0007_telegram_processed_updates` was applied to Neon and the
+release deployed, the public webhook was re-verified with an unlinked probe
+identity (no AI spend, no owner data touched):
+
+```text
+POST /api/telegram/webhook  (wrong secret)   -> 401
+POST /api/telegram/webhook  (missing secret) -> 401
+POST /api/telegram/webhook  (valid secret)   -> 200 {"ok":true,"linked":false,
+                                             "detail":"blocked: Telegram account not linked"}
+POST /api/telegram/webhook  (same update_id) -> 200 {"ok":true,"ignored":true}
+```
+
+The second delivery of the same `update_id` was ignored via the durable
+`integrations.telegram_processed_updates` ledger committed in Neon — duplicate
+protection is now live across restarts/instances, not process memory.
+Natural-chat routing (normal text → AI orchestrator) is covered by integration
+tests; a live owner round-trip still requires the owner's Telegram client
+(`/start` + link code), which cannot be performed server-side.
+
 ## Verdict
 
 The Telegram **endpoint and webhook registration are live verified**: the exact

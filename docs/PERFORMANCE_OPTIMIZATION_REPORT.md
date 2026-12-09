@@ -40,17 +40,43 @@ is reused after deployment for comparability.
 4. **Durable Telegram idempotency** adds one indexed insert per webhook update
    (negligible vs AI latency; removes duplicate-work risk on retries).
 
-## After measurements
+## After measurements (deployed build `229b575`, same 5-run methodology)
 
-**PENDING DEPLOYMENT — to be filled with the identical 5-run methodology
-against the new production build before any improvement is claimed.**
+Measured 2026-12-09 against the production web origin after migration
+`0007_telegram_processed_updates` was applied to Neon and both Vercel
+projects deployed the release commit.
 
 | Endpoint | Median (after) | p95 (after) | Δ vs baseline |
 |---|---|---|---|
-| `GET /api/v1/system/health` | _pending_ | _pending_ | _pending_ |
-| `GET /api/v1/system/readiness` | _pending_ | _pending_ | _pending_ |
-| `POST /api/v1/auth/login` | _pending_ | _pending_ | _pending_ |
-| `POST /api/v1/chat/stream` (general) | _pending_ | _pending_ | _pending_ |
+| `GET /api/v1/system/health` | 2,989 ms | 3,057 ms | +463 ms (noise / cold-start variance; no improvement claimed) |
+| `GET /api/v1/system/readiness` | 4,564 ms | 4,681 ms | +33 ms (unchanged) |
+| `POST /api/v1/auth/login` | 3,925 ms | 4,226 ms | +125 ms (unchanged) |
+| `POST /api/v1/chat/stream` (general) — total | **20,965 ms** | 21,215 ms | **−6,123 ms (−22.6%)** |
+| `POST /api/v1/chat/stream` (general) — first token | 18,126 ms | 18,307 ms | provider-bound (see below) |
+
+Samples (total, ms): health `[2469, 2728, 2989, 3057, 3064]`;
+readiness `[4517, 4533, 4564, 4681, 4811]`;
+login `[3749, 3872, 3925, 4226, 4299]`;
+general chat total `[19430, 20382, 20965, 21215, 21908]`;
+general chat first token `[16773, 17640, 18126, 18307, 18574]`.
+
+Interpretation, honestly bounded:
+
+- The **only measurable improvement** is general-chat total latency
+  (median 27,088 → 20,965 ms). The removed sequential stages (personal-memory
+  retrieval + planner LLM call) account for the delta; this is a measured
+  before/after on equivalent questions, not a claim from skipped operations
+  alone.
+- First-token latency (~18 s) remains dominated by the free reasoning
+  provider's generation time — the model emits no visible text until late in
+  synthesis. Further chat-latency gains require provider/model selection
+  changes, not application stages.
+- Trivial endpoints (health/readiness/login) are unchanged within noise:
+  serverless cold start + Neon round trips + Argon2id dominate, and no code
+  change in this release targets them. No improvement is claimed there.
+- General-chat quality verified live: meaningful Bangladesh answer, zero
+  tool calls on the general path, model
+  `openrouter:meta/muse-ember-1.1:free`, cost `$0.00`, warnings `[]`.
 
 ## Honest limitations
 
