@@ -97,6 +97,30 @@ def _event(kind: str, data: dict[str, Any]) -> dict[str, Any]:
     return {"event": kind, "data": {key: _jsonable(value) for key, value in data.items()}}
 
 
+def _history_summary(omitted: list[dict[str, str]]) -> str:
+    """Deterministic summary of trimmed history (no LLM call, no invention).
+
+    Lists only what was omitted: message count and truncated first lines of
+    omitted user turns. Used when context budgets force trimming so the model
+    knows earlier conversation existed without fabricating its contents.
+    """
+    user_topics: list[str] = []
+    for item in omitted:
+        if item.get("role") == "user":
+            first_line = " ".join((item.get("content") or "").split())[:80]
+            if first_line:
+                user_topics.append(first_line)
+        if len(user_topics) >= 3:
+            break
+    summary = (
+        f"[Context note: {len(omitted)} earlier message(s) were omitted to fit "
+        "the context budget. Do not invent their contents.]"
+    )
+    if user_topics:
+        summary += " Earlier user topics: " + "; ".join(user_topics)
+    return summary
+
+
 class Orchestrator:
     def __init__(
         self,
@@ -302,17 +326,30 @@ class Orchestrator:
     def _context_history(self, history: list[dict[str, str]]) -> list[dict[str, str]]:
         if self.settings.ai_history_messages <= 0:
             return []
+        window = history[-self.settings.ai_history_messages :]
         trimmed: list[dict[str, str]] = []
         char_budget = self.settings.ai_messages_token_budget * 4
         total = 0
-        for item in reversed(history[-self.settings.ai_history_messages :]):
+        kept_count = 0
+        for item in reversed(window):
             length = len(item["content"])
             if total + length > char_budget:
                 self._warn("context_truncated")
                 break
             trimmed.append(item)
             total += length
-        return list(reversed(trimmed))
+            kept_count += 1
+        result = list(reversed(trimmed))
+        # Omitted = messages outside the recent window or dropped by the
+        # character budget. Summarize deterministically (no model call).
+        dropped = window[: len(window) - kept_count]
+        omitted_all = history[: len(history) - len(window)] + dropped
+        if omitted_all:
+            result = [
+                {"role": "system", "content": _history_summary(omitted_all)},
+                *result,
+            ]
+        return result
 
     @staticmethod
     def _to_chat(messages: list[dict[str, str]]) -> tuple[ChatMessage, ...]:

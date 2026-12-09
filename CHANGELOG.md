@@ -7,6 +7,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 ## [Unreleased]
 
+### Final completion mission — platform integration & hardening (2026-12-09)
+- **Desktop:** Tauri shell pointed at the production origin (CSP extended); Windows debug build verified (13.0 MB exe); release/signing documented in `docs/DESKTOP_BUILD.md`.
+- **Mobile:** Capacitor 7 source scaffold (`apps/mobile-capacitor`, remote-URL shell, INTERNET-only manifest); APK blocked on Android SDK (documented); iOS readiness documented (needs macOS/Xcode).
+- **Voice:** explicit voice-language setting (Auto/Bangla/English) for recognition + TTS in chat voice controls; privacy posture documented (no wake-word/background mic).
+- **Conversation context:** deterministic history summary when context budgets trim messages (no LLM call, no invented content) + tests.
+- **Docs:** final completion audit/report, architecture/platform/desktop/android/ios/voice/memory/security/backup/owner-action documents.
+- **Spend:** $0.00 — free-only policy unchanged; production scheduler remains disabled.
+
 ### Mission #3 finalization — intelligence routing, Telegram reliability, DB instrumentation (2026-12-09)
 - **Universal AI routing:** new deterministic classifier (`apps/api/app/ai/intelligence.py`) splits turns into general vs personal sources with six categories; general/programming questions skip personal-memory retrieval and tool planning and answer from provider knowledge, while personal/project/action/mixed turns keep memory retrieval + planning with approval gates intact.
 - **Telegram natural chat:** normal text from a linked owner routes to the master AI orchestrator without the `/chat` prefix (`/chat` remains an optional alias); unknown slash commands get a helpful reply.

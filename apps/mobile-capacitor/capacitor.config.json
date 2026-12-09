@@ -1,0 +1,9 @@
+{
+  "appId": "app.nexora.mobile",
+  "appName": "NEXORA",
+  "webDir": "web-dist",
+  "server": {
+    "url": "https://nexora.oxytumzone.com",
+    "cleartext": false
+  }
+}

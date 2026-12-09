@@ -222,3 +222,60 @@ def test_synthesis_no_language_instruction_for_english() -> None:
         warning_note=None,
     )
     assert "Banglish" not in messages[0]["content"]
+
+
+# ---- deterministic conversation-history summary (Mission §7) ----------------
+
+
+def test_history_summary_is_deterministic_and_bounded() -> None:
+    from app.ai.orchestrator import _history_summary
+
+    omitted = [
+        {"role": "user", "content": "Explain Docker containers please"},
+        {"role": "assistant", "content": "Docker is a container platform."},
+        {"role": "user", "content": "x" * 500},
+    ]
+    summary = _history_summary(omitted)
+    assert "3 earlier message(s)" in summary
+    assert "Explain Docker containers please" in summary
+    assert "Docker is a container platform" not in summary  # user topics only
+    assert len(summary) < 500
+
+
+def test_context_history_prepends_summary_when_trimmed() -> None:
+    from types import SimpleNamespace
+
+    from app.ai.orchestrator import Orchestrator
+
+    orchestrator = Orchestrator(
+        db=SimpleNamespace(),  # type: ignore[arg-type]
+        user=SimpleNamespace(id=None),  # type: ignore[arg-type]
+        app_settings=SimpleNamespace(ai_history_messages=2, ai_messages_token_budget=1000),  # type: ignore[arg-type]
+        user_settings=SimpleNamespace(),  # type: ignore[arg-type]
+    )
+    history = [
+        {"role": "user", "content": "first question about DevOps"},
+        {"role": "assistant", "content": "answer one"},
+        {"role": "user", "content": "second question"},
+        {"role": "assistant", "content": "answer two"},
+    ]
+    context = orchestrator._context_history(history)
+    assert context[0]["role"] == "system"
+    assert "earlier message(s) were omitted" in context[0]["content"]
+    assert "first question about DevOps" in context[0]["content"]
+    assert context[-1]["content"] == "answer two"
+
+
+def test_context_history_no_summary_when_nothing_trimmed() -> None:
+    from types import SimpleNamespace
+
+    from app.ai.orchestrator import Orchestrator
+
+    orchestrator = Orchestrator(
+        db=SimpleNamespace(),  # type: ignore[arg-type]
+        user=SimpleNamespace(id=None),  # type: ignore[arg-type]
+        app_settings=SimpleNamespace(ai_history_messages=20, ai_messages_token_budget=6000),  # type: ignore[arg-type]
+        user_settings=SimpleNamespace(),  # type: ignore[arg-type]
+    )
+    history = [{"role": "user", "content": "hello"}]
+    assert orchestrator._context_history(history) == history

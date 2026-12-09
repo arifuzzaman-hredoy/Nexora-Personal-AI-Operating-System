@@ -12,7 +12,7 @@
   "app": {
     "withGlobalTauri": false,
     "security": {
-      "csp": "default-src 'self' http://localhost:3000 http://127.0.0.1:3000; img-src 'self' data: http://localhost:3000; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline' 'unsafe-eval'"
+      "csp": "default-src 'self' https://nexora.oxytumzone.com http://localhost:3000 http://127.0.0.1:3000; img-src 'self' data: https://nexora.oxytumzone.com http://localhost:3000; style-src 'self' 'unsafe-inline'; script-src 'self' https://nexora.oxytumzone.com 'unsafe-inline' 'unsafe-eval'"
     },
     "windows": [
       {
@@ -24,7 +24,7 @@
         "minHeight": 600,
         "resizable": true,
         "fullscreen": false,
-        "url": "http://localhost:3000"
+        "url": "https://nexora.oxytumzone.com"
       }
     ]
   },

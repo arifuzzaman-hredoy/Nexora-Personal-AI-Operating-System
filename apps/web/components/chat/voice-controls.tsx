@@ -51,7 +51,29 @@ export function VoiceControls({
   const [listening, setListening] = useState(false);
   const [speakEnabled, setSpeakEnabled] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [voiceLang, setVoiceLang] = useState<string>(() => {
+    if (typeof window === "undefined") return "auto";
+    try {
+      return window.localStorage.getItem("nexora-voice-lang") || "auto";
+    } catch {
+      return "auto";
+    }
+  });
   const spokenRef = useRef<string | null>(null);
+
+  function resolveLang(): string {
+    if (voiceLang === "bn-BD" || voiceLang === "en-US") return voiceLang;
+    return typeof navigator !== "undefined" ? navigator.language || "en-US" : "en-US";
+  }
+
+  function changeVoiceLang(next: string) {
+    setVoiceLang(next);
+    try {
+      window.localStorage.setItem("nexora-voice-lang", next);
+    } catch {
+      /* storage unavailable (private mode) — setting applies to this session */
+    }
+  }
 
   useEffect(() => {
     return () => {
@@ -72,6 +94,7 @@ export function VoiceControls({
     spokenRef.current = lastReply;
     window.speechSynthesis.cancel();
     const utterance = new SpeechSynthesisUtterance(lastReply.slice(0, 4000));
+    utterance.lang = resolveLang();
     window.speechSynthesis.speak(utterance);
   }, [lastReply, speakEnabled]);
 
@@ -100,7 +123,7 @@ export function VoiceControls({
       window.speechSynthesis.cancel();
     }
     const recognition = new Ctor();
-    recognition.lang = typeof navigator !== "undefined" ? navigator.language || "en-US" : "en-US";
+    recognition.lang = resolveLang();
     recognition.interimResults = true;
     recognition.continuous = false;
     recognition.maxAlternatives = 1;
@@ -184,6 +207,20 @@ export function VoiceControls({
       >
         {speakEnabled ? "🔊 Speaking replies: on" : "🔇 Speak replies"}
       </Button>
+      <label className="flex items-center gap-1.5 text-[11px] text-muted">
+        <span>Voice language</span>
+        <select
+          className="input !w-auto !py-1 text-[11px]"
+          value={voiceLang}
+          onChange={(e) => changeVoiceLang(e.target.value)}
+          title="Auto follows your browser language. Bangla uses bn-BD; Banglish (Roman Bangla) works best with English recognition."
+          aria-label="Voice language"
+        >
+          <option value="auto">Auto</option>
+          <option value="bn-BD">Bangla</option>
+          <option value="en-US">English</option>
+        </select>
+      </label>
       {!supported ? (
         <span className="text-[11px] text-muted">Voice input unsupported in this browser — typing works as before.</span>
       ) : null}
