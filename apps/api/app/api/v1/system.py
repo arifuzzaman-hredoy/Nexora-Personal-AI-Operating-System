@@ -15,7 +15,7 @@ from app.api.schemas import (
     ReadinessResponse,
 )
 from app.core.config import get_settings
-from app.db.session import check_database
+from app.db.session import check_database, get_db_perf_stats
 
 router = APIRouter(prefix="/system", tags=["system"])
 
@@ -148,6 +148,34 @@ async def metrics(
         "# HELP nexora_free_only Free-only AI mode enabled (1=on).",
         "# TYPE nexora_free_only gauge",
         f"nexora_free_only {1 if settings.ai_free_only else 0}",
+    ]
+    # DB instrumentation (Objective A2): counters only — never parameters/data.
+    db_perf = get_db_perf_stats()
+    lines += [
+        "# HELP nexora_db_queries_total Statements executed.",
+        "# TYPE nexora_db_queries_total counter",
+        f"nexora_db_queries_total {int(db_perf['queries_total'])}",
+        "# HELP nexora_db_queries_slow_total Statements at/above DB_SLOW_QUERY_MS.",
+        "# TYPE nexora_db_queries_slow_total counter",
+        f"nexora_db_queries_slow_total {int(db_perf['queries_slow_total'])}",
+        "# HELP nexora_db_errors_total Database errors observed.",
+        "# TYPE nexora_db_errors_total counter",
+        f"nexora_db_errors_total {int(db_perf['errors_total'])}",
+        "# HELP nexora_db_query_duration_ms_total Cumulative statement time (ms).",
+        "# TYPE nexora_db_query_duration_ms_total counter",
+        f"nexora_db_query_duration_ms_total {round(db_perf['query_total_ms'], 2)}",
+        "# HELP nexora_db_query_duration_ms_max Slowest single statement (ms).",
+        "# TYPE nexora_db_query_duration_ms_max gauge",
+        f"nexora_db_query_duration_ms_max {round(db_perf['query_max_ms'], 2)}",
+        "# HELP nexora_db_transactions_total Request/job transactions measured.",
+        "# TYPE nexora_db_transactions_total counter",
+        f"nexora_db_transactions_total {int(db_perf['transactions_total'])}",
+        "# HELP nexora_db_transaction_duration_ms_max Longest transaction (ms).",
+        "# TYPE nexora_db_transaction_duration_ms_max gauge",
+        f"nexora_db_transaction_duration_ms_max {round(db_perf['transaction_max_ms'], 2)}",
+        "# HELP nexora_db_pool_checkouts_total Pool checkouts (0 on NullPool/serverless).",
+        "# TYPE nexora_db_pool_checkouts_total counter",
+        f"nexora_db_pool_checkouts_total {int(db_perf['pool_checkouts_total'])}",
     ]
     return PlainTextResponse("\n".join(lines) + "\n")
 

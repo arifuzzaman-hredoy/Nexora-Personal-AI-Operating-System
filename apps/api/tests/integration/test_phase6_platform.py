@@ -7,6 +7,7 @@ Live-provider claims are never made here: hosted free-tier models stay
 
 from __future__ import annotations
 
+import asyncio
 import base64
 from datetime import UTC, datetime, timedelta
 
@@ -441,6 +442,183 @@ async def test_telegram_link_flow_and_unlinked_refusal(db, owner: dict) -> None:
         },
     )
     assert after["linked"] is False
+
+
+@pytest.mark.asyncio
+async def test_telegram_normal_text_routes_to_ai_not_unknown_command(db, owner: dict) -> None:
+    import uuid as _uuid
+
+    from app.core.config import get_settings
+    from app.modules.integrations import telegram_service
+
+    user_id = _uuid.UUID(owner["user"]["id"])
+    code, _expires = await telegram_service.mint_link_code(db, user_id=user_id)
+    await telegram_service.redeem_link_code(
+        db, code=code, telegram_user_id=555001, chat_id=555001, username="owner-tg"
+    )
+    await db.commit()
+
+    result = await telegram_service.handle_update(
+        db,
+        settings=get_settings(),
+        update={
+            "message": {
+                "text": "Hello NEXORA, what can you do for me?",
+                "from": {"id": 555001, "username": "owner-tg"},
+                "chat": {"id": 555001},
+            }
+        },
+    )
+    # Normal text must route through the AI conversation path, not the
+    # "Unknown command" branch.
+    assert result.get("ok") is True
+    assert result.get("linked") is True
+    assert "Unknown command" not in str(result)
+
+    await telegram_service.revoke_link(db, user_id=user_id)
+    await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_telegram_duplicate_update_is_idempotent(db, owner: dict) -> None:
+    import uuid as _uuid
+
+    from app.core.config import get_settings
+    from app.modules.integrations import telegram_service
+
+    user_id = _uuid.UUID(owner["user"]["id"])
+    code, _expires = await telegram_service.mint_link_code(db, user_id=user_id)
+    await telegram_service.redeem_link_code(
+        db, code=code, telegram_user_id=555002, chat_id=555002, username="idem-tg"
+    )
+    await db.commit()
+
+    update = {
+        "update_id": 987654321,
+        "message": {
+            "text": "Hello NEXORA, what can you do for me?",
+            "from": {"id": 555002, "username": "idem-tg"},
+            "chat": {"id": 555002},
+        },
+    }
+    first = await telegram_service.handle_update(db, settings=get_settings(), update=update)
+    second = await telegram_service.handle_update(db, settings=get_settings(), update=update)
+    assert first.get("ignored") is None
+    assert second.get("ignored") is True
+
+    await telegram_service.revoke_link(db, user_id=user_id)
+    await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_telegram_duplicate_after_restart_is_ignored(db, owner: dict) -> None:
+    """Durable ledger: a durably-processed update must be ignored by a new session."""
+    import uuid as _uuid
+
+    from app.core.config import get_settings
+    from app.db.session import get_session_factory
+    from app.modules.integrations import telegram_service
+
+    user_id = _uuid.UUID(owner["user"]["id"])
+    code, _expires = await telegram_service.mint_link_code(db, user_id=user_id)
+    await telegram_service.redeem_link_code(
+        db, code=code, telegram_user_id=556001, chat_id=556001, username="restart-tg"
+    )
+    await db.commit()
+
+    update = {
+        "update_id": 987654322,
+        "message": {
+            "text": "Hello NEXORA, what can you do for me?",
+            "from": {"id": 556001, "username": "restart-tg"},
+            "chat": {"id": 556001},
+        },
+    }
+    first = await telegram_service.handle_update(db, settings=get_settings(), update=update)
+    assert first.get("ignored") is None
+    await db.commit()
+
+    factory = get_session_factory()
+    async with factory() as session:
+        second = await telegram_service.handle_update(
+            session, settings=get_settings(), update=update
+        )
+        assert second.get("ignored") is True
+
+    await telegram_service.revoke_link(db, user_id=user_id)
+    await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_telegram_concurrent_duplicate_updates_handle_once(db, owner: dict) -> None:
+    """Concurrent duplicates: the DB unique constraint lets exactly one process."""
+    import uuid as _uuid
+
+    from app.core.config import get_settings
+    from app.db.session import get_session_factory
+    from app.modules.integrations import telegram_service
+
+    user_id = _uuid.UUID(owner["user"]["id"])
+    code, _expires = await telegram_service.mint_link_code(db, user_id=user_id)
+    await telegram_service.redeem_link_code(
+        db, code=code, telegram_user_id=556002, chat_id=556002, username="conc-tg"
+    )
+    await db.commit()
+
+    update = {
+        "update_id": 987654323,
+        "message": {
+            "text": "Hello NEXORA, what can you do for me?",
+            "from": {"id": 556002, "username": "conc-tg"},
+            "chat": {"id": 556002},
+        },
+    }
+
+    async def run_once(session) -> dict:
+        return await telegram_service.handle_update(session, settings=get_settings(), update=update)
+
+    factory = get_session_factory()
+    async with factory() as session_a, factory() as session_b:
+        results = await asyncio.gather(run_once(session_a), run_once(session_b))
+    ignored_flags = [bool(result.get("ignored")) for result in results]
+    assert sorted(ignored_flags) == [False, True]
+
+    await telegram_service.revoke_link(db, user_id=user_id)
+    await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_telegram_duplicate_callback_update_is_idempotent(db, owner: dict) -> None:
+    """Duplicate approval callbacks must not create duplicate intents."""
+    import uuid as _uuid
+
+    from app.core.config import get_settings
+    from app.modules.integrations import telegram_service
+
+    user_id = _uuid.UUID(owner["user"]["id"])
+    code, _expires = await telegram_service.mint_link_code(db, user_id=user_id)
+    await telegram_service.redeem_link_code(
+        db, code=code, telegram_user_id=556003, chat_id=556003, username="cb-tg"
+    )
+    await db.commit()
+
+    update = {
+        "update_id": 987654324,
+        "callback_query": {
+            "id": "cbq-1",
+            "from": {"id": 556003, "username": "cb-tg"},
+            "chat_instance": "test",
+            "data": "approve:abc123",
+            "message": {"chat": {"id": 556003, "type": "private"}},
+        },
+    }
+    first = await telegram_service.handle_update(db, settings=get_settings(), update=update)
+    assert first.get("ignored") is None
+    second = await telegram_service.handle_update(db, settings=get_settings(), update=update)
+    assert second.get("ignored") is True
+
+    await telegram_service.revoke_link(db, user_id=user_id)
+    await db.commit()
 
 
 @pytest.mark.asyncio

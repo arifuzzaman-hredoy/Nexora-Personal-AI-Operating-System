@@ -7,6 +7,14 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 
 ## [Unreleased]
 
+### Mission #3 finalization — intelligence routing, Telegram reliability, DB instrumentation (2026-12-09)
+- **Universal AI routing:** new deterministic classifier (`apps/api/app/ai/intelligence.py`) splits turns into general vs personal sources with six categories; general/programming questions skip personal-memory retrieval and tool planning and answer from provider knowledge, while personal/project/action/mixed turns keep memory retrieval + planning with approval gates intact.
+- **Telegram natural chat:** normal text from a linked owner routes to the master AI orchestrator without the `/chat` prefix (`/chat` remains an optional alias); unknown slash commands get a helpful reply.
+- **Durable Telegram idempotency:** processed `update_id` ledger `integrations.telegram_processed_updates` (migration `0007`) replaces the in-memory guard — duplicates, concurrent deliveries, and post-restart retries are ignored exactly once.
+- **Database instrumentation:** per-statement slow-query logging (`DB_SLOW_QUERY_MS`, statement text only — never parameters), transaction timing, pool checkout/hold counters, and DB metrics on `/system/metrics`.
+- **Stage timings:** `memory_retrieval_ms` and `plan_ms` logged per AI run. See `docs/CORE_INTELLIGENCE_ARCHITECTURE.md`, `docs/TELEGRAM_NATURAL_CHAT.md`, `docs/PERFORMANCE_OPTIMIZATION_REPORT.md`.
+- **Spend:** $0.00 — free-only policy unchanged.
+
 ### Live deployment — 2026-12-09 (Free-first cloud cutover)
 - **GitHub:** published `arifuzzaman-hredoy/Nexora-Personal-AI-Operating-System` (public, MIT, description + topics); pushed `main` through commits `6d70649`…`ca8f935`; removed the `Dev-nishi-sheikh` account from the GitHub CLI keyring.
 - **Vercel:** created `nexora-api` and `nexora-web` under `arifuzzaman-hredoy's projects`, set monorepo root directories (`apps/api`, `apps/web`), connected both to GitHub for automatic production deployments, and disabled SSO protection on the public apps.

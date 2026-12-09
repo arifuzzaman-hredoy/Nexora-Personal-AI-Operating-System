@@ -173,3 +173,24 @@ class TelegramLinkCode(Base, UUIDPrimaryKeyMixin):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+
+
+class TelegramProcessedUpdate(Base, UUIDPrimaryKeyMixin, TimestampMixin):
+    """Durable Telegram webhook update ledger (Phase 3.5 finalization).
+
+    Telegram retries deliver the same update_id; the durable ledger enforces
+    exactly-once processing semantics across restarts and instances. The unique
+    constraint on update_id is the source of truth for deduplication.
+    """
+
+    __tablename__ = "telegram_processed_updates"
+    __table_args__ = (
+        UniqueConstraint("update_id", name="uq_telegram_update_id"),
+        Index("ix_telegram_update_processed_at", "processed_at"),
+        {"schema": S},
+    )
+
+    update_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    processed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )

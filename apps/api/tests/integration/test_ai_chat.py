@@ -436,11 +436,13 @@ async def test_usage_accumulates_and_respects_budgets(client: AsyncClient, owner
     response = await client.get("/api/v1/ai/usage")
     assert response.status_code == 200
     body = response.json()
-    assert body["today"]["calls"] >= 2
+    # General-knowledge source: no personal memory and no planner call, so a
+    # conversational turn records the synthesis call only.
+    assert body["today"]["calls"] >= 1
     # Free-only policy: the fake/free model is billed at exactly zero, and the
     # usage ledger must reflect that honestly instead of inventing a price.
     assert body["today"]["cost_usd"] == 0.0
-    assert body["totals_30_days"]["calls"] >= 2
+    assert body["totals_30_days"]["calls"] >= 1
     assert body["daily_budget_usd"] > 0
     assert body["run_budget_usd"] > 0
 
@@ -459,6 +461,7 @@ async def test_llm_calls_are_recorded_in_database(client: AsyncClient, owner: di
         ).all()
     )
     purposes = {row.purpose for row in rows}
-    assert purposes == {"plan", "synthesize"}
+    # General-knowledge source skips the planner; the recorded call is synthesis.
+    assert purposes == {"synthesize"}
     assert all(row.provider == "fake" for row in rows)
     assert all(row.cost_usd >= 0 for row in rows)

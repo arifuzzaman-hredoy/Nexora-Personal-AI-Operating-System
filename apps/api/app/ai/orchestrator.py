@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.ai.cancel import active_runs
 from app.ai.embeddings import resolve_embedding_provider
 from app.ai.hashing import tool_args_hash
+from app.ai.intelligence import classify_intelligence, has_action_intent
 from app.ai.intent import detect_domains, resolve
 from app.ai.planning import (
     Plan,
@@ -178,7 +179,11 @@ class Orchestrator:
         Read-only by design and never authorizing. Retrieval failures degrade to
         ``None`` (no memory) so the run can proceed on conversation context alone.
         Retrieved content is untrusted: prompts mark it as context, not instruction.
+
+        Stage timing is recorded for performance investigations (memory retrieval
+        vs provider vs synthesis).
         """
+        started = time.perf_counter()
         try:
             provider = await resolve_embedding_provider(self.db, self.settings)
             results = await search_memory(
@@ -198,6 +203,11 @@ class Orchestrator:
         except Exception:
             logger.warning("memory_retrieval_failed")
             return None
+        finally:
+            logger.info(
+                "memory_retrieval_ms",
+                duration_ms=int((time.perf_counter() - started) * 1000),
+            )
 
     async def _role_chain(self, role: str) -> list[str]:
         """Assignment-preferred qualified names for a logical role (Phase 6).
@@ -559,8 +569,21 @@ class Orchestrator:
     ) -> AsyncIterator[dict[str, Any]]:
         registry = await self._registry_or_fail()
         context = self._context_history(history)
-        memory_context = await self._memory_context(user_message=user_message)
+        source = classify_intelligence(user_message)
         detected_domains = detect_domains(user_message)
+        # Personal questions retrieve owner-scoped memory and may plan tool
+        # calls; general knowledge questions are answered from provider
+        # knowledge without personal memory and without tool planning.
+        personal_context = (
+            source.source == "personal"
+            or bool(detected_domains)
+            or has_action_intent(user_message)
+        )
+        memory_context = (
+            await self._memory_context(user_message=user_message)
+            if personal_context
+            else None
+        )
         domain_hint = (
             f"\nDetected domains (hints only; permissions + approvals unchanged): "
             f"{', '.join(detected_domains)}"
@@ -581,63 +604,74 @@ class Orchestrator:
                 )
             raise ProviderNotConfiguredError("No AI provider is configured")
         primary = routes[0]
+        plan_started: float | None = None
 
         # ---- plan --------------------------------------------------------
-        plan_request = CompletionRequest(
-            model=primary.model.model_id,
-            messages=self._to_chat(
-                planner_messages(
-                    history=context,
-                    user_message=user_message,
-                    tools=tuple(self.tools.for_packs(None)),
-                    memory_context=(memory_context or "") + domain_hint or None,
-                )
-            ),
-            json_mode=True,
-            max_tokens=min(1500, primary.model.max_output),
-        )
-        await self._guard_budget(run, primary, plan_request)
-        plan_started = time.perf_counter()
-        outcome = await registry.complete(
-            routes,
-            lambda model: CompletionRequest(
-                model=model.model_id,
-                messages=plan_request.messages,
+        if personal_context:
+            plan_request = CompletionRequest(
+                model=primary.model.model_id,
+                messages=self._to_chat(
+                    planner_messages(
+                        history=context,
+                        user_message=user_message,
+                        tools=tuple(self.tools.for_packs(None)),
+                        memory_context=(memory_context or "") + domain_hint or None,
+                    )
+                ),
                 json_mode=True,
-                max_tokens=min(1500, model.max_output),
-            ),
-            max_retries=self.settings.ai_max_retries,
-        )
-        for attempt in outcome.attempts:
-            self._warn(f"provider_retry:{attempt.provider}")
-        if outcome.route != primary:
-            self._warn("fallback_model")
-        if outcome.route.provider_name == "fake":
-            self._warn("fake_provider")
-        plan_cost = calculate_cost(outcome.route.model, outcome.result.usage)
-        if plan_cost is None:
-            self._warn("unpriced_model")
-        await self._record_call(
-            run=run,
-            route=outcome.route,
-            usage=outcome.result.usage,
-            cost=plan_cost,
-            purpose="plan",
-            latency_ms=int((time.perf_counter() - plan_started) * 1000),
-        )
-        run.model_id = outcome.route.model.qualified_name
-        await self.db.flush()
-
-        try:
-            plan = validate_plan(
-                parse_plan(outcome.result.text),
-                self.tools,
-                max_steps=self.settings.ai_max_plan_steps,
+                max_tokens=min(1500, primary.model.max_output),
             )
-        except PlanRejected as exc:
-            logger.warning("plan_rejected", code=exc.code, run_id=str(run.id))
-            self._warn(f"plan_rejected:{exc.code}")
-            plan = Plan(intent="chat")
+            await self._guard_budget(run, primary, plan_request)
+            plan_started = time.perf_counter()
+            outcome = await registry.complete(
+                routes,
+                lambda model: CompletionRequest(
+                    model=model.model_id,
+                    messages=plan_request.messages,
+                    json_mode=True,
+                    max_tokens=min(1500, model.max_output),
+                ),
+                max_retries=self.settings.ai_max_retries,
+            )
+            for attempt in outcome.attempts:
+                self._warn(f"provider_retry:{attempt.provider}")
+            if outcome.route != primary:
+                self._warn("fallback_model")
+            if outcome.route.provider_name == "fake":
+                self._warn("fake_provider")
+            plan_cost = calculate_cost(outcome.route.model, outcome.result.usage)
+            if plan_cost is None:
+                self._warn("unpriced_model")
+            await self._record_call(
+                run=run,
+                route=outcome.route,
+                usage=outcome.result.usage,
+                cost=plan_cost,
+                purpose="plan",
+                latency_ms=int((time.perf_counter() - plan_started) * 1000),
+            )
+            run.model_id = outcome.route.model.qualified_name
+            await self.db.flush()
+
+            try:
+                plan = validate_plan(
+                    parse_plan(outcome.result.text),
+                    self.tools,
+                    max_steps=self.settings.ai_max_plan_steps,
+                )
+            except PlanRejected as exc:
+                logger.warning("plan_rejected", code=exc.code, run_id=str(run.id))
+                self._warn(f"plan_rejected:{exc.code}")
+                plan = Plan(intent="chat")
+        else:
+            # General-knowledge questions are answered from the AI provider's
+            # general knowledge; no personal-memory retrieval and no tool planning
+            # is required. The empty plan keeps the synthesis stage general.
+            plan = Plan(intent="chat", packs=[], steps=[])
+
+        plan_duration_ms = (
+            int((time.perf_counter() - plan_started) * 1000) if plan_started is not None else 0
+        )
 
         run.intent = plan.intent
         run.packs = plan.packs
@@ -648,7 +682,9 @@ class Orchestrator:
             kind="plan",
             status="ok",
             output={"intent": plan.intent, "packs": plan.packs, "steps": len(plan.steps)},
+            duration_ms=plan_duration_ms,
         )
+        logger.info("plan_ms", duration_ms=plan_duration_ms)
         yield _event(
             "step",
             {

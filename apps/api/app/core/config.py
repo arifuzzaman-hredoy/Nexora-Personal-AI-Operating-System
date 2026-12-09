@@ -54,6 +54,10 @@ class Settings(BaseSettings):
     # Serverless (Vercel) must not keep per-instance pools open; ``null`` uses
     # NullPool and lets the Neon pooler do the pooling.
     db_pool_mode: Literal["pool", "null"] = Field("pool", alias="DB_POOL_MODE")
+    # Slow-query instrumentation threshold (ms). Queries at/above this are
+    # logged (statement text only, never parameters) and counted. 0 disables
+    # slow-query logging; counters in /system/metrics still accumulate.
+    db_slow_query_ms: float = Field(500.0, alias="DB_SLOW_QUERY_MS", ge=0)
 
     # ---- ai guardrails ----
     ai_daily_budget_usd: float = Field(3.0, alias="AI_DAILY_BUDGET_USD", ge=0)

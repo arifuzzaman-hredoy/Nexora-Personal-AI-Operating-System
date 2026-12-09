@@ -26,6 +26,13 @@
   deployment is served without duplicating logic.
 - Telegram button approvals are intentionally web-only; the bot cannot approve
   high-risk actions.
+- **Natural chat (Mission #3 finalization):** normal text from a linked owner
+  routes to the master AI orchestrator without a `/chat` prefix. See
+  `docs/TELEGRAM_NATURAL_CHAT.md`.
+- **Durable idempotency:** processed `update_id` values are recorded in
+  `integrations.telegram_processed_updates` (unique constraint, migration
+  `0007_telegram_processed_updates`) inside the webhook transaction, so retries
+  cannot double-respond across restarts or instances.
 
 ## Live verification (Vercel production)
 

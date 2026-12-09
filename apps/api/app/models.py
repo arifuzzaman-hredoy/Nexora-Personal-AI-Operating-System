@@ -35,6 +35,7 @@ from app.modules.integrations.models import (
     IntegrationSyncRun,
     TelegramLink,
     TelegramLinkCode,
+    TelegramProcessedUpdate,
 )
 from app.modules.life.models import *  # noqa: F403 - register all life tables
 from app.modules.memory.models import (
@@ -98,6 +99,7 @@ __all__ = [  # noqa: RUF022
     "NotificationPreference",
     "TelegramLink",
     "TelegramLinkCode",
+    "TelegramProcessedUpdate",
     "ProactiveSuggestion",
     "ScheduledJob",
     "WorkflowApproval",

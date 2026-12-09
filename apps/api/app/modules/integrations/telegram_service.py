@@ -195,7 +195,39 @@ async def _say(
 async def handle_update(
     db: AsyncSession, *, settings: Any, update: dict[str, Any]
 ) -> dict[str, Any]:
-    """Process one Telegram webhook update (already secret-verified)."""
+    """Process one Telegram webhook update (already secret-verified).
+
+    Duplicate Telegram updates (retries / redelivered updates) are ignored via the
+    durable ``integrations.telegram_processed_updates`` ledger (unique ``update_id``
+    constraint), so a retry can never double-respond (duplicate AI replies or
+    notifications) — across restarts and instances. The ledger insert is flushed
+    into the caller's transaction before processing and committed by the webhook
+    handler on success; on failure the transaction rolls back and the update may be
+    retried.
+    """
+    update_id = update.get("update_id") if isinstance(update, dict) else None
+    if isinstance(update_id, int):
+        from sqlalchemy import select as _sa_select
+        from sqlalchemy.exc import IntegrityError
+
+        from app.modules.integrations.models import TelegramProcessedUpdate
+
+        seen = (
+            await db.execute(
+                _sa_select(TelegramProcessedUpdate).where(
+                    TelegramProcessedUpdate.update_id == update_id
+                )
+            )
+        ).scalar_one_or_none()
+        if seen is not None:
+            return {"ok": True, "ignored": True}
+        db.add(TelegramProcessedUpdate(update_id=update_id, processed_at=utcnow()))
+        try:
+            await db.flush()
+        except IntegrityError:
+            # Concurrent duplicate (same update_id) lost the insert race.
+            await db.rollback()
+            return {"ok": True, "ignored": True}
     message = update.get("message") or {}
     callback = update.get("callback_query") or {}
     sender = message.get("from") or callback.get("from") or {}
@@ -377,8 +409,28 @@ async def handle_update(
             db, settings=settings, user_id=user_id, chat_id=chat_id, text=answer[:4000]
         )
 
+    if command.startswith("/") and command not in {
+        "/help",
+        "/status",
+        "/pause",
+        "/resume",
+        "/tasks",
+        "/chat",
+    }:
+        # Unrecognized slash commands keep the helpful-command response.
+        return await _say(
+            db,
+            settings=settings,
+            user_id=user_id,
+            chat_id=chat_id,
+            text="Unknown command. Send /help.",
+        )
+
+    # Default: any other text is a normal conversation handled by the master
+    # AI orchestrator (no "/chat" prefix required).
+    answer = await _run_chat(db, settings=settings, user_id=user_id, prompt=text)
     return await _say(
-        db, settings=settings, user_id=user_id, chat_id=chat_id, text="Unknown command. Send /help."
+        db, settings=settings, user_id=user_id, chat_id=chat_id, text=answer[:4000]
     )
 
 
