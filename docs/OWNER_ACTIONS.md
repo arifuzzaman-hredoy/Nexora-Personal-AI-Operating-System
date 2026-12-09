@@ -60,3 +60,14 @@ Then change your owner password (Settings → Security) and delete
 3. Redeploy (push or “Redeploy” in dashboard). Verify: a due test job
    executes once, appears in execution history, notifications deliver.
 4. Rollback: set `false` + redeploy. No data loss (jobs/history persist).
+
+## 8. Settings & voice checks (from real-world testing, 2026-12-09)
+
+- **Timezone:** production settings currently show `timezone=UTC`. Set it to
+  `Asia/Dhaka` in **Settings** so deadlines/reminders display in your local
+  time (values are stored as instants; this only changes interpretation).
+- **Voice (browser):** open Chat in a real browser → set Voice language
+  (Auto/Bangla/English) → tap 🎤, allow microphone when prompted, speak,
+  tap again to stop; enable “Speak replies” and interrupt it once to confirm
+  cancellation. Server voice endpoints currently return honest 503
+  (no verified server provider) — browser voice is the working path.
