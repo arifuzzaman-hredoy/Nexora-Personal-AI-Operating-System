@@ -1,0 +1,19 @@
+# Runtime dependencies for the Vercel Python (FastAPI) build.
+# Keep in sync with [project].dependencies in pyproject.toml; dev-only tools
+# (pytest/ruff/mypy) are intentionally excluded.
+fastapi==0.165.2
+uvicorn[standard]==0.56.0
+sqlalchemy[asyncio]==2.1.10
+alembic==1.20.1
+psycopg[binary,pool]==3.3.9
+pydantic==2.14.4
+pydantic-settings>=2.6,<3
+python-multipart>=0.0.20,<1
+pgvector==0.5.1
+argon2-cffi==25.1.0
+cryptography>=43,<50
+structlog==26.1.0
+email-validator>=2.2,<3
+httpx>=0.28,<1
+pypdf>=5,<7
+python-docx>=1.1,<2
