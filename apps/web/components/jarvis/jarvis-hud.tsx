@@ -97,6 +97,27 @@ function proposalTone(risk: string): "danger" | "warn" | "neutral" {
   return "neutral";
 }
 
+/** Percent readout driven straight from the level ref (no re-renders). */
+function HudLevelPercent({ levelRef }: { levelRef: { current: number } }) {
+  const spanRef = useRef<HTMLSpanElement | null>(null);
+  useEffect(() => {
+    let raf = 0;
+    const tick = () => {
+      if (spanRef.current) {
+        spanRef.current.textContent = `${Math.round(clampAudioLevel(levelRef.current) * 100)}%`;
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [levelRef]);
+  return (
+    <span ref={spanRef} className="font-mono text-[10px] text-muted">
+      {Math.round(clampAudioLevel(levelRef.current) * 100)}%
+    </span>
+  );
+}
+
 export function JarvisHud({
   mode,
   initialAutonomyPaused,
@@ -119,7 +140,10 @@ export function JarvisHud({
 
   const [logEntries, setLogEntries] = useState<JarvisLogEntry[]>([]);
   const [voiceState, setVoiceState] = useState<VoiceState>("idle");
-  const [voiceLevel, setVoiceLevel] = useState(0);
+  // Audio level lives in a ref, NOT state: the analyser fires per frame and
+  // setState here re-rendered the entire HUD tree (canvas, logs, cards) at
+  // display rate. The canvas and the % readout below read this ref directly.
+  const voiceLevelRef = useRef(0);
   const [liveTranscript, setLiveTranscript] = useState("");
   const [interruptToken, setInterruptToken] = useState(0);
   const [stopSignal, setStopSignal] = useState(0);
@@ -230,7 +254,7 @@ export function JarvisHud({
   }
 
   function handleAudioLevel(level: number): void {
-    setVoiceLevel(clampAudioLevel(level));
+    voiceLevelRef.current = clampAudioLevel(level);
   }
 
   async function streamReply(raw: string, source: "voice" | "agent" | "prompt"): Promise<void> {
@@ -474,7 +498,7 @@ export function JarvisHud({
     setInterruptToken((token) => token + 1);
     setVoiceState("idle");
     voiceStateRef.current = "idle";
-    setVoiceLevel(0);
+    voiceLevelRef.current = 0;
     setLiveTranscript("");
     abortRef.current?.abort();
     appendLog("system", "TERMINATE engaged: voice and streaming stopped.");
@@ -602,7 +626,7 @@ export function JarvisHud({
       </header>
 
       <JarvisHudCanvas
-        audioLevel={voiceLevel}
+        audioLevelRef={voiceLevelRef}
         voiceState={voiceState}
         visualMode={visualMode}
         onVisualModeChange={changeVisualMode}
@@ -775,7 +799,7 @@ export function JarvisHud({
               >
                 {voiceStateLabel(voiceState)}
               </Badge>
-              <span className="font-mono text-[10px] text-muted">{Math.round(voiceLevel * 100)}%</span>
+              <HudLevelPercent levelRef={voiceLevelRef} />
             </div>
           </header>
 

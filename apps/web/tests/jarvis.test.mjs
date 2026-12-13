@@ -193,7 +193,7 @@ test("Jarvis HUD canvas renders a headless-safe status frame", async () => {
     "../components/jarvis/jarvis-hud-canvas.tsx",
   );
   const baseProps = {
-    audioLevel: 0.45,
+    audioLevelRef: { current: 0.45 },
     voiceState: "listening",
     visualMode: "orb",
     onVisualModeChange: () => {},
@@ -217,10 +217,20 @@ test("Jarvis HUD canvas renders a headless-safe status frame", async () => {
   assert.match(active, /45%/);
   assert.doesNotMatch(active, /TERMINATED/);
 
+  // Perf audit: audio level must travel by ref, never by React state, or
+  // every analyser tick re-renders the whole HUD tree.
+  const hudSource = read("components/jarvis/jarvis-hud.tsx");
+  assert.match(hudSource, /voiceLevelRef/);
+  assert.match(hudSource, /audioLevelRef=\{voiceLevelRef\}/);
+  assert.doesNotMatch(hudSource, /setVoiceLevel/);
+  const canvasSource = read("components/jarvis/jarvis-hud-canvas.tsx");
+  assert.match(canvasSource, /audioLevelRef/);
+  assert.doesNotMatch(canvasSource, /audioLevel=/);
+
   const paused = renderToStaticMarkup(
     React.createElement(JarvisHudCanvas, {
       ...baseProps,
-      audioLevel: 0,
+      audioLevelRef: { current: 0 },
       voiceState: "idle",
       autonomyPaused: true,
       terminated: true,

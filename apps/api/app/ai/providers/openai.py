@@ -107,7 +107,7 @@ class OpenAIProvider(Provider):
     def _client(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(
             base_url=self._base_url,
-            timeout=httpx.Timeout(self._timeout, connect=10.0),
+            timeout=httpx.Timeout(self._timeout, connect=5.0),
             transport=self._transport,
         )
 

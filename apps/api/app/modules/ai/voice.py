@@ -207,7 +207,7 @@ async def transcribe(
     if key:
         import httpx
 
-        async with httpx.AsyncClient(timeout=60) as client:
+        async with httpx.AsyncClient(timeout=30) as client:
             files = {"file": (filename, audio)}
             data: dict[str, str] = {"model": "whisper-large-v3-turbo"}
             if stt_language:
@@ -253,8 +253,11 @@ async def _edge_tts_synthesize(text: str, voice: str) -> bytes:
     import edge_tts
 
     audio = bytearray()
-    async with asyncio.timeout(60):
-        communicate = edge_tts.Communicate(text, voice, receive_timeout=45)
+    # Tight, length-scaled budget: short replies should fail over to the Groq
+    # fallback in seconds, not hang for a minute on one stalled provider.
+    budget = min(30.0, max(12.0, 8.0 + len(text) / 150.0))
+    async with asyncio.timeout(budget):
+        communicate = edge_tts.Communicate(text, voice, receive_timeout=20)
         async for chunk in communicate.stream():
             if chunk.get("type") != "audio":
                 continue
@@ -269,7 +272,7 @@ async def _edge_tts_synthesize(text: str, voice: str) -> bytes:
 async def _groq_tts(*, key: str, text: str, voice: str) -> bytes:
     import httpx
 
-    async with httpx.AsyncClient(timeout=60) as client:
+    async with httpx.AsyncClient(timeout=20) as client:
         resp = await client.post(
             "https://api.groq.com/openai/v1/audio/speech",
             headers={"authorization": f"Bearer {key}", "content-type": "application/json"},

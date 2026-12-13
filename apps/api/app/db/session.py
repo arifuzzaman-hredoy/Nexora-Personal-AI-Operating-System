@@ -161,7 +161,10 @@ def build_engine(settings: Settings) -> AsyncEngine:
             settings.effective_database_url,
             pool_size=settings.db_pool_size,
             max_overflow=settings.db_max_overflow,
-            pool_recycle=1800,
+            # Recycle well inside the Neon pooler's idle lifetime so a stale
+            # server-side-closed socket is never handed to a request
+            # (pool_pre_ping already guards, this keeps churn low).
+            pool_recycle=300,
             **common,
         )
     _attach_perf_listeners(engine, settings)

@@ -49,7 +49,7 @@ class Settings(BaseSettings):
     # reprs and error payloads.
     neon_database_url: SecretStr | None = Field(None, alias="NEON_DATABASE_URL")
     database_primary: Literal["local", "neon"] = Field("local", alias="DATABASE_PRIMARY")
-    db_pool_size: int = 5
+    db_pool_size: int = 3
     db_max_overflow: int = 5
     # Serverless (Vercel) must not keep per-instance pools open; ``null`` uses
     # NullPool and lets the Neon pooler do the pooling.
@@ -67,7 +67,7 @@ class Settings(BaseSettings):
     )
     ai_provider_mode: Literal["auto", "fake", "live"] = Field("auto", alias="AI_PROVIDER_MODE")
     ai_request_timeout_seconds: float = Field(
-        60.0, alias="AI_REQUEST_TIMEOUT_SECONDS", ge=5, le=300
+        35.0, alias="AI_REQUEST_TIMEOUT_SECONDS", ge=5, le=300
     )
     ai_max_retries: int = Field(2, alias="AI_MAX_RETRIES", ge=0, le=5)
     ai_messages_token_budget: int = Field(6000, alias="AI_MESSAGES_TOKEN_BUDGET", ge=500)

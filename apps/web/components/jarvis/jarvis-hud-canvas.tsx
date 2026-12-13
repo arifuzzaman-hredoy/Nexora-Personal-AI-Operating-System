@@ -13,7 +13,10 @@ import {
 import { voiceStateLabel, type VoiceState } from "@/lib/voice";
 
 type JarvisHudCanvasProps = {
-  audioLevel: number;
+  // Ref (not state): the analyser updates it per frame without re-rendering
+  // the HUD tree. The canvas draw loops and the level readout read it
+  // directly; SSR initialises the readout text from the ref's first value.
+  audioLevelRef: { current: number };
   voiceState: VoiceState;
   visualMode: JarvisVisualMode;
   onVisualModeChange: (mode: JarvisVisualMode) => void;
@@ -36,8 +39,10 @@ function webglAvailable(): boolean {
   }
 }
 
+const LEVEL_THRESHOLDS = [0.18, 0.36, 0.54, 0.72, 0.9] as const;
+
 export function JarvisHudCanvas({
-  audioLevel,
+  audioLevelRef,
   voiceState,
   visualMode,
   onVisualModeChange,
@@ -48,13 +53,32 @@ export function JarvisHudCanvas({
 }: JarvisHudCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const fallbackCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const levelRef = useRef(clampAudioLevel(audioLevel));
   const stateRef = useRef<VoiceState>(voiceState);
+  const levelTextRef = useRef<HTMLSpanElement | null>(null);
+  const levelSrRef = useRef<HTMLSpanElement | null>(null);
+  const barRefs = useRef<Array<HTMLSpanElement | null>>([]);
   const [fallback, setFallback] = useState(false);
 
+  // Level readout updates the DOM directly from the ref — no React state,
+  // so a 60fps analyser tick never re-renders this (or the parent HUD) tree.
   useEffect(() => {
-    levelRef.current = clampAudioLevel(audioLevel);
-  }, [audioLevel]);
+    let raf = 0;
+    const tick = () => {
+      const level = clampAudioLevel(audioLevelRef.current);
+      const pct = Math.round(level * 100);
+      if (levelTextRef.current) levelTextRef.current.textContent = `${pct}%`;
+      if (levelSrRef.current) levelSrRef.current.textContent = `${pct}`;
+      barRefs.current.forEach((el, index) => {
+        const threshold = LEVEL_THRESHOLDS[index] ?? 0;
+        if (el) {
+          el.style.backgroundColor = level >= threshold ? "#54f1ca" : "#173b37";
+        }
+      });
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [audioLevelRef]);
 
   useEffect(() => {
     stateRef.current = voiceState;
@@ -278,7 +302,7 @@ export function JarvisHudCanvas({
         if (disposed || !renderer) return;
         frame = requestAnimationFrame(animate);
         const elapsed = (performance.now() - clockStart) / 1000;
-        const level = levelRef.current;
+        const level = clampAudioLevel(audioLevelRef.current);
         const state = stateRef.current;
         const speaking = state === "speaking";
         const listening = state === "listening";
@@ -393,7 +417,7 @@ export function JarvisHudCanvas({
       frame = requestAnimationFrame(draw);
       if (!width || !height) resize();
       const elapsed = (performance.now() - start) / 1000;
-      const level = levelRef.current;
+      const level = clampAudioLevel(audioLevelRef.current);
       const state = stateRef.current;
       const pulse = orbPulseMultiplier(level, state, elapsed);
       const primary =
@@ -497,7 +521,7 @@ export function JarvisHudCanvas({
   }, [fallback, visualMode]);
 
   const status = hudStatusLabel(terminated, autonomyPaused);
-  const levelPct = Math.round(clampAudioLevel(audioLevel) * 100);
+  const initialLevelPct = Math.round(clampAudioLevel(audioLevelRef.current) * 100);
 
   return (
     <section
@@ -555,16 +579,17 @@ export function JarvisHudCanvas({
         <div className="pointer-events-none absolute left-3 top-3 font-mono text-[10px] uppercase tracking-[0.24em] text-[#8fe8d4]">
           <span className="mb-1 block text-[#54f1ca]">● {status}</span>
           <span className="block text-[#608f89]">
-            {visualModeLabel(visualMode)} · {voiceStateLabel(voiceState)} · {levelPct}%
+            {visualModeLabel(visualMode)} · {voiceStateLabel(voiceState)} · <span ref={levelTextRef}>{initialLevelPct}%</span>
           </span>
         </div>
         <div className="pointer-events-none absolute bottom-3 right-3 flex items-end gap-1" aria-hidden="true">
-          {[0.18, 0.36, 0.54, 0.72, 0.9].map((threshold) => (
+          {LEVEL_THRESHOLDS.map((threshold, index) => (
             <span
               key={threshold}
-              className={`w-1.5 rounded-sm transition-all ${
-                audioLevel >= threshold ? "bg-[#54f1ca]" : "bg-[#173b37]"
-              }`}
+              ref={(el) => {
+                barRefs.current[index] = el;
+              }}
+              className="w-1.5 rounded-sm bg-[#173b37] transition-colors"
               style={{ height: `${8 + threshold * 28}px` }}
             />
           ))}
@@ -575,7 +600,8 @@ export function JarvisHudCanvas({
           </span>
         ) : null}
         <span className="sr-only">
-          Audio level {levelPct} percent. Voice state {voiceStateLabel(voiceState)}.
+          Audio level <span ref={levelSrRef}>{initialLevelPct}</span> percent. Voice state{" "}
+          {voiceStateLabel(voiceState)}.
         </span>
       </div>
 

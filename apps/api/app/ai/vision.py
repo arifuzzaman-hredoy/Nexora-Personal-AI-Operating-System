@@ -20,6 +20,7 @@ Privacy and cost invariants enforced here:
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import re
@@ -46,6 +47,13 @@ logger = get_logger("nexora.ai.vision")
 MAX_IMAGE_BYTES = 4 * 1024 * 1024
 DEFAULT_PROMPT = "Describe what you see and help the user."
 FAKE_MODEL_ID = "nexora-fake-vision-1"
+
+# Hard latency budgets (audit fix): a hung/rate-limited free provider must
+# never stall the Jarvis UI for minutes of sequential 60s attempts. Bounds
+# are module constants so tests can shrink them.
+_REGISTRY_BUDGET_SECONDS = 35.0
+_CURATED_ATTEMPT_TIMEOUT_SECONDS = 15.0
+_CURATED_TOTAL_BUDGET_SECONDS = 45.0
 
 VisionSource = Literal["camera", "screen"]
 VisionLanguage = Literal["auto", "bn-BD", "en-US"]
@@ -263,7 +271,12 @@ async def _try_curated_free(
     language: str,
     image: ParsedImage,
 ) -> VisionOutcome | None:
+    deadline = time.monotonic() + _CURATED_TOTAL_BUDGET_SECONDS
     for provider_name, model_id in _CURATED_FREE_VISION:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            logger.warning("vision_curated_budget_exhausted")
+            break
         api_key = settings.provider_env_key(provider_name)
         builder = COMPAT_BUILDERS.get(provider_name)
         if not api_key or builder is None:
@@ -273,9 +286,17 @@ async def _try_curated_free(
         )
         started = time.perf_counter()
         try:
-            result = await provider.complete(
-                _build_request(model_id, prompt=prompt, language=language, image=image)
+            result = await asyncio.wait_for(
+                provider.complete(
+                    _build_request(
+                        model_id, prompt=prompt, language=language, image=image
+                    )
+                ),
+                timeout=min(_CURATED_ATTEMPT_TIMEOUT_SECONDS, remaining),
             )
+        except TimeoutError:
+            logger.warning("vision_curated_timeout", provider=provider_name)
+            continue
         except ProviderError as exc:
             logger.warning(
                 "vision_curated_failed", provider=provider_name, error_code=exc.code
@@ -335,9 +356,16 @@ async def analyze_image(
             latency_ms=0,
         )
 
-    outcome = await _try_registry_routes(
-        db, settings, prompt=clean_prompt, language=language, image=image
-    )
+    try:
+        outcome = await asyncio.wait_for(
+            _try_registry_routes(
+                db, settings, prompt=clean_prompt, language=language, image=image
+            ),
+            timeout=_REGISTRY_BUDGET_SECONDS,
+        )
+    except TimeoutError:
+        logger.warning("vision_registry_timeout")
+        outcome = None
     if outcome is None:
         outcome = await _try_curated_free(
             settings, prompt=clean_prompt, language=language, image=image

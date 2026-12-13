@@ -1,4 +1,5 @@
 import { cookies } from "next/headers";
+import { cache } from "react";
 
 import type {
   AIProviderRecord,
@@ -20,12 +21,17 @@ type ServerResult<T> =
   | { data: T | null; reachable: true }
   | { data: null; reachable: false };
 
+/** Server-side API deadline: fail fast instead of hanging a page render
+ *  on a cold/slow backend (the layout shows its unreachable state instead). */
+const SERVER_FETCH_TIMEOUT_MS = 15_000;
+
 export async function serverGet<T>(path: string): Promise<ServerResult<T>> {
   const cookieStore = await cookies();
   try {
     const response = await fetch(`${SERVER_API_URL}${path}`, {
       headers: { cookie: cookieStore.toString(), accept: "application/json" },
       cache: "no-store",
+      signal: AbortSignal.timeout(SERVER_FETCH_TIMEOUT_MS),
     });
     if (!response.ok) {
       return { data: null, reachable: true };
@@ -36,7 +42,12 @@ export async function serverGet<T>(path: string): Promise<ServerResult<T>> {
   }
 }
 
-export const getServerSession = () => serverGet<SessionResponse>("/api/v1/auth/session");
+// cache(): layout + page in the same request share ONE session fetch
+// instead of a sequential duplicate round-trip to the API.
+export const getServerSession = cache(
+  (): Promise<ServerResult<SessionResponse>> =>
+    serverGet<SessionResponse>("/api/v1/auth/session"),
+);
 export const getServerHealth = () => serverGet<HealthResponse>("/api/v1/system/health");
 export const getServerSettings = () => serverGet<SettingsResponse>("/api/v1/settings");
 export const getServerSessions = () => serverGet<import("./types").SessionInfo[]>("/api/v1/auth/sessions");

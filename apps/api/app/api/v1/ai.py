@@ -682,8 +682,13 @@ async def update_model(
 
 @router.get("/ai/tools", response_model=list[ToolOut])
 async def list_tools(db: DbSession, user: CurrentUser) -> list[ToolOut]:
-    await tool_registry.sync_catalog(db)
-    await db.commit()
+    # sync_catalog only inserts missing rows; avoid a write transaction on
+    # this hot read path when the catalogue is already complete.
+    created = await tool_registry.sync_catalog(db)
+    if created:
+        await db.commit()
+    else:
+        await db.rollback()
     rows = {
         row.name: row
         for row in (await db.scalars(select(ToolDefinition).order_by(ToolDefinition.name))).all()
