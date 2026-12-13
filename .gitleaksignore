@@ -1,0 +1,4 @@
+# Synthetic false positives: test idempotency literals and documentation prose, not credentials.
+420cdd0a5295c4b31be8d67d054d84272d5469e3:apps/api/tests/integration/test_computer_agent.py:generic-api-key:708
+420cdd0a5295c4b31be8d67d054d84272d5469e3:apps/api/tests/integration/test_computer_agent.py:generic-api-key:718
+420cdd0a5295c4b31be8d67d054d84272d5469e3:docs/MISSION_26_SECURITY_FINAL_AUDIT.md:generic-api-key:69
