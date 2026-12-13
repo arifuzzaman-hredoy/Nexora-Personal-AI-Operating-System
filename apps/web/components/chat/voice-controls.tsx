@@ -3,6 +3,22 @@
 import { useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
+import { API_URL, apiFetch } from "@/lib/api";
+import { getCsrfToken } from "@/lib/client";
+import {
+  normalizeVoiceEngine,
+  normalizeVoiceGender,
+  normalizeVoiceLanguage,
+  pickVoiceEngine,
+  resolveServerLanguage,
+  speechRecognitionLanguage,
+  toSpeechText,
+  voiceStateLabel,
+  type VoiceEngine,
+  type VoiceGender,
+  type VoiceLanguage,
+  type VoiceState,
+} from "@/lib/voice";
 
 /** Minimal typings for the (still prefixed in some browsers) SpeechRecognition API. */
 type RecognitionResultItem = { transcript: string };
@@ -21,6 +37,33 @@ type RecognitionLike = {
 };
 type RecognitionCtor = new () => RecognitionLike;
 
+type AudioContextCtor = new () => AudioContext;
+
+type VoiceStatus = {
+  edge_tts_available?: boolean;
+  local_whisper_installed?: boolean;
+  groq_configured?: boolean;
+  supported_languages?: string[];
+};
+
+export type VoiceControlsProps = {
+  onTranscript: (text: string) => void;
+  onWakeCommand?: (text: string) => void;
+  /** Conversation mode: auto-send a finished transcript without review. */
+  onVoiceSend?: (text: string) => void;
+  /** Called when STOP is pressed while a chat run is streaming. */
+  onStop?: () => void;
+  /** Normalized 0..1 playback/recording amplitude for the Step 3 HUD. */
+  onAudioLevel?: (level: number) => void;
+  /** idle | listening | thinking | speaking, mirrored to the HUD. */
+  onVoiceState?: (state: VoiceState) => void;
+  /** Increment when the owner types or sends, to interrupt speech instantly. */
+  interruptToken?: number;
+  lastReply: string | null;
+  streaming?: boolean;
+  disabled?: boolean;
+};
+
 function getRecognitionCtor(): RecognitionCtor | null {
   if (typeof window === "undefined") return null;
   const w = window as unknown as Record<string, unknown>;
@@ -28,60 +71,195 @@ function getRecognitionCtor(): RecognitionCtor | null {
   return typeof ctor === "function" ? (ctor as RecognitionCtor) : null;
 }
 
+function getAudioContextCtor(): AudioContextCtor | null {
+  if (typeof window === "undefined") return null;
+  const w = window as unknown as {
+    AudioContext?: AudioContextCtor;
+    webkitAudioContext?: AudioContextCtor;
+  };
+  const ctor = w.AudioContext ?? w.webkitAudioContext;
+  return typeof ctor === "function" ? ctor : null;
+}
+
+function readStored(key: string, fallback: string): string {
+  if (typeof window === "undefined") return fallback;
+  try {
+    return window.localStorage.getItem(key) || fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function store(key: string, value: string): void {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    /* storage unavailable (private mode) — setting applies to this session */
+  }
+}
+
+function hasServerRecordingSupport(): boolean {
+  if (typeof window === "undefined") return false;
+  if (typeof MediaRecorder === "undefined") return false;
+  return Boolean(
+    navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === "function",
+  );
+}
+
 /**
- * Voice controls for chat (Phase 6).
- * - Mic starts ONLY on an explicit click (consent), shows a clear recording
- *   indicator, and stops on click/end. Audio is processed by the browser's
- *   speech engine; the transcript lands in the draft for review — nothing is
- *   sent automatically, and approvals/permissions are identical to typing.
- * - "Speak replies" uses speechSynthesis on the finished assistant text and
- *   can be interrupted (Stop speaking / sending a new message cancels it).
+ * Voice controls for chat (Phase 6 + Step 2).
+ *
+ * - Server voice: MediaRecorder → `/api/v1/voice/transcribe`, replies spoken
+ *   with free Edge neural TTS via `/api/v1/voice/synthesize`.
+ * - Browser voice: instant Web Speech fallback when the server has no STT key.
+ * - VOICE / AGENT mode: listen → auto-send → stream reply → natural speech →
+ *   resume listening, until STOP or the owner types/sends.
+ * - Playback is analysed for the Step 3 3D HUD (`onAudioLevel`) and can be
+ *   interrupted instantly; approvals/permissions are identical to typing.
+ * - Nothing records in the background: every microphone pass is an explicit
+ *   click or an explicitly armed conversation/wake mode with a visible bar.
  */
 export function VoiceControls({
   onTranscript,
   onWakeCommand,
+  onVoiceSend,
+  onStop,
+  onAudioLevel,
+  onVoiceState,
+  interruptToken,
   lastReply,
-  disabled,
-}: {
-  onTranscript: (text: string) => void;
-  onWakeCommand?: (text: string) => void;
-  lastReply: string | null;
-  disabled?: boolean;
-}) {
+  streaming = false,
+  disabled = false,
+}: VoiceControlsProps) {
   const recognitionRef = useRef<RecognitionLike | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
+  const audioContextRef = useRef<AudioContext | null>(null);
+  const playbackSourceRef = useRef<AudioBufferSourceNode | null>(null);
+  const recordGraphRef = useRef<{
+    source: MediaStreamAudioSourceNode;
+    analyser: AnalyserNode;
+    sink: GainNode;
+  } | null>(null);
+  const recordRafRef = useRef<number | null>(null);
+  const meterRafRef = useRef<number | null>(null);
+  const pulseTimerRef = useRef<number | null>(null);
+  const wakeTimerRef = useRef<number | null>(null);
+  const restartTimerRef = useRef<number | null>(null);
+  const thinkingTimerRef = useRef<number | null>(null);
+  const maxRecordTimerRef = useRef<number | null>(null);
+  const lastVoiceAtRef = useRef(0);
+  const recordStartedAtRef = useRef(0);
+  const heardSpeechRef = useRef(false);
+  const discardRecordingRef = useRef(false);
+  const startingServerRef = useRef(false);
+  const wantsListeningRef = useRef(false);
+  const convModeRef = useRef(false);  const wakeModeRef = useRef(false);
+  const voiceStateRef = useRef<VoiceState>("idle");
+  const turnBaselineRef = useRef<string | null>(null);
+  const lastInterruptRef = useRef<number | undefined>(undefined);
+  const playbackTokenRef = useRef(0);
+  const lastLevelAtRef = useRef(0);
+  const engineRef = useRef<VoiceEngine>("auto");
+  const voiceLangRef = useRef<VoiceLanguage>("auto");
+  const voiceGenderRef = useRef<VoiceGender>("female");
+  const serverSttRef = useRef(false);
+  const serverTtsRef = useRef(false);
+  const streamingRef = useRef(streaming);
+  const disabledRef = useRef(disabled);
+  const lastReplyRef = useRef(lastReply);
+
+  const callbacksRef = useRef({
+    onTranscript,
+    onWakeCommand,
+    onVoiceSend,
+    onStop,
+    onAudioLevel,
+    onVoiceState,
+  });
+
   const [supported] = useState(() => getRecognitionCtor() !== null);
   const [listening, setListening] = useState(false);
   const [speakEnabled, setSpeakEnabled] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
-  const [voiceLang, setVoiceLang] = useState<string>(() => {
-    if (typeof window === "undefined") return "auto";
-    try {
-      return window.localStorage.getItem("nexora-voice-lang") || "auto";
-    } catch {
-      return "auto";
-    }
-  });
-  const spokenRef = useRef<string | null>(null);
+  const [voiceLang, setVoiceLang] = useState<VoiceLanguage>(() =>
+    normalizeVoiceLanguage(readStored("nexora-voice-lang", "auto")),
+  );
+  const [voiceGender, setVoiceGender] = useState<VoiceGender>(() =>
+    normalizeVoiceGender(readStored("nexora-voice-gender", "female")),
+  );
+  const [engine, setEngine] = useState<VoiceEngine>(() =>
+    normalizeVoiceEngine(readStored("nexora-voice-engine", "auto")),
+  );
+  const [conversationMode, setConversationMode] = useState(false);
+  const [voiceState, setVoiceState] = useState<VoiceState>("idle");
+  const [liveTranscript, setLiveTranscript] = useState("");
   const [wakeMode, setWakeMode] = useState(false);
   const [wakeListening, setWakeListening] = useState(false);
-  const [wakePhrase, setWakePhrase] = useState<string>(() => {
-    if (typeof window === "undefined") return "hey nexora";
-    try {
-      return window.localStorage.getItem("nexora-wake-phrase") || "hey nexora";
-    } catch {
-      return "hey nexora";
-    }
+  const [wakePhrase, setWakePhrase] = useState<string>(() =>
+    readStored("nexora-wake-phrase", "hey nexora"),
+  );
+  const [serverStatus, setServerStatus] = useState<VoiceStatus | null>(null);
+  const [serverSttOverride, setServerSttOverride] = useState<boolean | null>(null);
+  const [serverTtsOverride, setServerTtsOverride] = useState<boolean | null>(null);
+  const spokenRef = useRef<string | null>(null);
+
+  const serverSttAvailable =
+    serverSttOverride ??
+    Boolean(serverStatus?.local_whisper_installed || serverStatus?.groq_configured);
+  const serverTtsAvailable =
+    serverTtsOverride ??
+    Boolean(serverStatus?.edge_tts_available || serverStatus?.groq_configured);
+
+  // Keep refs in sync so async audio callbacks never read stale props.
+  useEffect(() => {
+    callbacksRef.current = {
+      onTranscript,
+      onWakeCommand,
+      onVoiceSend,
+      onStop,
+      onAudioLevel,
+      onVoiceState,
+    };
   });
-  const wakeModeRef = useRef(false);
-  const wakePhraseRef = useRef(wakePhrase);
-  const wakeTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    streamingRef.current = streaming;
+    disabledRef.current = disabled;
+    lastReplyRef.current = lastReply;
+  }, [streaming, disabled, lastReply]);
+  useEffect(() => {
+    engineRef.current = engine;
+  }, [engine]);
+  useEffect(() => {
+    voiceLangRef.current = voiceLang;
+    voiceGenderRef.current = voiceGender;
+  }, [voiceLang, voiceGender]);
+  useEffect(() => {
+    serverSttRef.current = serverSttAvailable;
+    serverTtsRef.current = serverTtsAvailable;
+  }, [serverSttAvailable, serverTtsAvailable]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const status = await apiFetch<VoiceStatus>("/api/v1/voice/status");
+        if (!cancelled) setServerStatus(status);
+      } catch {
+        // Browser Web Speech remains the instant fallback.
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     wakeModeRef.current = wakeMode;
   }, [wakeMode]);
 
   useEffect(() => {
-    wakePhraseRef.current = wakePhrase;
     try {
       window.localStorage.setItem("nexora-wake-phrase", wakePhrase);
     } catch {
@@ -89,55 +267,811 @@ export function VoiceControls({
     }
   }, [wakePhrase]);
 
-  function resolveLang(): string {
-    if (voiceLang === "bn-BD" || voiceLang === "en-US") return voiceLang;
-    return typeof navigator !== "undefined" ? navigator.language || "en-US" : "en-US";
+  useEffect(() => {
+    return () => {
+      convModeRef.current = false;
+      wantsListeningRef.current = false;
+      wakeModeRef.current = false;
+      if (typeof window === "undefined") return;
+      releaseVoiceResources();
+      const ctx = audioContextRef.current;
+      audioContextRef.current = null;
+      if (ctx) void ctx.close().catch(() => undefined);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Typing or sending always interrupts speech immediately.
+  useEffect(() => {
+    if (interruptToken === undefined) return;
+    if (lastInterruptRef.current === undefined) {
+      lastInterruptRef.current = interruptToken;
+      return;
+    }
+    if (interruptToken === lastInterruptRef.current) return;
+    lastInterruptRef.current = interruptToken;
+    if (!convModeRef.current && voiceStateRef.current === "idle") return;
+    stopEverything();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [interruptToken]);
+
+  // Non-conversation "speak replies": use natural server TTS when available.
+  useEffect(() => {
+    if (!speakEnabled || conversationMode || !lastReply || streaming) return;
+    if (spokenRef.current === lastReply) return;
+    spokenRef.current = lastReply;
+    void speakReply(lastReply);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lastReply, speakEnabled, conversationMode, streaming]);
+
+  // Conversation loop: reply finished streaming → speak → resume listening.
+  useEffect(() => {
+    if (!conversationMode || voiceState !== "thinking" || streaming) return;
+    const reply = lastReply;
+    if (!reply || reply === turnBaselineRef.current) return;
+    clearThinkingWatchdog();
+    void speakReply(reply);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [conversationMode, lastReply, streaming, voiceState]);
+
+  function emitLevel(level: number, force = false): void {
+    const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+    if (!force && now - lastLevelAtRef.current < 80) return;
+    lastLevelAtRef.current = now;
+    callbacksRef.current.onAudioLevel?.(Math.max(0, Math.min(1, level)));
   }
 
-  function changeVoiceLang(next: string) {
-    setVoiceLang(next);
-    try {
-      window.localStorage.setItem("nexora-voice-lang", next);
-    } catch {
-      /* storage unavailable (private mode) — setting applies to this session */
+  function updateVoiceState(next: VoiceState): void {
+    voiceStateRef.current = next;
+    setVoiceState(next);
+    callbacksRef.current.onVoiceState?.(next);
+  }
+
+  function clearThinkingWatchdog(): void {
+    if (thinkingTimerRef.current !== null) {
+      window.clearTimeout(thinkingTimerRef.current);
+      thinkingTimerRef.current = null;
     }
   }
 
-  useEffect(() => {
-    return () => {
-      if (wakeTimerRef.current !== null) window.clearTimeout(wakeTimerRef.current);
+  function startThinkingWatchdog(): void {
+    clearThinkingWatchdog();
+    thinkingTimerRef.current = window.setTimeout(() => {
+      thinkingTimerRef.current = null;
+      if (voiceStateRef.current !== "thinking") return;
+      setVoiceError("The voice reply timed out. Type, or try again.");
+      updateVoiceState("idle");
+      if (convModeRef.current) scheduleRestartListening();
+    }, 120_000);
+  }
+
+  function stopLevelPulse(): void {
+    if (pulseTimerRef.current !== null) {
+      window.clearInterval(pulseTimerRef.current);
+      pulseTimerRef.current = null;
+    }
+  }
+
+  function startLevelPulse(mode: "listening" | "speaking"): void {
+    stopLevelPulse();
+    let phase = 0;
+    pulseTimerRef.current = window.setInterval(() => {
+      phase += 0.8;
+      const base = mode === "listening" ? 0.12 : 0.28;
+      const swing = mode === "listening" ? 0.2 : 0.4;
+      emitLevel(base + Math.abs(Math.sin(phase)) * swing, true);
+    }, 120);
+  }
+
+  function stopAudioPlayback(): void {
+    playbackTokenRef.current += 1;
+    const source = playbackSourceRef.current;
+    playbackSourceRef.current = null;
+    if (source) {
       try {
-        recognitionRef.current?.stop();
+        source.stop();
       } catch {
-        /* already stopped */
+        /* already ended */
       }
-      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      try {
+        source.disconnect();
+      } catch {
+        /* already disconnected */
+      }
+    }
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      try {
         window.speechSynthesis.cancel();
+      } catch {
+        /* noop */
+      }
+    }
+    if (meterRafRef.current !== null) {
+      window.cancelAnimationFrame(meterRafRef.current);
+      meterRafRef.current = null;
+    }
+    stopLevelPulse();
+    emitLevel(0, true);
+  }
+
+  function releaseVoiceResources(): void {
+    if (restartTimerRef.current !== null) {
+      window.clearTimeout(restartTimerRef.current);
+      restartTimerRef.current = null;
+    }
+    if (thinkingTimerRef.current !== null) {
+      window.clearTimeout(thinkingTimerRef.current);
+      thinkingTimerRef.current = null;
+    }
+    if (maxRecordTimerRef.current !== null) {
+      window.clearTimeout(maxRecordTimerRef.current);
+      maxRecordTimerRef.current = null;
+    }
+    if (wakeTimerRef.current !== null) {
+      window.clearTimeout(wakeTimerRef.current);
+      wakeTimerRef.current = null;
+    }
+    if (recordRafRef.current !== null) {
+      window.cancelAnimationFrame(recordRafRef.current);
+      recordRafRef.current = null;
+    }
+    try {
+      recognitionRef.current?.stop();
+    } catch {
+      /* already stopped */
+    }
+    recognitionRef.current = null;
+    const recorder = mediaRecorderRef.current;
+    if (recorder) {
+      recorder.onstop = null;
+      recorder.ondataavailable = null;
+      recorder.onerror = null;
+      if (recorder.state !== "inactive") {
+        try {
+          recorder.stop();
+        } catch {
+          /* already stopped */
+        }
+      }
+    }
+    mediaRecorderRef.current = null;
+    mediaStreamRef.current?.getTracks().forEach((track) => track.stop());
+    mediaStreamRef.current = null;
+    chunksRef.current = [];
+    stopAudioPlayback();
+  }
+
+  function stopEverything(): void {
+    convModeRef.current = false;
+    setConversationMode(false);
+    wantsListeningRef.current = false;
+    wakeModeRef.current = false;
+    setWakeMode(false);
+    setWakeListening(false);
+    setListening(false);
+    setLiveTranscript("");
+    releaseVoiceResources();
+    updateVoiceState("idle");
+  }
+
+  function handleStop(): void {
+    const wasStreaming = streamingRef.current;
+    stopEverything();
+    setVoiceError(null);
+    if (wasStreaming) callbacksRef.current.onStop?.();
+  }
+
+  function scheduleRestartListening(delay = 550): void {
+    if (restartTimerRef.current !== null) {
+      window.clearTimeout(restartTimerRef.current);
+      restartTimerRef.current = null;
+    }
+    if (!convModeRef.current) return;
+    restartTimerRef.current = window.setTimeout(() => {
+      restartTimerRef.current = null;
+      if (!convModeRef.current || voiceStateRef.current !== "idle") return;
+      if (disabledRef.current || streamingRef.current) return;
+      startListening();
+    }, delay);
+  }
+
+  function finishListeningTurn(sent: boolean): void {
+    setListening(false);
+    if (sent) return;
+    updateVoiceState("idle");
+    if (convModeRef.current) scheduleRestartListening();
+  }
+
+  function resolveBrowserLang(): string {
+    return speechRecognitionLanguage(
+      voiceLangRef.current,
+      typeof navigator !== "undefined" ? navigator.language : undefined,
+    );
+  }
+
+  function unlockAudioContext(): void {
+    const Ctor = getAudioContextCtor();
+    if (!Ctor) return;
+    const ctx = audioContextRef.current ?? new Ctor();
+    audioContextRef.current = ctx;
+    void ctx.resume().catch(() => undefined);
+  }
+
+  function handleTranscript(raw: string): void {
+    const text = raw.trim();
+    wantsListeningRef.current = false;
+    setListening(false);
+    if (!text) {
+      finishListeningTurn(false);
+      return;
+    }
+    setLiveTranscript(text);
+    callbacksRef.current.onTranscript(text);
+    if (convModeRef.current && callbacksRef.current.onVoiceSend) {
+      turnBaselineRef.current = lastReplyRef.current;
+      updateVoiceState("thinking");
+      startThinkingWatchdog();
+      callbacksRef.current.onVoiceSend(text);
+      return;
+    }
+    updateVoiceState("idle");
+  }
+
+  async function transcribeBlob(blob: Blob): Promise<string> {
+    const csrf = await getCsrfToken();
+    const form = new FormData();
+    const extension = blob.type.includes("mp4")
+      ? "m4a"
+      : blob.type.includes("ogg")
+        ? "ogg"
+        : "webm";
+    form.append("audio", blob, `clip.${extension}`);
+    form.append("language", voiceLangRef.current);
+    const response = await fetch(`${API_URL}/api/v1/voice/transcribe`, {
+      method: "POST",
+      credentials: "include",
+      cache: "no-store",
+      headers: { "X-CSRF-Token": csrf },
+      body: form,
+    });
+    if (!response.ok) {
+      throw new Error(`Server transcription failed (HTTP ${response.status}).`);
+    }
+    const payload = (await response.json()) as { text?: unknown };
+    return typeof payload.text === "string" ? payload.text.trim() : "";
+  }
+
+  async function fetchServerSpeech(text: string): Promise<Blob | null> {
+    const csrf = await getCsrfToken();
+    const language = resolveServerLanguage(voiceLangRef.current, text);
+    const response = await fetch(`${API_URL}/api/v1/voice/synthesize`, {
+      method: "POST",
+      credentials: "include",
+      cache: "no-store",
+      headers: {
+        "Content-Type": "application/json",
+        "X-CSRF-Token": csrf,
+      },
+      body: JSON.stringify({
+        text: text.slice(0, 4000),
+        language,
+        gender: voiceGenderRef.current,
+      }),
+    });
+    if (!response.ok) return null;
+    const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
+    if (!contentType.includes("audio") && !contentType.includes("mpeg")) return null;
+    return await response.blob();
+  }
+
+  async function playBlob(blob: Blob, token: number): Promise<boolean> {
+    const Ctor = getAudioContextCtor();
+    if (!Ctor) return false;
+    const ctx = audioContextRef.current ?? new Ctor();
+    audioContextRef.current = ctx;
+    if (ctx.state === "suspended") {
+      try {
+        await ctx.resume();
+      } catch {
+        /* playback may still work after the next gesture */
+      }
+    }
+    if (token !== playbackTokenRef.current) return false;
+    const data = await blob.arrayBuffer();
+    if (token !== playbackTokenRef.current) return false;
+    const buffer = await ctx.decodeAudioData(data);
+    if (token !== playbackTokenRef.current) return false;
+
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 256;
+    const gain = ctx.createGain();
+    gain.gain.value = 1;
+    source.connect(analyser);
+    analyser.connect(gain);
+    gain.connect(ctx.destination);
+    playbackSourceRef.current = source;
+
+    const samples = new Uint8Array(analyser.frequencyBinCount);
+    const tick = () => {
+      if (playbackSourceRef.current !== source) return;
+      analyser.getByteTimeDomainData(samples);
+      let sum = 0;
+      for (let index = 0; index < samples.length; index += 1) {
+        const value = ((samples[index] ?? 128) - 128) / 128;
+        sum += value * value;
+      }
+      emitLevel(Math.min(1, Math.sqrt(sum / samples.length) * 3.2));
+      meterRafRef.current = window.requestAnimationFrame(tick);
+    };
+    meterRafRef.current = window.requestAnimationFrame(tick);
+
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      };
+      source.onended = finish;
+      try {
+        source.start();
+      } catch {
+        finish();
+      }
+      // A stalled decoder must never keep voice mode stuck.
+      window.setTimeout(finish, 90_000);
+    });
+
+    if (playbackSourceRef.current === source) playbackSourceRef.current = null;
+    if (meterRafRef.current !== null) {
+      window.cancelAnimationFrame(meterRafRef.current);
+      meterRafRef.current = null;
+    }
+    try {
+      source.disconnect();
+      analyser.disconnect();
+      gain.disconnect();
+    } catch {
+      /* already disconnected */
+    }
+    emitLevel(0, true);
+    return true;
+  }
+
+  function pickBrowserVoice(lang: string): SpeechSynthesisVoice | null {
+    try {
+      const voices = window.speechSynthesis.getVoices();
+      const primary = lang.replace("_", "-").toLowerCase().slice(0, 2);
+      return (
+        voices.find((voice) =>
+          voice.lang.replace("_", "-").toLowerCase().startsWith(primary),
+        ) ?? null
+      );
+    } catch {
+      return null;
+    }
+  }
+
+  async function playBrowserSpeech(text: string): Promise<boolean> {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) return false;
+    try {
+      window.speechSynthesis.cancel();
+    } catch {
+      /* noop */
+    }
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = resolveBrowserLang();
+    const voice = pickBrowserVoice(utterance.lang);
+    if (voice) utterance.voice = voice;
+    utterance.rate = 1;
+    utterance.pitch = 1;
+    startLevelPulse("speaking");
+    return await new Promise<boolean>((resolve) => {
+      let settled = false;
+      const finish = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        stopLevelPulse();
+        resolve(ok);
+      };
+      utterance.onend = () => finish(true);
+      utterance.onerror = () => finish(false);
+      try {
+        window.speechSynthesis.speak(utterance);
+      } catch {
+        finish(false);
+        return;
+      }
+      window.setTimeout(() => finish(true), Math.min(120_000, 10_000 + text.length * 90));
+    });
+  }
+
+  async function speakReply(raw: string): Promise<void> {
+    const text = toSpeechText(raw);
+    if (!text) {
+      updateVoiceState("idle");
+      if (convModeRef.current) scheduleRestartListening();
+      return;
+    }
+    const token = playbackTokenRef.current + 1;
+    playbackTokenRef.current = token;
+    updateVoiceState("speaking");
+    setLiveTranscript(text.slice(0, 180));
+
+    let played = false;
+    if (engineRef.current !== "browser" && serverTtsRef.current) {
+      try {
+        const blob = await fetchServerSpeech(text);
+        if (token === playbackTokenRef.current && blob) {
+          played = await playBlob(blob, token);
+        }
+      } catch {
+        // Fall through to browser speech synthesis.
+      }
+    }
+    if (token !== playbackTokenRef.current) return;
+    if (!played) {
+      try {
+        played = await playBrowserSpeech(text);
+      } catch {
+        played = false;
+      }
+    }
+    if (token !== playbackTokenRef.current) return;
+    if (!played) {
+      setVoiceError("Natural audio could not play here. The text reply is still available.");
+    }
+    updateVoiceState("idle");
+    if (convModeRef.current) scheduleRestartListening();
+  }
+
+  async function sendRecordingForTranscription(blob: Blob): Promise<void> {
+    if (!wantsListeningRef.current && !convModeRef.current) {
+      updateVoiceState("idle");
+      return;
+    }
+    try {
+      const text = await transcribeBlob(blob);
+      if (!wantsListeningRef.current && !convModeRef.current) {
+        updateVoiceState("idle");
+        return;
+      }
+      if (!text) {
+        setServerSttOverride(false);
+        if (getRecognitionCtor()) {
+          setVoiceError(
+            "Server speech recognition is not configured here — using browser speech for this turn.",
+          );
+          startBrowserListening();
+        } else {
+          setVoiceError("No speech was detected. Try again or type instead.");
+          finishListeningTurn(false);
+        }
+        return;
+      }
+      handleTranscript(text);
+    } catch (caught) {
+      setServerSttOverride(false);
+      const message = caught instanceof Error ? caught.message : "Transcription failed.";
+      if (convModeRef.current && getRecognitionCtor()) {
+        setVoiceError(`${message} Using browser speech instead.`);
+        startBrowserListening();
+      } else {
+        setVoiceError(message);
+        finishListeningTurn(false);
+      }
+    }
+  }
+
+  function cleanupRecordingStream(): void {
+    if (recordRafRef.current !== null) {
+      window.cancelAnimationFrame(recordRafRef.current);
+      recordRafRef.current = null;
+    }
+    const graph = recordGraphRef.current;
+    recordGraphRef.current = null;
+    if (graph) {
+      try {
+        graph.source.disconnect();
+        graph.analyser.disconnect();
+        graph.sink.disconnect();
+      } catch {
+        /* already disconnected */
+      }
+    }
+    mediaStreamRef.current?.getTracks().forEach((track) => track.stop());
+    mediaStreamRef.current = null;
+    mediaRecorderRef.current = null;
+    chunksRef.current = [];
+    emitLevel(0, true);
+  }
+
+  function stopServerRecording(discard: boolean): void {
+    discardRecordingRef.current = discard;
+    const recorder = mediaRecorderRef.current;
+    if (recorder && recorder.state !== "inactive") {
+      try {
+        recorder.stop();
+        return;
+      } catch {
+        /* fall through to cleanup */
+      }
+    }
+    cleanupRecordingStream();
+    finishListeningTurn(false);
+  }
+
+  async function startServerListening(): Promise<void> {
+    if (startingServerRef.current || disabledRef.current || streamingRef.current) return;
+    if (!hasServerRecordingSupport()) {
+      startBrowserListening();
+      return;
+    }
+    startingServerRef.current = true;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (!wantsListeningRef.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      mediaStreamRef.current = stream;
+
+      const Ctor = getAudioContextCtor();
+      const ctx = audioContextRef.current ?? (Ctor ? new Ctor() : null);
+      if (ctx) {
+        audioContextRef.current = ctx;
+        if (ctx.state === "suspended") {
+          try {
+            await ctx.resume();
+          } catch {
+            /* analyser level is optional */
+          }
+        }
+      }
+      let analyser: AnalyserNode | null = null;
+      if (ctx) {
+        const source = ctx.createMediaStreamSource(stream);
+        analyser = ctx.createAnalyser();
+        analyser.fftSize = 512;
+        // Silent sink keeps the analyser graph pulled by the audio engine
+        // without ever routing the microphone to the speakers (no feedback).
+        const sink = ctx.createGain();
+        sink.gain.value = 0;
+        source.connect(analyser);
+        analyser.connect(sink);
+        sink.connect(ctx.destination);
+        recordGraphRef.current = { source, analyser, sink };
+      }
+
+      const candidates = [
+        "audio/webm;codecs=opus",
+        "audio/webm",
+        "audio/ogg;codecs=opus",
+        "audio/mp4",
+      ];
+      const mimeType = candidates.find(
+        (candidate) =>
+          typeof MediaRecorder.isTypeSupported === "function" &&
+          MediaRecorder.isTypeSupported(candidate),
+      );
+      const recorder = mimeType
+        ? new MediaRecorder(stream, { mimeType })
+        : new MediaRecorder(stream);
+      chunksRef.current = [];
+      discardRecordingRef.current = false;
+      recorder.ondataavailable = (event) => {
+        if (event.data.size > 0) chunksRef.current.push(event.data);
+      };
+      recorder.onerror = () => {
+        setVoiceError("Microphone recording failed. Check permissions and try again.");
+        stopEverything();
+      };
+      recorder.onstop = () => {
+        const blob = new Blob(chunksRef.current, {
+          type: recorder.mimeType || "audio/webm",
+        });
+        const discard = discardRecordingRef.current;
+        cleanupRecordingStream();
+        setListening(false);
+        if (discard || blob.size < 800) {
+          finishListeningTurn(false);
+          return;
+        }
+        void sendRecordingForTranscription(blob);
+      };
+      mediaRecorderRef.current = recorder;
+      recorder.start(250);
+      recordStartedAtRef.current = performance.now();
+      lastVoiceAtRef.current = performance.now();
+      heardSpeechRef.current = false;
+      setListening(true);
+      updateVoiceState("listening");
+
+      if (analyser) {
+        const samples = new Uint8Array(analyser.fftSize);
+        const tick = () => {
+          if (mediaRecorderRef.current !== recorder) return;
+          analyser.getByteTimeDomainData(samples);
+          let sum = 0;
+          for (let index = 0; index < samples.length; index += 1) {
+            const value = ((samples[index] ?? 128) - 128) / 128;
+            sum += value * value;
+          }
+          const rms = Math.sqrt(sum / samples.length);
+          emitLevel(Math.min(1, rms * 4));
+          const now = performance.now();
+          if (rms > 0.02) {
+            heardSpeechRef.current = true;
+            lastVoiceAtRef.current = now;
+          }
+          if (heardSpeechRef.current && now - lastVoiceAtRef.current > 1_400) {
+            stopServerRecording(false);
+            return;
+          }
+          if (
+            now - recordStartedAtRef.current > 20_000 ||
+            (!heardSpeechRef.current && now - recordStartedAtRef.current > 9_000)
+          ) {
+            stopServerRecording(!heardSpeechRef.current);
+            return;
+          }
+          recordRafRef.current = window.requestAnimationFrame(tick);
+        };
+        recordRafRef.current = window.requestAnimationFrame(tick);
+      } else {
+        maxRecordTimerRef.current = window.setTimeout(
+          () => stopServerRecording(false),
+          12_000,
+        );
+      }
+    } catch (caught) {
+      const denied =
+        caught instanceof DOMException &&
+        (caught.name === "NotAllowedError" || caught.name === "SecurityError");
+      setVoiceError(
+        denied
+          ? "Microphone permission was denied. Allow microphone access, or type instead."
+          : "Microphone could not be started. Check browser permissions, or type instead.",
+      );
+      stopEverything();
+    } finally {
+      startingServerRef.current = false;
+    }
+  }
+
+  function startBrowserListening(): void {
+    if (disabledRef.current || streamingRef.current) return;
+    const Ctor = getRecognitionCtor();
+    if (!Ctor) {
+      setVoiceError("Voice input is not supported in this browser. Type your message instead.");
+      if (convModeRef.current) stopEverything();
+      return;
+    }
+    wantsListeningRef.current = true;
+    setVoiceError(null);
+    setLiveTranscript("");
+    stopAudioPlayback();
+    const recognition = new Ctor();
+    recognition.lang = resolveBrowserLang();
+    recognition.interimResults = true;
+    recognition.continuous = false;
+    recognition.maxAlternatives = 1;
+    let finalText = "";
+    let sent = false;
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      setListening(false);
+      if (recognitionRef.current === recognition) recognitionRef.current = null;
+      stopLevelPulse();
+      emitLevel(0, true);
+      if (sent) return;
+      updateVoiceState("idle");
+      if (convModeRef.current && wantsListeningRef.current) scheduleRestartListening();
+    };
+    recognition.onresult = (event) => {
+      let interim = "";
+      for (let index = event.resultIndex; index < event.results.length; index += 1) {
+        const result = event.results[index];
+        const piece = result?.[0]?.transcript ?? "";
+        const isFinal = Boolean(
+          (result as unknown as { isFinal?: boolean } | undefined)?.isFinal,
+        );
+        if (isFinal) finalText += piece;
+        else interim += piece;
+      }
+      const live = (finalText || interim).trim();
+      if (live) setLiveTranscript(live);
+      if (finalText.trim() && !sent) {
+        sent = true;
+        wantsListeningRef.current = false;
+        try {
+          recognition.stop();
+        } catch {
+          /* noop */
+        }
+        handleTranscript(finalText.trim());
       }
     };
-  }, []);
+    recognition.onerror = (event) => {
+      const error = event.error ?? "";
+      if (error === "aborted") {
+        finish();
+        return;
+      }
+      if (error === "not-allowed" || error === "service-not-allowed") {
+        setVoiceError(
+          "Microphone permission was denied. Allow microphone access for this site, or type instead.",
+        );
+        if (convModeRef.current) stopEverything();
+        else finish();
+        return;
+      }
+      if (error === "no-speech") {
+        if (!convModeRef.current) {
+          setVoiceError("No speech detected. Try again or type your message.");
+        }
+      } else if (error) {
+        setVoiceError(`Voice input ended (${error}). You can type your message instead.`);
+      }
+      finish();
+    };
+    recognition.onend = () => finish();
+    recognitionRef.current = recognition;
+    try {
+      recognition.start();
+      setListening(true);
+      updateVoiceState("listening");
+      startLevelPulse("listening");
+    } catch {
+      setVoiceError(
+        "Microphone could not be started. Check browser permissions, or type instead.",
+      );
+      if (convModeRef.current) stopEverything();
+    }
+  }
 
-  useEffect(() => {
-    if (!speakEnabled || !lastReply || spokenRef.current === lastReply) return;
-    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
-    spokenRef.current = lastReply;
-    window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(lastReply.slice(0, 4000));
-    utterance.lang = resolveLang();
-    window.speechSynthesis.speak(utterance);
-  }, [lastReply, speakEnabled]);
+  function startListening(): void {
+    if (disabledRef.current || streamingRef.current) return;
+    if (wakeModeRef.current) stopWakeMode();
+    wantsListeningRef.current = true;
+    setVoiceError(null);
+    setLiveTranscript("");
+    stopAudioPlayback();
+    const choice = pickVoiceEngine(engineRef.current, serverSttRef.current);
+    if (choice === "server" && hasServerRecordingSupport()) {
+      void startServerListening();
+    } else {
+      startBrowserListening();
+    }
+  }
 
-  function stopListening() {
+  function stopListening(): void {
+    wantsListeningRef.current = false;
+    const recorder = mediaRecorderRef.current;
+    if (recorder && recorder.state !== "inactive") {
+      discardRecordingRef.current = true;
+      try {
+        recorder.stop();
+      } catch {
+        cleanupRecordingStream();
+      }
+    }
     try {
       recognitionRef.current?.stop();
     } catch {
       /* noop */
     }
+    recognitionRef.current = null;
     setListening(false);
-    setWakeListening(false);
+    stopLevelPulse();
+    if (voiceStateRef.current === "listening") updateVoiceState("idle");
   }
 
-  function stopWakeMode() {
+  function stopWakeMode(): void {
     wakeModeRef.current = false;
     setWakeMode(false);
     setWakeListening(false);
@@ -152,7 +1086,7 @@ export function VoiceControls({
     }
   }
 
-  function startWakeLoop() {
+  function startWakeLoop(): void {
     const Ctor = getRecognitionCtor();
     if (!Ctor) {
       setVoiceError("Wake word needs browser speech support. Type your message instead.");
@@ -160,7 +1094,7 @@ export function VoiceControls({
       return;
     }
     const recognition = new Ctor();
-    recognition.lang = resolveLang();
+    recognition.lang = resolveBrowserLang();
     recognition.interimResults = false;
     // Explicit opt-in only: continuous listening runs ONLY while the owner has
     // turned wake mode on, and the UI shows a recording indicator.
@@ -169,7 +1103,7 @@ export function VoiceControls({
     recognition.onresult = (event) => {
       const transcript = String(event.results?.[event.resultIndex]?.[0]?.transcript ?? "").trim();
       if (!transcript) return;
-      const phrase = (wakePhraseRef.current || "hey nexora").toLowerCase().trim();
+      const phrase = (wakePhrase || "hey nexora").toLowerCase().trim();
       const lower = transcript.toLowerCase();
       const at = lower.indexOf(phrase);
       if (at === -1) return;
@@ -212,166 +1146,256 @@ export function VoiceControls({
     }
   }
 
-  function toggleWake() {
+  function toggleWake(): void {
     if (wakeMode) {
       stopWakeMode();
       return;
     }
-    if (listening) stopListening();
+    if (conversationMode) stopEverything();
+    if (listening || wantsListeningRef.current) stopListening();
     setVoiceError(null);
     wakeModeRef.current = true;
     setWakeMode(true);
     startWakeLoop();
   }
 
-  function toggleListening() {
-    if (listening) {
+  function toggleListening(): void {
+    if (conversationMode) {
+      stopEverything();
+      return;
+    }
+    if (listening || wantsListeningRef.current) {
       stopListening();
       return;
     }
     if (wakeMode) stopWakeMode();
-    const Ctor = getRecognitionCtor();
-    if (!Ctor) {
-      setVoiceError("Voice input is not supported in this browser. Type your message instead.");
+    startListening();
+  }
+
+  function toggleConversationMode(): void {
+    if (conversationMode) {
+      stopEverything();
+      return;
+    }
+    if (disabledRef.current) return;
+    if (!callbacksRef.current.onVoiceSend) {
+      setVoiceError("VOICE / AGENT mode needs the chat send hook. Type your message instead.");
+      return;
+    }
+    if (wakeMode) stopWakeMode();
+    const canServer = serverSttRef.current && hasServerRecordingSupport();
+    const canBrowser = getRecognitionCtor() !== null;
+    if (!canServer && !canBrowser) {
+      setVoiceError(
+        "VOICE / AGENT mode needs microphone speech support. Type instead, or configure a server STT key.",
+      );
       return;
     }
     setVoiceError(null);
-    // Speaking a reply and listening at once would feed back; cancel first.
-    if (typeof window !== "undefined" && "speechSynthesis" in window) {
-      window.speechSynthesis.cancel();
-    }
-    const recognition = new Ctor();
-    recognition.lang = resolveLang();
-    recognition.interimResults = true;
-    recognition.continuous = false;
-    recognition.maxAlternatives = 1;
-    let finalText = "";
-    recognition.onresult = (event) => {
-      let interim = "";
-      for (let i = event.resultIndex; i < event.results.length; i += 1) {
-        const result = event.results[i];
-        const text = result?.[0]?.transcript ?? "";
-        if (result && result.length > 0 && (result as unknown as { isFinal?: boolean }).isFinal) {
-          finalText += text;
-        } else {
-          interim += text;
-        }
-      }
-      if (finalText.trim()) onTranscript(finalText.trim());
-      else if (interim.trim()) onTranscript(interim.trim());
-    };
-    recognition.onerror = (event) => {
-      setListening(false);
-      if (event.error === "not-allowed" || event.error === "service-not-allowed") {
-        setVoiceError("Microphone permission was denied. Allow microphone access for this site, or type instead.");
-      } else if (event.error === "no-speech") {
-        setVoiceError("No speech detected. Try again or type your message.");
-      } else if (event.error) {
-        setVoiceError(`Voice input ended (${event.error}). You can type your message instead.`);
-      }
-    };
-    recognition.onend = () => setListening(false);
-    recognitionRef.current = recognition;
-    try {
-      recognition.start();
-      setListening(true);
-    } catch {
-      setVoiceError("Microphone could not be started. Check browser permissions, or type instead.");
+    // Unlock audio output while the click gesture is still active.
+    unlockAudioContext();
+    convModeRef.current = true;
+    setConversationMode(true);
+    startListening();
+  }
+
+  function changeVoiceLang(next: string): void {
+    const value = normalizeVoiceLanguage(next);
+    setVoiceLang(value);
+    voiceLangRef.current = value;
+    store("nexora-voice-lang", value);
+  }
+
+  function changeVoiceGender(next: string): void {
+    const value = normalizeVoiceGender(next);
+    setVoiceGender(value);
+    voiceGenderRef.current = value;
+    store("nexora-voice-gender", value);
+  }
+
+  function changeEngine(next: string): void {
+    const value = normalizeVoiceEngine(next);
+    setEngine(value);
+    engineRef.current = value;
+    store("nexora-voice-engine", value);
+    if (conversationMode || listening || wantsListeningRef.current) stopEverything();
+    if (value === "server" && !serverSttRef.current) {
+      setVoiceError(
+        "Server speech recognition is not configured; Auto uses browser STT and natural server TTS.",
+      );
+    } else {
+      setVoiceError(null);
     }
   }
 
-  function toggleSpeak() {
-    setSpeakEnabled((prev) => {
-      const next = !prev;
-      if (!next && typeof window !== "undefined" && "speechSynthesis" in window) {
-        window.speechSynthesis.cancel();
-      }
-      if (next) spokenRef.current = null; // allow replay of the current reply
-      return next;
-    });
+  function toggleSpeak(): void {
+    const next = !speakEnabled;
+    if (next) {
+      spokenRef.current = null; // allow replay of the current reply
+      unlockAudioContext();
+    } else {
+      stopAudioPlayback();
+    }
+    setSpeakEnabled(next);
   }
+
+  const showStatusBar = conversationMode || voiceState !== "idle";
+  const statusHint =
+    liveTranscript ||
+    (voiceState === "listening"
+      ? "Speak now…"
+      : voiceState === "thinking"
+        ? "Waiting for NEXORA…"
+        : voiceState === "speaking"
+          ? "Playing the reply…"
+          : "Ready");
 
   return (
-    <div className="flex flex-wrap items-center gap-2">
-      <Button
-        type="button"
-        variant="secondary"
-        size="sm"
-        onClick={toggleListening}
-        disabled={disabled || !supported}
-        aria-pressed={listening}
-        title={
-          supported
-            ? "Voice input: click to start/stop listening. Nothing records in the background."
-            : "Voice input is not supported in this browser"
-        }
-      >
-        {listening ? (
-          <span className="inline-flex items-center gap-1.5">
-            <span className="h-2 w-2 animate-pulse rounded-full bg-danger" aria-hidden="true" />
-            Listening… click to stop
-          </span>
-        ) : (
-          "🎤 Voice"
-        )}
-      </Button>
-      <Button
-        type="button"
-        variant="secondary"
-        size="sm"
-        onClick={toggleWake}
-        disabled={disabled || !supported}
-        aria-pressed={wakeMode}
-        title="Explicit wake-word mode: while on, the microphone stays open and NEXORA listens for your wake phrase only. Turn it off at any time."
-      >
-        {wakeListening ? (
-          <span className="inline-flex items-center gap-1.5">
-            <span className="h-2 w-2 animate-pulse rounded-full bg-danger" aria-hidden="true" />
-            Wake word on
-          </span>
-        ) : (
-          "👂 Wake word off"
-        )}
-      </Button>
-      {wakeMode ? (
-        <label className="flex items-center gap-1.5 text-[11px] text-muted">
-          <span>Phrase</span>
-          <input
-            className="input !w-36 !py-1 text-[11px]"
-            value={wakePhrase}
-            maxLength={40}
-            onChange={(event) => setWakePhrase(event.target.value)}
-            aria-label="Wake phrase"
-            title="Custom wake phrase. Default: hey nexora. Turn wake mode off to stop the microphone."
-          />
-        </label>
-      ) : null}
-      <Button
-        type="button"
-        variant="ghost"
-        size="sm"
-        onClick={toggleSpeak}
-        aria-pressed={speakEnabled}
-        title="Speak finished assistant replies aloud (browser speech synthesis)"
-      >
-        {speakEnabled ? "🔊 Speaking replies: on" : "🔇 Speak replies"}
-      </Button>
-      <label className="flex items-center gap-1.5 text-[11px] text-muted">
-        <span>Voice language</span>
-        <select
-          className="input !w-auto !py-1 text-[11px]"
-          value={voiceLang}
-          onChange={(e) => changeVoiceLang(e.target.value)}
-          title="Auto follows your browser language. Bangla uses bn-BD; Banglish (Roman Bangla) works best with English recognition."
-          aria-label="Voice language"
+    <div className="flex min-w-0 flex-col gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          onClick={toggleListening}
+          disabled={disabled || (!supported && !serverSttAvailable)}
+          aria-pressed={listening || conversationMode}
+          title={
+            supported || serverSttAvailable
+              ? "Voice input: click to start/stop listening. Nothing records in the background."
+              : "Voice input is not supported in this browser"
+          }
         >
-          <option value="auto">Auto</option>
-          <option value="bn-BD">Bangla</option>
-          <option value="en-US">English</option>
-        </select>
-      </label>
-      {!supported ? (
-        <span className="text-[11px] text-muted">Voice input unsupported in this browser — typing works as before.</span>
+          {listening ? (
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2 w-2 animate-pulse rounded-full bg-danger" aria-hidden="true" />
+              Listening… click to stop
+            </span>
+          ) : (
+            "🎤 Voice"
+          )}
+        </Button>
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          onClick={toggleConversationMode}
+          disabled={disabled}
+          aria-pressed={conversationMode}
+          title="VOICE / AGENT mode: listen, auto-send, speak the reply, and resume listening until STOP. Approvals stay exactly the same."
+        >
+          {conversationMode ? "🤖 VOICE / AGENT: on" : "🤖 VOICE / AGENT mode"}
+        </Button>
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          onClick={toggleWake}
+          disabled={disabled || (!supported && !serverSttAvailable) || conversationMode}
+          aria-pressed={wakeMode}
+          title="Explicit wake-word mode: while on, the microphone stays open and NEXORA listens for your wake phrase only. Turn it off at any time."
+        >
+          {wakeListening ? (
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-2 w-2 animate-pulse rounded-full bg-danger" aria-hidden="true" />
+              Wake word on
+            </span>
+          ) : (
+            "👂 Wake word off"
+          )}
+        </Button>
+        {wakeMode ? (
+          <label className="flex items-center gap-1.5 text-[11px] text-muted">
+            <span>Phrase</span>
+            <input
+              className="input !w-36 !py-1 text-[11px]"
+              value={wakePhrase}
+              maxLength={40}
+              onChange={(event) => setWakePhrase(event.target.value)}
+              aria-label="Wake phrase"
+              title="Custom wake phrase. Default: hey nexora. Turn wake mode off to stop the microphone."
+            />
+          </label>
+        ) : null}
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          onClick={toggleSpeak}
+          aria-pressed={speakEnabled}
+          title="Speak finished assistant replies aloud (natural server TTS, browser fallback)"
+        >
+          {speakEnabled ? "🔊 Speaking replies: on" : "🔇 Speak replies"}
+        </Button>
+        <label className="flex items-center gap-1.5 text-[11px] text-muted">
+          <span>Voice engine</span>
+          <select
+            className="input !w-auto !py-1 text-[11px]"
+            value={engine}
+            onChange={(event) => changeEngine(event.target.value)}
+            disabled={disabled}
+            title="Auto uses server audio when a server STT provider exists, otherwise browser speech. Server TTS (free Bangla/English neural voices) is used whenever available."
+            aria-label="Voice engine"
+          >
+            <option value="auto">Auto (server first)</option>
+            <option value="server">Server audio</option>
+            <option value="browser">Browser speech</option>
+          </select>
+        </label>
+        <label className="flex items-center gap-1.5 text-[11px] text-muted">
+          <span>Voice language</span>
+          <select
+            className="input !w-auto !py-1 text-[11px]"
+            value={voiceLang}
+            onChange={(event) => changeVoiceLang(event.target.value)}
+            title="Auto detects Bangla script for TTS and lets Whisper detect Bangla, English, or Banglish. Banglish (Roman Bangla) works best with English recognition."
+            aria-label="Voice language"
+          >
+            <option value="auto">Auto</option>
+            <option value="bn-BD">Bangla</option>
+            <option value="en-US">English</option>
+          </select>
+        </label>
+        <label className="flex items-center gap-1.5 text-[11px] text-muted">
+          <span>Voice</span>
+          <select
+            className="input !w-auto !py-1 text-[11px]"
+            value={voiceGender}
+            onChange={(event) => changeVoiceGender(event.target.value)}
+            title="Natural Edge neural voice gender: Bangla Nabanita/Pradeep, English Aria/Guy."
+            aria-label="Voice gender"
+          >
+            <option value="female">Female</option>
+            <option value="male">Male</option>
+          </select>
+        </label>
+      </div>
+
+      {showStatusBar ? (
+        <div
+          className="flex min-w-0 items-center gap-2 rounded-lg border border-line bg-elevated px-2.5 py-1.5"
+          role="status"
+          aria-live="polite"
+        >
+          <span className="shrink-0 rounded-full bg-surface px-2 py-0.5 font-mono text-[10px] tracking-wide text-accent">
+            {voiceStateLabel(voiceState)}
+          </span>
+          {conversationMode ? (
+            <span className="shrink-0 font-mono text-[10px] text-muted">VOICE / AGENT</span>
+          ) : null}
+          <span className="min-w-0 flex-1 truncate text-[11px] text-muted" title={statusHint}>
+            {statusHint}
+          </span>
+          <Button type="button" variant="danger" size="sm" onClick={handleStop}>
+            STOP
+          </Button>
+        </div>
+      ) : null}
+
+      {!supported && engine === "browser" ? (
+        <span className="text-[11px] text-muted">
+          Browser voice input is unsupported — server voice or typing works as before.
+        </span>
       ) : null}
       {voiceError ? (
         <span className="text-[11px] text-danger" role="alert">

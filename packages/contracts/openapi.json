@@ -20918,6 +20918,24 @@
       "SynthesizeRequest": {
         "additionalProperties": false,
         "properties": {
+          "gender": {
+            "default": "female",
+            "maxLength": 10,
+            "title": "Gender",
+            "type": "string"
+          },
+          "language": {
+            "anyOf": [
+              {
+                "maxLength": 20,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Language"
+          },
           "text": {
             "maxLength": 4000,
             "minLength": 1,
@@ -20925,7 +20943,7 @@
             "type": "string"
           },
           "voice": {
-            "default": "Fritz",
+            "default": "auto",
             "maxLength": 60,
             "title": "Voice",
             "type": "string"

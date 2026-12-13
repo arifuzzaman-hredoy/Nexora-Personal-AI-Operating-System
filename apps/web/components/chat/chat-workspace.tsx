@@ -7,6 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { API_URL, ApiRequestError, apiFetch } from "@/lib/api";
 import { getCsrfToken, mutate } from "@/lib/client";
+import type { VoiceState } from "@/lib/voice";
 import type {
   ChatCitation,
   ChatMessageRecord,
@@ -106,6 +107,9 @@ export function ChatWorkspace({
   const [warnings, setWarnings] = useState<string[]>([]);
   const [rejectingId, setRejectingId] = useState<string | null>(null);
   const [lastReply, setLastReply] = useState<string | null>(null);
+  const [voiceState, setVoiceState] = useState<VoiceState>("idle");
+  const [voiceLevel, setVoiceLevel] = useState(0);
+  const [voiceInterrupt, setVoiceInterrupt] = useState(0);
   const [approveTarget, setApproveTarget] = useState<ProposalRecord | null>(null);
   const [password, setPassword] = useState("");
   const [approvalBusy, setApprovalBusy] = useState(false);
@@ -346,6 +350,7 @@ export function ChatWorkspace({
   async function send() {
     const text = draft.trim();
     if (!text || streaming) return;
+    setVoiceInterrupt((token) => token + 1);
     setDraft("");
     await streamReply(text);
   }
@@ -430,6 +435,32 @@ export function ChatWorkspace({
           </p>
         </div>
         <div className="flex items-center gap-2">
+          {voiceState !== "idle" ? (
+            <span className="flex items-center gap-1.5" title={`Voice: ${voiceState}`}>
+              <span className="flex items-end gap-0.5" aria-hidden="true">
+                {[0.3, 0.55, 0.8, 1].map((threshold, index) => (
+                  <span
+                    key={threshold}
+                    className={`w-1 rounded-full ${
+                      voiceLevel >= threshold ? "bg-accent" : "bg-elevated"
+                    }`}
+                    style={{ height: `${4 + index * 3}px` }}
+                  />
+                ))}
+              </span>
+              <Badge
+                tone={
+                  voiceState === "listening"
+                    ? "ok"
+                    : voiceState === "thinking"
+                      ? "warn"
+                      : "neutral"
+                }
+              >
+                {voiceState.toUpperCase()}
+              </Badge>
+            </span>
+          ) : null}
           <Badge tone={autonomyPaused ? "warn" : "ok"}>
             {autonomyPaused ? "Autonomy paused" : `Mode: ${mode}`}
           </Badge>
@@ -585,7 +616,11 @@ export function ChatWorkspace({
               placeholder="Ask NEXORA… (Enter to send, Shift+Enter for a new line)"
               value={draft}
               maxLength={8000}
-              onChange={(event) => setDraft(event.target.value)}
+              onChange={(event) => {
+                setDraft(event.target.value);
+                // Speaking a reply and typing must never overlap.
+                setVoiceInterrupt((token) => token + 1);
+              }}
               onKeyDown={(event) => {
                 if (event.key === "Enter" && !event.shiftKey) {
                   event.preventDefault();
@@ -602,7 +637,18 @@ export function ChatWorkspace({
                   setDraft("");
                   void streamReply(text);
                 }}
+                onVoiceSend={(text) => {
+                  setDraft("");
+                  void streamReply(text);
+                }}
+                onStop={() => {
+                  if (streaming) void stopRun();
+                }}
+                onAudioLevel={setVoiceLevel}
+                onVoiceState={setVoiceState}
+                interruptToken={voiceInterrupt}
                 lastReply={lastReply}
+                streaming={streaming}
                 disabled={streaming}
               />
               <Button onClick={() => void send()} disabled={streaming || !draft.trim()}>

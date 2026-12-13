@@ -1,0 +1,89 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { createJiti } from "jiti";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const webRoot = path.resolve(__dirname, "..");
+const read = (rel) => readFileSync(path.join(webRoot, rel), "utf8");
+
+const jiti = createJiti(import.meta.url, {
+  alias: { "@": webRoot },
+  jsx: true,
+});
+globalThis.React = React;
+
+test("voice language helpers map Bangla, English and auto correctly", async () => {
+  const voice = await jiti.import("../lib/voice.ts");
+  assert.equal(voice.normalizeVoiceLanguage("bn-BD"), "bn-BD");
+  assert.equal(voice.normalizeVoiceLanguage("english"), "en-US");
+  assert.equal(voice.normalizeVoiceLanguage("fr-FR"), "auto");
+  assert.equal(voice.whisperLanguage("auto"), null);
+  assert.equal(voice.whisperLanguage("bn-BD"), "bn");
+  assert.equal(voice.whisperLanguage("en-US"), "en");
+  assert.equal(voice.resolveServerLanguage("auto", "আমি ভালো আছি"), "bn-BD");
+  assert.equal(voice.resolveServerLanguage("auto", "Hello there"), "en-US");
+  assert.equal(voice.resolveServerLanguage("en-US", "আমি"), "en-US");
+  assert.equal(voice.speechRecognitionLanguage("auto", "bn-BD"), "bn-BD");
+  assert.equal(voice.speechRecognitionLanguage("auto", "en_GB"), "en-US");
+  assert.equal(voice.speechRecognitionLanguage("auto", "fr-FR"), "en-US");
+});
+
+test("voice engine selection degrades to the browser without server STT", async () => {
+  const voice = await jiti.import("../lib/voice.ts");
+  assert.equal(voice.pickVoiceEngine("auto", true), "server");
+  assert.equal(voice.pickVoiceEngine("auto", false), "browser");
+  assert.equal(voice.pickVoiceEngine("server", true), "server");
+  assert.equal(voice.pickVoiceEngine("server", false), "browser");
+  assert.equal(voice.pickVoiceEngine("browser", true), "browser");
+  assert.equal(voice.voiceStateLabel("listening"), "LISTENING");
+  assert.equal(voice.voiceStateLabel("thinking"), "THINKING");
+  assert.equal(voice.voiceStateLabel("speaking"), "SPEAKING");
+  assert.equal(voice.voiceStateLabel("idle"), "IDLE");
+});
+
+test("speech text strips markdown and code before TTS", async () => {
+  const voice = await jiti.import("../lib/voice.ts");
+  assert.equal(voice.toSpeechText("Hello **world**"), "Hello world");
+  assert.equal(voice.toSpeechText("Use `code` now"), "Use code now");
+  assert.match(voice.toSpeechText("```js\nsecret()\n```Done"), /Code block omitted/);
+  assert.match(voice.toSpeechText("[Docs](https://example.com) are here"), /Docs are here/);
+});
+
+test("voice controls wire server STT/TTS, conversation mode and HUD hooks", () => {
+  const source = read("components/chat/voice-controls.tsx");
+  assert.match(source, /MediaRecorder/);
+  assert.match(source, /\/api\/v1\/voice\/transcribe/);
+  assert.match(source, /\/api\/v1\/voice\/synthesize/);
+  assert.match(source, /createAnalyser/);
+  assert.match(source, /onAudioLevel/);
+  assert.match(source, /onVoiceState/);
+  assert.match(source, /VOICE \/ AGENT/);
+  assert.match(source, /interruptToken/);
+  assert.match(source, /stopEverything/);
+  assert.match(source, />\s*STOP\s*</);
+
+  const helper = read("lib/voice.ts");
+  assert.match(helper, /LISTENING/);
+  assert.match(helper, /THINKING/);
+  assert.match(helper, /SPEAKING/);
+});
+
+test("voice controls server-render without browser globals", async () => {
+  const { VoiceControls } = await jiti.import("../components/chat/voice-controls.tsx");
+  const html = renderToStaticMarkup(
+    React.createElement(VoiceControls, {
+      onTranscript: () => undefined,
+      lastReply: null,
+    }),
+  );
+  assert.match(html, /VOICE \/ AGENT/);
+  assert.match(html, /Voice engine/);
+  assert.match(html, /Voice language/);
+  assert.match(html, /Bangla/);
+});

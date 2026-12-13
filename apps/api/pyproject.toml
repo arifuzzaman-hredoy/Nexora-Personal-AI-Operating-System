@@ -20,6 +20,8 @@ dependencies = [
     "httpx>=0.28,<1",
     "pypdf>=5,<7",
     "python-docx>=1.1,<2",
+    # Free, no-API-key neural TTS (Bangla bn-BD + English en-US).
+    "edge-tts==7.4.2",
 ]
 
 [project.optional-dependencies]
