@@ -31,7 +31,12 @@ test("microphone is same-origin only for explicit voice (never ambient)", () => 
   assert.match(voice, /SpeechRecognition/);
   assert.match(voice, /Listening/);
   assert.match(voice, /click to stop/i);
-  assert.ok(!voice.includes("continuous = true"), "voice must never listen continuously");
+  // Continuous listening is allowed ONLY behind the explicit wake-word toggle
+  // with a visible recording indicator and a custom phrase.
+  assert.match(voice, /wakeMode/);
+  assert.match(voice, /Wake word/);
+  assert.match(voice, /recognition\.continuous = true/);
+  assert.match(voice, /Wake phrase detected/);
 });
 
 test("Phase 6 pages + navigation exist", () => {

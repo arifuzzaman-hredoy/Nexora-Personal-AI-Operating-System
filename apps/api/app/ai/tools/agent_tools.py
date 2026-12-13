@@ -197,7 +197,9 @@ AGENT_TOOLS: list[tuple[str, str, str, Level, type[BaseModel], Any, bool]] = [
     (
         "computer.system_info",
         "computer",
-        "Read live CPU/RAM/GPU/disk/OS/uptime information from the owner's Windows computer.",
+        "Read live CPU/RAM/GPU/disk/OS/uptime from the owner's Windows computer. "
+        "Use for ANY hardware, RAM, storage, CPU, GPU, OS or uptime question; "
+        "read-only, needs no approval.",
         1,
         SystemInfoArgs,
         system_info,
@@ -206,9 +208,10 @@ AGENT_TOOLS: list[tuple[str, str, str, Level, type[BaseModel], Any, bool]] = [
     (
         "computer.open_app",
         "computer",
-        "Open an allowlisted application on the owner's Windows computer "
-        "(Chrome, Edge, Firefox, VS Code, Notepad, WhatsApp, Explorer, Terminal, "
-        "Docker Desktop, PowerShell).",
+        "Open an application on the owner's Windows computer (Chrome, Edge, Firefox, "
+        "VS Code, Notepad, WhatsApp, Explorer, Terminal, Docker Desktop, PowerShell, "
+        "TikTok). Use this for EVERY request to open/launch an app instead of "
+        "computer.agent_task.",
         1,
         OpenAppArgs,
         open_app,
@@ -217,7 +220,8 @@ AGENT_TOOLS: list[tuple[str, str, str, Level, type[BaseModel], Any, bool]] = [
     (
         "computer.open_url",
         "computer",
-        "Open an http(s) website in the owner's default browser on their Windows computer.",
+        "Open any http(s) website (YouTube, GitHub, TikTok web, portfolio...) in the "
+        "owner's default browser on their Windows computer.",
         1,
         OpenUrlArgs,
         open_url,
@@ -226,8 +230,10 @@ AGENT_TOOLS: list[tuple[str, str, str, Level, type[BaseModel], Any, bool]] = [
     (
         "computer.agent_task",
         "computer",
-        "Request an approved computer capability (file operations, closing apps, "
-        "terminal allowlist, WhatsApp draft) on the owner's Windows computer.",
+        "Request an approved computer capability ONLY for: file operations "
+        "(list/read/write/rename/move/delete), closing apps, window management, "
+        "typing, screenshots, terminal allowlist commands, WhatsApp drafts. Do NOT "
+        "use to open apps or URLs (use computer.open_app / computer.open_url).",
         2,
         AgentTaskArgs,
         agent_task,

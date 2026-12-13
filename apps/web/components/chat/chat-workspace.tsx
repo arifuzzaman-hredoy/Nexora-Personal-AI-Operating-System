@@ -598,6 +598,10 @@ export function ChatWorkspace({
               <span className="text-[11px] text-muted">{draft.length}/8000</span>
               <VoiceControls
                 onTranscript={(text) => setDraft(text)}
+                onWakeCommand={(text) => {
+                  setDraft("");
+                  void streamReply(text);
+                }}
                 lastReply={lastReply}
                 disabled={streaming}
               />

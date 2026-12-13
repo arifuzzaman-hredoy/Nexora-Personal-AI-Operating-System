@@ -11,7 +11,7 @@ based reports on top of recorded data only.
 from __future__ import annotations
 
 import uuid
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 
 from fastapi import APIRouter, Query
@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
 from app.api.deps import CsrfProtected, CurrentUser, DbSession
-from app.core.errors import NotFound
+from app.core.errors import Conflict, NotFound
 from app.db.base import utcnow
 from app.modules.life.base import audit_life
 from app.modules.life.factory import serialize
@@ -33,6 +33,7 @@ from app.modules.life.models import (
     StudySession,
     Subject,
     Syllabus,
+    Task,
     Topic,
 )
 
@@ -304,6 +305,92 @@ async def generate_study_plan(
     await audit_life(db, user.id, "academics.study_plan.generated", "study_plan", str(plan.id))
     await db.commit()
     return serialize(plan)
+
+
+@router.post("/study-plans/{plan_id}/apply")
+async def apply_study_plan(
+    plan_id: uuid.UUID, db: DbSession, user: CurrentUser, _csrf: CsrfProtected
+) -> dict[str, Any]:
+    """Owner approval: turn a draft plan into real productivity tasks.
+
+    One task is created per scheduled 30-minute block, tagged with the plan id.
+    Applying is idempotent: a second call never duplicates tasks. Nothing is
+    marked complete and no study progress is invented.
+    """
+    plan = await db.get(StudyPlan, plan_id)
+    if plan is None or plan.user_id != user.id or plan.status == "deleted":
+        raise NotFound("Study plan not found")
+
+    applied = int((plan.meta or {}).get("applied_task_count", 0))
+    if applied:
+        return {
+            **serialize(plan),
+            "tasks_created": 0,
+            "already_applied": True,
+            "message": "This plan was already applied; no duplicate tasks were created.",
+        }
+
+    content = plan.content if isinstance(plan.content, dict) else {}
+    schedule = content.get("schedule") or []
+    if not isinstance(schedule, list) or not schedule:
+        raise Conflict(
+            "Study plan has no schedule blocks to apply", code="EMPTY_STUDY_PLAN"
+        )
+
+    blocks = [block for block in schedule if isinstance(block, dict) and block.get("day")]
+    if not blocks:
+        raise Conflict(
+            "Study plan has no dated schedule blocks to apply", code="EMPTY_STUDY_PLAN"
+        )
+    if len(blocks) > 500:
+        raise Conflict(
+            "Study plan is too large to apply at once (limit 500 blocks)",
+            code="STUDY_PLAN_TOO_LARGE",
+        )
+
+    created = 0
+    for block in blocks:
+        try:
+            day = date.fromisoformat(str(block["day"]))
+        except ValueError:
+            continue
+        focus = str(block.get("focus") or "Study block")[:500]
+        duration = int(block.get("duration_minutes") or 30)
+        db.add(
+            Task(
+                user_id=user.id,
+                title=f"{focus} ({duration} min)",
+                description=(
+                    f"From study plan '{plan.title}'. Kind: {block.get('kind', 'review')}. "
+                    f"Source: {block.get('source', 'plan')}."
+                ),
+                priority="medium",
+                deadline=datetime.combine(day, time(20, 0), tzinfo=UTC),
+                estimated_minutes=max(5, min(duration, 240)),
+                tags=["study-plan", str(plan.id)],
+                source="study_plan",
+                meta={"study_plan_id": str(plan.id), "kind": block.get("kind", "review")},
+            )
+        )
+        created += 1
+
+    if created == 0:
+        raise Conflict("No valid dated blocks found in this plan", code="EMPTY_STUDY_PLAN")
+
+    plan.approved = True
+    plan.status = "active"
+    plan.meta = {**(plan.meta or {}), "applied_task_count": created}
+    await audit_life(
+        db,
+        user.id,
+        "academics.study_plan.applied",
+        "study_plan",
+        str(plan.id),
+        meta={"tasks_created": created},
+        level=1,
+    )
+    await db.commit()
+    return {**serialize(plan), "tasks_created": created, "already_applied": False}
 
 
 class ExamPrepRequest(BaseModel):

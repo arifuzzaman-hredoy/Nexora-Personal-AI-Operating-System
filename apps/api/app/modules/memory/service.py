@@ -18,7 +18,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any, cast
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.embeddings import EmbeddingProvider, get_embedding_provider
@@ -410,6 +410,12 @@ class MemoryService:
             stmt = stmt.where(MemoryItem.confidence <= Decimal(str(confidence_max)))
         if cursor is not None:
             stmt = stmt.where(MemoryItem.created_at < cursor)
+        # Expired memories are never returned by generic reads. They remain in
+        # the table until the owner (or a retention purge) truly deletes them.
+        now = utcnow()
+        stmt = stmt.where(
+            or_(MemoryItem.expires_at.is_(None), MemoryItem.expires_at > now)
+        )
         stmt = stmt.order_by(MemoryItem.created_at.desc()).limit(max(1, min(limit, 100)))
         items = list((await self.db.scalars(stmt)).all())
         if include_sensitive:
@@ -728,3 +734,49 @@ class MemoryService:
         drop.version += 1
         await self._snapshot(drop, reason="resolve")
         await self.db.flush()
+
+
+async def purge_expired(
+    db: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    limit: int = 500,
+    now: datetime | None = None,
+) -> int:
+    """Hard-delete owner memories whose ``expires_at`` has passed.
+
+    Expired rows are already invisible to list/search/export. Purge is the
+    explicit cleanup step (owner-triggered or a scheduled operator job); it is
+    batched so a large backlog never blocks the API for long. The audit row
+    records only a count, never the content of deleted memories.
+    """
+    cutoff = now or utcnow()
+    ids = list(
+        (
+            await db.scalars(
+                select(MemoryItem.id)
+                .where(
+                    MemoryItem.user_id == user_id,
+                    MemoryItem.status != "deleted",
+                    MemoryItem.expires_at.is_not(None),
+                    MemoryItem.expires_at <= cutoff,
+                )
+                .limit(max(1, min(limit, 1000)))
+            )
+        ).all()
+    )
+    if not ids:
+        return 0
+    await db.execute(delete(MemoryItem).where(MemoryItem.id.in_(ids)))
+    await audit.record(
+        db,
+        actor_type="user",
+        actor_id=str(user_id),
+        action="memory.expired.purged",
+        outcome="allowed",
+        target_type="memory_item",
+        target_id="expired",
+        level=1,
+        meta={"deleted": len(ids)},
+    )
+    return len(ids)

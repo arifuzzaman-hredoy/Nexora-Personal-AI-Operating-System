@@ -778,3 +778,109 @@ async def test_benchmark_without_key_is_not_verified(
 
 def _unused() -> None:
     _ = timedelta(days=1)  # keep import referenced for future cases
+
+
+# ---------------------------------------------------------------------------
+# Mission 16.2: Telegram conversation memory (persistent, per chat)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_telegram_conversation_history_persists_and_is_per_chat(
+    db, owner: dict, monkeypatch
+) -> None:
+    """One persistent conversation per Telegram chat; history reaches the AI.
+
+    Reproduces the reported bug ("My name is Hredoy" forgotten) at the
+    mechanism level: the second orchestrator call must receive the first
+    exchange as history, and a second Telegram user must not share it.
+    """
+    import uuid as _uuid
+
+    from app.ai.orchestrator import Orchestrator
+    from app.core.config import get_settings
+    from app.modules.ai import conversations as conversation_service
+    from app.modules.ai.models import Conversation, Message
+    from app.modules.integrations import telegram_service
+    from sqlalchemy import func, select
+
+    user_id = _uuid.UUID(owner["user"]["id"])
+    for telegram_id in (550001, 550002):
+        code, _ = await telegram_service.mint_link_code(db, user_id=user_id)
+        await telegram_service.redeem_link_code(
+            db,
+            code=code,
+            telegram_user_id=telegram_id,
+            chat_id=telegram_id,
+            username=f"tg{telegram_id}",
+        )
+    await db.commit()
+
+    captured: dict[int, list[list[dict]]] = {550001: [], 550002: []}
+    current = {"chat": 550001}
+
+    async def fake_stream(self, *, run, conversation, user_message, history, cancel=None):
+        captured[current["chat"]].append(list(history))
+        await conversation_service.append_message(
+            self.db,
+            conversation_id=conversation.id,
+            role="assistant",
+            content=f"ack:{user_message[:30]}",
+        )
+        yield {"event": "token", "data": {"text": "ack"}}
+
+    monkeypatch.setattr(Orchestrator, "stream", fake_stream)
+
+    def update(text: str) -> dict:
+        chat = current["chat"]
+        return {
+            "message": {
+                "text": text,
+                "from": {"id": chat, "username": f"tg{chat}"},
+                "chat": {"id": chat},
+            }
+        }
+
+    settings = get_settings()
+    await telegram_service.handle_update(db, settings=settings, update=update("My name is Hredoy."))
+    await db.commit()
+    await telegram_service.handle_update(db, settings=settings, update=update("What is my name?"))
+    await db.commit()
+
+    assert captured[550001][0] == []
+    second_history = " ".join(m["content"] for m in captured[550001][1])
+    assert "My name is Hredoy." in second_history
+    assert any(m["role"] == "assistant" for m in captured[550001][1])
+
+    # Exactly one conversation per Telegram chat, holding both exchanges.
+    conversations = list(
+        (
+            await db.scalars(
+                select(Conversation).where(
+                    Conversation.user_id == user_id,
+                    Conversation.title == "Telegram chat 550001",
+                )
+            )
+        ).all()
+    )
+    assert len(conversations) == 1
+    message_count = await db.scalar(
+        select(func.count())
+        .select_from(Message)
+        .where(Message.conversation_id == conversations[0].id)
+    )
+    assert message_count == 4  # user+assistant x 2
+
+    # A different Telegram chat does not share history.
+    current["chat"] = 550002
+    await telegram_service.handle_update(
+        db, settings=settings, update=update("Hello from the other chat")
+    )
+    await db.commit()
+    assert captured[550002][0] == []
+    other = await db.scalar(
+        select(Conversation).where(
+            Conversation.user_id == user_id, Conversation.title == "Telegram chat 550002"
+        )
+    )
+    assert other is not None and other.id != conversations[0].id

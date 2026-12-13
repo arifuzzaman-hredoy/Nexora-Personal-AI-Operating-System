@@ -24,6 +24,10 @@ from app.api.schemas_memory import (
     DocumentOut,
     MemoryConflictOut,
     MemoryConflictResolve,
+    MemoryExportItem,
+    MemoryExportOut,
+    MemoryImportRequest,
+    MemoryImportResult,
     MemoryLinkCreate,
     MemoryLinkOut,
     MemoryOnboardingRequest,
@@ -34,6 +38,8 @@ from app.api.schemas_memory import (
     UpdateMemoryRequest,
 )
 from app.core.errors import Conflict
+from app.db.base import utcnow
+from app.modules.audit import service as audit
 from app.modules.memory.documents import (
     delete_document,
     get_document,
@@ -50,7 +56,7 @@ from app.modules.memory.models import (
     MemoryVersion,
 )
 from app.modules.memory.search import search_memory
-from app.modules.memory.service import MemoryService
+from app.modules.memory.service import MemoryService, purge_expired
 
 router = APIRouter(prefix="/memory", tags=["memory"])
 
@@ -598,6 +604,177 @@ async def search_memories(
     if include_sensitive:
         await db.commit()
     return [_search_out(result) for result in results]
+
+
+@router.get("/categories")
+async def memory_categories(user: CurrentUser) -> dict[str, Any]:
+    """Vocabulary for owner UIs (no data is read or inferred)."""
+    from app.modules.memory import categories as memory_categories_module
+
+    return {
+        "categories": list(memory_categories_module.DEFAULT_CATEGORIES),
+        "kinds": list(memory_categories_module.MEMORY_KINDS),
+        "source_types": list(memory_categories_module.SOURCE_TYPES),
+        "verification_statuses": list(memory_categories_module.VERIFICATION_STATUSES),
+        "sensitivity_levels": list(memory_categories_module.SENSITIVITY_LEVELS),
+        "statuses": list(memory_categories_module.MEMORY_STATUSES),
+        "relations": list(memory_categories_module.RELATION_TYPES),
+        "retention": ["permanent", "standard", "short"],
+    }
+
+
+@router.post("/purge-expired")
+async def purge_expired_memories(
+    db: DbSession,
+    user: CurrentUser,
+    _csrf: CsrfProtected,
+    _rl: MemoryWriteRateLimit,
+    limit: int = Query(500, ge=1, le=1000),
+) -> dict[str, Any]:
+    """Permanently delete expired memories (batched, owner-scoped).
+
+    Expired rows are already hidden everywhere; this is explicit cleanup.
+    The response reports a count only, never deleted content.
+    """
+    deleted = await purge_expired(db, user_id=user.id, limit=limit)
+    await db.commit()
+    return {"deleted": deleted, "limit": limit}
+
+
+# ---------------------------------------------------------------------------
+# Owner import / export (Mission 18) - static routes before /{memory_id}
+# ---------------------------------------------------------------------------
+
+
+@router.get("/export", response_model=MemoryExportOut)
+async def export_memories(
+    db: DbSession,
+    user: CurrentUser,
+    settings: AppSettings,
+    include_sensitive: bool = Query(False),
+    limit: int = Query(1000, ge=1, le=5000),
+) -> MemoryExportOut:
+    """Export the owner's active memories as portable JSON.
+
+    Sensitive items are excluded unless the owner explicitly opts in; the
+    export contains the redacted projection (never the encrypted blob).
+    """
+    stmt = select(MemoryItem).where(
+        MemoryItem.user_id == user.id, MemoryItem.status == "active"
+    )
+    if not include_sensitive:
+        stmt = stmt.where(MemoryItem.sensitivity != "sensitive")
+    stmt = stmt.where(
+        (MemoryItem.expires_at.is_(None)) | (MemoryItem.expires_at > utcnow())
+    )
+    stmt = stmt.order_by(MemoryItem.created_at.desc()).limit(limit)
+    rows = list((await db.scalars(stmt)).all())
+    await audit.record(
+        db,
+        actor_type="user",
+        actor_id=str(user.id),
+        action="memory.export",
+        outcome="allowed",
+        target_type="memory_item",
+        target_id=str(user.id),
+        level=1 if include_sensitive else 0,
+        meta={"count": len(rows), "include_sensitive": include_sensitive},
+    )
+    await db.commit()
+    return MemoryExportOut(
+        exported_at=utcnow(),
+        item_count=len(rows),
+        items=[
+            MemoryExportItem(
+                category=item.category,
+                kind=item.kind,
+                content=item.content_redacted,
+                source_type=item.source_type,
+                source_ref=item.source_ref,
+                source_at=item.source_at,
+                confidence=float(item.confidence) if item.confidence is not None else None,
+                verification_status=item.verification_status,
+                sensitivity=item.sensitivity,
+                expires_at=item.expires_at,
+                retention=item.retention,
+                metadata=item.metadata_ or {},
+                created_at=item.created_at,
+            )
+            for item in rows
+        ],
+    )
+
+
+@router.post("/import", response_model=MemoryImportResult)
+async def import_memories(
+    payload: MemoryImportRequest,
+    db: DbSession,
+    user: CurrentUser,
+    settings: AppSettings,
+    _csrf: CsrfProtected,
+    _rate: MemoryWriteRateLimit,
+) -> MemoryImportResult:
+    """Import owner-provided memories with duplicate detection.
+
+    Imported rows are recorded as ``source_type="import"`` and remain
+    ``unverified`` unless the payload explicitly says otherwise; an AI or web
+    page can never call this endpoint without the owner's session + CSRF.
+    """
+    service = MemoryService(db, user=user, settings=settings)
+    imported = 0
+    skipped: list[dict[str, str]] = []
+    for index, item in enumerate(payload.items):
+        if payload.dry_run:
+            imported += 1
+            continue
+        try:
+            await service.create(
+                category=item.category,
+                content=item.content,
+                kind=item.kind,
+                source_type="import",
+                confidence=(
+                    Decimal(str(item.confidence)) if item.confidence is not None else None
+                ),
+                # Imported data is user-supplied but not re-verified here:
+                # "confirmed" must come from an explicit confirm action.
+                verification_status=(
+                    "unverified"
+                    if item.verification_status in (None, "confirmed")
+                    else item.verification_status
+                ),
+                sensitivity=item.sensitivity,
+                metadata=item.metadata,
+            )
+        except Conflict as exc:
+            skipped.append(
+                {
+                    "index": str(index),
+                    "reason": exc.code or "CONFLICT",
+                    "message": str(exc)[:200],
+                }
+            )
+            continue
+        imported += 1
+    if not payload.dry_run:
+        await audit.record(
+            db,
+            actor_type="user",
+            actor_id=str(user.id),
+            action="memory.import",
+            outcome="allowed",
+            target_type="memory_item",
+            target_id=str(user.id),
+            level=1,
+            meta={"imported": imported, "skipped": len(skipped)},
+        )
+        await db.commit()
+    return MemoryImportResult(
+        imported_count=imported,
+        skipped_count=len(skipped),
+        skipped=skipped,
+        dry_run=payload.dry_run,
+    )
 
 
 # ---------------------------------------------------------------------------

@@ -561,3 +561,163 @@ async def test_agent_task_tool_queues_after_approval(client: AsyncClient, owner:
     )
     assert row.json()["status"] == "queued"
     assert row.json()["requested_by"] == "ai"
+
+
+# ---------------------------------------------------------------------------
+# Mission 16.2: natural-language approval (typos, Bangla, Banglish)
+# ---------------------------------------------------------------------------
+
+
+def test_approval_text_recognizes_typos_and_bangla() -> None:
+    from app.modules.integrations.telegram_service import _is_approval_text
+
+    for text in [
+        "approve",
+        "approved",
+        "aproved",  # reported typo
+        "aprove",
+        "yes approve",
+        "yes, execute",
+        "অনুমোদন দিলাম",
+        "অনুমতি দিলাম",
+        "ঠিক আছে, করো",
+        "হ্যাঁ, করো",
+        "theek ache koro",
+        "approve korlam",
+        "eta approve korlam",
+    ]:
+        assert _is_approval_text(text) is True, text
+    for text in [
+        "youtube open koro",  # a command, not an approval
+        "notepad open koro",
+        "cancel the task",
+        "ok",
+        "",
+        "what is my name?",
+    ]:
+        assert _is_approval_text(text) is False, text
+
+
+@pytest.mark.asyncio
+async def test_telegram_typo_approval_transitions_task(
+    client: AsyncClient, owner: dict, db
+) -> None:
+    await _pair(client, owner)
+    await _link_telegram(db, owner, 660010)
+    created = await _create_task(
+        client, owner, "fs.write", {"path": "C:\\Users\\USER\\Documents\\typo.txt", "content": "x"}
+    )
+    task_id = created["body"]["id"]
+    await _tg_message(db, 660010, "aproved")
+    await db.commit()
+    row = await client.get(f"/api/v1/computer/agent/tasks/{task_id}", headers=owner["headers"])
+    assert row.json()["status"] == "queued"
+
+    second = await _create_task(
+        client,
+        owner,
+        "fs.write",
+        {"path": "C:\\Users\\USER\\Documents\\bangla.txt", "content": "y"},
+    )
+    await _tg_message(db, 660010, "হ্যাঁ, করো")
+    await db.commit()
+    row2 = await client.get(
+        f"/api/v1/computer/agent/tasks/{second['body']['id']}", headers=owner["headers"]
+    )
+    assert row2.json()["status"] == "queued"
+
+
+@pytest.mark.asyncio
+async def test_telegram_approve_with_web_only_proposal_gives_guidance(
+    client: AsyncClient, owner: dict, db
+) -> None:
+    """When only an ActionProposal is pending, approval explains the web-only path."""
+    from datetime import UTC, datetime, timedelta
+
+    from app.modules.ai.models import ActionProposal
+
+    await _link_telegram(db, owner, 660011)
+    proposal = ActionProposal(
+        user_id=uuid.UUID(owner["user"]["id"]),
+        tool="settings.update_preferences",
+        args={},
+        args_hash="0" * 64,
+        level=3,
+        risk="medium",
+        preview_md="test proposal",
+        status="pending",
+        expires_at=datetime.now(UTC) + timedelta(hours=1),
+    )
+    db.add(proposal)
+    await db.commit()
+    reply = await _tg_message(db, 660011, "approve")
+    await db.commit()
+    assert reply.get("ok") is True
+    row = await db.get(ActionProposal, proposal.id)
+    assert row.status == "pending"  # never executed from Telegram
+
+
+# ---------------------------------------------------------------------------
+# Mission 17: browser capabilities follow the risk levels
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_browser_capabilities_follow_risk_levels(
+    client: AsyncClient, owner: dict
+) -> None:
+    """Read-only browser ops queue directly; typing/upload need approval."""
+    await _pair(client, owner)
+
+    direct = await _create_task(client, owner, "browser.get_page_info", {})
+    assert direct["body"]["status"] == "queued"
+    assert direct["body"]["level"] == 0
+
+    visible = await _create_task(client, owner, "browser.get_visible_text", {})
+    assert visible["body"]["status"] == "queued"
+
+    click = await _create_task(client, owner, "browser.click", {"selector": "a"})
+    assert click["body"]["status"] == "queued"
+    assert click["body"]["level"] == 1
+
+    for capability, args in [
+        ("browser.type_text", {"selector": "input", "text": "hello"}),
+        ("browser.select_option", {"selector": "select", "value": "x"}),
+        (
+            "browser.upload_file",
+            {"selector": "input[type=file]", "path": "C:\\Users\\USER\\Documents\\cv.pdf"},
+        ),
+    ]:
+        task = await _create_task(client, owner, capability, args)
+        assert task["body"]["status"] == "pending_approval", capability
+        assert task["body"]["level"] == 2, capability
+
+    unknown = await _create_task(client, owner, "browser.execute_js", {"code": "alert(1)"})
+    assert unknown["status"] == 400
+
+
+async def test_idempotency_unique_constraint_blocks_duplicate_rows(
+    client: AsyncClient, owner: dict, db
+) -> None:
+    """The DB constraint (not just the SELECT check) prevents duplicate rows."""
+    from app.modules.computer.models import AgentTask
+    from sqlalchemy.exc import IntegrityError
+
+    await _pair(client, owner)
+    created = await _create_task(
+        client, owner, "system.info", {}, idempotency_key="constraint-key-1"
+    )
+    assert created["status"] == 201
+
+    duplicate = AgentTask(
+        user_id=uuid.UUID(owner["user"]["id"]),
+        capability="system.info",
+        args={},
+        level=1,
+        status="queued",
+        idempotency_key="constraint-key-1",
+    )
+    db.add(duplicate)
+    with pytest.raises(IntegrityError):
+        await db.flush()
+    await db.rollback()

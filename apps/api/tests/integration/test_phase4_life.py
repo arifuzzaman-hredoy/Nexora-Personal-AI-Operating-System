@@ -1215,3 +1215,43 @@ async def test_unknown_item_returns_404_and_csrf_required(client: AsyncClient, o
         json={"title": "x", "unknown_field": 1},
     )
     assert strict.status_code == 400
+
+
+async def test_study_plan_approval_materializes_tasks_once(
+    client: AsyncClient, owner: dict
+) -> None:
+    """Approving a draft plan creates real tasks exactly once (idempotent)."""
+    plan = await _post(
+        client,
+        owner,
+        "/api/v1/academics/study-plans/generate",
+        {"days": 2, "hours_per_day": 1, "title": "Weekend revision"},
+    )
+    assert plan["approved"] is False
+    assert plan["status"] == "draft"
+
+    applied = await _post(
+        client, owner, f"/api/v1/academics/study-plans/{plan['id']}/apply", {}
+    )
+    assert applied["tasks_created"] >= 1
+    assert applied["already_applied"] is False
+    assert applied["approved"] is True
+
+    tasks = await _get(client, owner, "/api/v1/productivity/tasks", {"limit": 100})
+    rows = tasks if isinstance(tasks, list) else tasks.get("items", [])
+    matching = [row for row in rows if "study-plan" in (row.get("tags") or [])]
+    assert len(matching) == applied["tasks_created"]
+
+    again = await _post(
+        client, owner, f"/api/v1/academics/study-plans/{plan['id']}/apply", {}
+    )
+    assert again["tasks_created"] == 0
+    assert again["already_applied"] is True
+    tasks_after = await _get(client, owner, "/api/v1/productivity/tasks", {"limit": 100})
+    rows_after = (
+        tasks_after if isinstance(tasks_after, list) else tasks_after.get("items", [])
+    )
+    assert (
+        len([row for row in rows_after if "study-plan" in (row.get("tags") or [])])
+        == len(matching)
+    )

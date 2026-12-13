@@ -23,9 +23,10 @@ import uuid
 from datetime import timedelta
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Header, Query, status
+from fastapi import APIRouter, Depends, Header, Query, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 
 from app.api.deps import (
     AppSettings,
@@ -34,6 +35,7 @@ from app.api.deps import (
     CurrentUser,
     DbSession,
     audit_actor,
+    session_rate_limit,
 )
 from app.core.errors import NotFound, Unauthenticated, ValidationFailed
 from app.db.base import utcnow
@@ -52,6 +54,14 @@ owner_router = APIRouter(prefix="/computer/agent", tags=["computer-agent"])
 agent_router = APIRouter(prefix="/computer/agent", tags=["computer-agent"])
 
 _ONLINE_WINDOW = timedelta(seconds=90)
+# An agent task claimed but never reported within this window is marked failed
+# (not retried) so a crashed agent cannot leave the queue stuck.
+STALE_EXECUTING = timedelta(minutes=15)
+
+# Task creation is a mutating owner action: cap it per session so a runaway
+# loop (or a compromised page with the owner's CSRF token) cannot flood the
+# agent queue.
+TaskCreateRateLimit = Annotated[None, Depends(session_rate_limit("computer_task", 60))]
 
 
 # ---------------------------------------------------------------------------
@@ -269,6 +279,7 @@ async def create_task(
     db: DbSession,
     user: CurrentUser,
     _csrf: CsrfProtected,
+    _rate: TaskCreateRateLimit,
 ) -> dict[str, Any]:
     level = level_for(payload.capability)
     if level is None:
@@ -303,13 +314,27 @@ async def create_task(
         capability=payload.capability,
         args=payload.args,
         level=level,
-        status="queued" if level == 1 else "pending_approval",
+        status="queued" if level <= 1 else "pending_approval",
         idempotency_key=payload.idempotency_key,
         expires_at=now + timedelta(hours=DEFAULT_TASK_TTL_HOURS),
         requested_by="owner",
     )
     db.add(row)
-    await db.flush()
+    try:
+        await db.flush()
+    except IntegrityError:
+        # Concurrent request won the (user_id, idempotency_key) unique index.
+        # Roll back and return the row that was actually committed.
+        await db.rollback()
+        existing = await db.scalar(
+            select(AgentTask).where(
+                AgentTask.user_id == user.id,
+                AgentTask.idempotency_key == payload.idempotency_key,
+            )
+        )
+        if existing is None:
+            raise
+        return _task_out(existing)
     await audit.record(
         db,
         actor_type="user",
@@ -447,7 +472,11 @@ async def cancel_task(
 ) -> dict[str, Any]:
     task = await _owned_task(db, user, task_id)
     task = await _transition(
-        db, task, expected={"pending_approval", "queued"}, new="cancelled", user=user
+        db,
+        task,
+        expected={"pending_approval", "queued", "executing"},
+        new="cancelled",
+        user=user,
     )
     await db.commit()
     return _task_out(task)
@@ -502,6 +531,38 @@ async def poll_task(
         return {"ok": True, "paused": True, "task": None}
 
     now = utcnow()
+    # A crashed/killed agent leaves tasks in ``executing`` forever; the owner
+    # could neither see a final state nor create a replacement. After a
+    # generous timeout we mark them failed (never re-queue: re-running an
+    # unknown action could duplicate a side effect).
+    stale = await db.execute(
+        update(AgentTask)
+        .where(
+            AgentTask.user_id == device.user_id,
+            AgentTask.status == "executing",
+            AgentTask.claimed_at.is_not(None),
+            AgentTask.claimed_at < now - STALE_EXECUTING,
+        )
+        .values(
+            status="failed",
+            error_code="TASK_STALE",
+            error_message="Agent stopped reporting before returning a result",
+            finished_at=now,
+            updated_at=now,
+        )
+    )
+    if stale.rowcount:
+        await audit.record(
+            db,
+            actor_type="system",
+            actor_id=f"local-agent:{device.id}",
+            action="computer.task.reclaimed",
+            outcome="failed",
+            target_type="computer_device",
+            target_id=str(device.id),
+            level=1,
+            meta={"count": stale.rowcount},
+        )
     await db.execute(
         update(AgentTask)
         .where(

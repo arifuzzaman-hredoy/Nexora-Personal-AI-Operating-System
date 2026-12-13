@@ -39,10 +39,12 @@ function getRecognitionCtor(): RecognitionCtor | null {
  */
 export function VoiceControls({
   onTranscript,
+  onWakeCommand,
   lastReply,
   disabled,
 }: {
   onTranscript: (text: string) => void;
+  onWakeCommand?: (text: string) => void;
   lastReply: string | null;
   disabled?: boolean;
 }) {
@@ -60,6 +62,32 @@ export function VoiceControls({
     }
   });
   const spokenRef = useRef<string | null>(null);
+  const [wakeMode, setWakeMode] = useState(false);
+  const [wakeListening, setWakeListening] = useState(false);
+  const [wakePhrase, setWakePhrase] = useState<string>(() => {
+    if (typeof window === "undefined") return "hey nexora";
+    try {
+      return window.localStorage.getItem("nexora-wake-phrase") || "hey nexora";
+    } catch {
+      return "hey nexora";
+    }
+  });
+  const wakeModeRef = useRef(false);
+  const wakePhraseRef = useRef(wakePhrase);
+  const wakeTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    wakeModeRef.current = wakeMode;
+  }, [wakeMode]);
+
+  useEffect(() => {
+    wakePhraseRef.current = wakePhrase;
+    try {
+      window.localStorage.setItem("nexora-wake-phrase", wakePhrase);
+    } catch {
+      /* storage unavailable - applies to this session */
+    }
+  }, [wakePhrase]);
 
   function resolveLang(): string {
     if (voiceLang === "bn-BD" || voiceLang === "en-US") return voiceLang;
@@ -77,6 +105,7 @@ export function VoiceControls({
 
   useEffect(() => {
     return () => {
+      if (wakeTimerRef.current !== null) window.clearTimeout(wakeTimerRef.current);
       try {
         recognitionRef.current?.stop();
       } catch {
@@ -105,6 +134,94 @@ export function VoiceControls({
       /* noop */
     }
     setListening(false);
+    setWakeListening(false);
+  }
+
+  function stopWakeMode() {
+    wakeModeRef.current = false;
+    setWakeMode(false);
+    setWakeListening(false);
+    if (wakeTimerRef.current !== null) {
+      window.clearTimeout(wakeTimerRef.current);
+      wakeTimerRef.current = null;
+    }
+    try {
+      recognitionRef.current?.stop();
+    } catch {
+      /* noop */
+    }
+  }
+
+  function startWakeLoop() {
+    const Ctor = getRecognitionCtor();
+    if (!Ctor) {
+      setVoiceError("Wake word needs browser speech support. Type your message instead.");
+      stopWakeMode();
+      return;
+    }
+    const recognition = new Ctor();
+    recognition.lang = resolveLang();
+    recognition.interimResults = false;
+    // Explicit opt-in only: continuous listening runs ONLY while the owner has
+    // turned wake mode on, and the UI shows a recording indicator.
+    recognition.continuous = true;
+    recognition.maxAlternatives = 1;
+    recognition.onresult = (event) => {
+      const transcript = String(event.results?.[event.resultIndex]?.[0]?.transcript ?? "").trim();
+      if (!transcript) return;
+      const phrase = (wakePhraseRef.current || "hey nexora").toLowerCase().trim();
+      const lower = transcript.toLowerCase();
+      const at = lower.indexOf(phrase);
+      if (at === -1) return;
+      const command = transcript
+        .slice(at + phrase.length)
+        .replace(/^[\s,.:;!?-]+/, "")
+        .trim();
+      if (!command) {
+        setVoiceError("Wake phrase detected. Say your command next.");
+        return;
+      }
+      setVoiceError(null);
+      stopWakeMode();
+      if (onWakeCommand) onWakeCommand(command);
+      else onTranscript(command);
+    };
+    recognition.onerror = (event) => {
+      if (event.error === "not-allowed" || event.error === "service-not-allowed") {
+        setVoiceError("Microphone permission was denied. Allow microphone access, or type instead.");
+        stopWakeMode();
+      }
+    };
+    recognition.onend = () => {
+      setWakeListening(false);
+      if (wakeModeRef.current) {
+        // Browsers stop recognition after silence; restart only while the
+        // owner keeps wake mode explicitly enabled.
+        wakeTimerRef.current = window.setTimeout(() => {
+          if (wakeModeRef.current) startWakeLoop();
+        }, 500);
+      }
+    };
+    recognitionRef.current = recognition;
+    try {
+      recognition.start();
+      setWakeListening(true);
+    } catch {
+      setVoiceError("Wake word could not start. Check microphone permissions.");
+      stopWakeMode();
+    }
+  }
+
+  function toggleWake() {
+    if (wakeMode) {
+      stopWakeMode();
+      return;
+    }
+    if (listening) stopListening();
+    setVoiceError(null);
+    wakeModeRef.current = true;
+    setWakeMode(true);
+    startWakeLoop();
   }
 
   function toggleListening() {
@@ -112,6 +229,7 @@ export function VoiceControls({
       stopListening();
       return;
     }
+    if (wakeMode) stopWakeMode();
     const Ctor = getRecognitionCtor();
     if (!Ctor) {
       setVoiceError("Voice input is not supported in this browser. Type your message instead.");
@@ -197,6 +315,37 @@ export function VoiceControls({
           "🎤 Voice"
         )}
       </Button>
+      <Button
+        type="button"
+        variant="secondary"
+        size="sm"
+        onClick={toggleWake}
+        disabled={disabled || !supported}
+        aria-pressed={wakeMode}
+        title="Explicit wake-word mode: while on, the microphone stays open and NEXORA listens for your wake phrase only. Turn it off at any time."
+      >
+        {wakeListening ? (
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-2 w-2 animate-pulse rounded-full bg-danger" aria-hidden="true" />
+            Wake word on
+          </span>
+        ) : (
+          "👂 Wake word off"
+        )}
+      </Button>
+      {wakeMode ? (
+        <label className="flex items-center gap-1.5 text-[11px] text-muted">
+          <span>Phrase</span>
+          <input
+            className="input !w-36 !py-1 text-[11px]"
+            value={wakePhrase}
+            maxLength={40}
+            onChange={(event) => setWakePhrase(event.target.value)}
+            aria-label="Wake phrase"
+            title="Custom wake phrase. Default: hey nexora. Turn wake mode off to stop the microphone."
+          />
+        </label>
+      ) : null}
       <Button
         type="button"
         variant="ghost"

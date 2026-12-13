@@ -59,6 +59,48 @@ CAPABILITIES: dict[str, Capability] = {
     "screen.capture": Capability(
         "screen.capture", 1, "Capture a screenshot locally (metadata only is reported)"
     ),
+    # ---- Mission 17: browser automation (NEXORA-managed profile) ----------
+    "browser.session_start": Capability(
+        "browser.session_start", 1, "Start a controlled browser session"
+    ),
+    "browser.session_status": Capability(
+        "browser.session_status", 1, "Current browser session, tab and page state"
+    ),
+    "browser.session_stop": Capability(
+        "browser.session_stop", 1, "Stop the browser session immediately"
+    ),
+    "browser.open_url": Capability(
+        "browser.open_url", 1, "Open a public URL in the controlled session"
+    ),
+    "browser.new_tab": Capability("browser.new_tab", 1, "Open a new tab"),
+    "browser.list_tabs": Capability("browser.list_tabs", 1, "List open tabs"),
+    "browser.switch_tab": Capability("browser.switch_tab", 1, "Switch to a tab"),
+    "browser.close_tab": Capability("browser.close_tab", 1, "Close a tab"),
+    "browser.navigate_back": Capability("browser.navigate_back", 1, "Go back in history"),
+    "browser.navigate_forward": Capability("browser.navigate_forward", 1, "Go forward in history"),
+    "browser.reload": Capability("browser.reload", 1, "Reload the current page"),
+    "browser.get_page_info": Capability("browser.get_page_info", 0, "Read page title and URL"),
+    "browser.get_visible_text": Capability(
+        "browser.get_visible_text", 0, "Read visible public page text"
+    ),
+    "browser.find_element": Capability("browser.find_element", 1, "Inspect matching page elements"),
+    "browser.click": Capability("browser.click", 1, "Click a visible element"),
+    "browser.type_text": Capability("browser.type_text", 2, "Type text into a field"),
+    "browser.clear_field": Capability("browser.clear_field", 2, "Clear a form field"),
+    "browser.select_option": Capability("browser.select_option", 2, "Choose a dropdown option"),
+    "browser.scroll": Capability("browser.scroll", 1, "Scroll the page"),
+    "browser.screenshot": Capability(
+        "browser.screenshot", 1, "Capture the browser viewport locally"
+    ),
+    "browser.search_web": Capability(
+        "browser.search_web", 1, "Search the public web and list results"
+    ),
+    "browser.upload_file": Capability(
+        "browser.upload_file", 2, "Attach a local file to a page input"
+    ),
+    "browser.list_downloads": Capability(
+        "browser.list_downloads", 1, "List downloaded file metadata (never opens files)"
+    ),
 }
 
 # Executable allowlist for app.open (lower-case process/alias name -> launcher).

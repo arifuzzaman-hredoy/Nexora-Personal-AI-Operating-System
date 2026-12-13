@@ -239,6 +239,40 @@ async def _say(
     return {"ok": True, "linked": True, **extra, **reply}
 
 
+_APPROVAL_EN = {
+    "approve", "approved", "aproved", "aprove", "approve it", "yes approve",
+    "yes execute", "yes, execute", "execute", "go ahead", "do it",
+}
+_APPROVAL_BANGLISH = {
+    "theek ache koro", "thik ache koro", "tik ache koro", "haan koro",
+    "ha koro", "approve korlam", "approve koro", "hyan koro",
+}
+_BANGLA_YES = ("হ্যাঁ", "ঠিক আছে", "অনুমোদন", "অনুমতি")
+_BANGLA_DO = ("করো", "কোরো", "দিলাম", "দাও", "দিন")
+
+
+def _is_approval_text(text: str) -> bool:
+    """Reasonable approval phrasings (typos, Bangla, Banglish) WITHOUT becoming
+    a security bypass: the approval helper still enforces exactly-one-pending,
+    ownership, expiry, level limits and replay protection."""
+    import re as _re
+
+    raw = (text or "").lower()
+    if not raw.strip():
+        return False
+    normalized = " ".join(_re.sub(r"[^a-z0-9\u0980-\u09ff\s]", " ", raw).split())
+    if normalized in _APPROVAL_EN or normalized in _APPROVAL_BANGLISH:
+        return True
+    if any(y in text for y in _BANGLA_YES) and any(d in text for d in _BANGLA_DO):
+        return True
+    if "অনুমোদন" in text or "অনুমতি" in text:
+        return True
+    tokens = set(normalized.split())
+    if tokens & {"approve", "approved", "aproved", "aprove"}:
+        return True
+    return bool("yes" in tokens and tokens & {"execute", "approve"})
+
+
 async def _approve_computer_task(
     db: AsyncSession, *, settings: Any, user_id: uuid.UUID, chat_id: int, arg: str
 ) -> dict[str, Any]:
@@ -267,9 +301,30 @@ async def _approve_computer_task(
             )
         ).all()
     )
-    if arg:
-        pending = [t for t in pending if str(t.id).startswith(arg)]
+    candidate = (arg or "").strip()
+    # Only a UUID-like token is a task-ID filter; "koro"/"please" wording is not.
+    if candidate and not (
+        4 <= len(candidate) <= 36
+        and all(ch in "0123456789abcdefABCDEF-" for ch in candidate)
+    ):
+        candidate = ""
+    if candidate:
+        pending = [t for t in pending if str(t.id).startswith(candidate)]
     if not pending:
+        from app.modules.ai.models import ActionProposal
+
+        proposal = await db.scalar(
+            select(ActionProposal)
+            .where(ActionProposal.user_id == user_id, ActionProposal.status == "pending")
+            .order_by(ActionProposal.created_at.desc())
+            .limit(1)
+        )
+        if proposal is not None:
+            return await say(
+                f"There is a pending NEXORA proposal for {proposal.tool} "
+                f"({str(proposal.id)[:12]}). For security it must be approved in the web "
+                "Approval Center with re-authentication. Nothing was executed."
+            )
         return await say("No pending approval matches. Nothing was executed.")
     if len(pending) > 1:
         lines = "\n".join(
@@ -530,17 +585,18 @@ async def handle_update(
                 db, settings=settings, user_id=user_id, chat_id=chat_id,
                 text="Usage: /chat <your message>",
             )
-        answer = await _run_chat(db, settings=settings, user_id=user_id, prompt=prompt)
+        answer = await _run_chat(
+            db, settings=settings, user_id=user_id, chat_id=chat_id, prompt=prompt
+        )
         return await _say(
             db, settings=settings, user_id=user_id, chat_id=chat_id, text=answer[:4000]
         )
 
-    # --- computer-task approvals (Mission 15) --------------------------------
-    # "approve" / "approved" / "yes execute" with exactly one unambiguous
-    # pending Level-2 task executes it; Level 3 and authz-sensitive proposals
-    # stay web-only (reauth-capable surface).
-    approve_words = {"approve", "approved", "yes execute", "yes, execute", "execute"}
-    if command in {"approve", "approved"} or text.lower() in approve_words:
+    # --- computer-task approvals (Mission 15/16.2) ---------------------------
+    # Natural-language approval (typos, Bangla, Banglish) with exactly one
+    # unambiguous pending Level-2 task; Level 3 and web-only proposals are
+    # refused with guidance (reauth-capable surface required).
+    if _is_approval_text(text):
         return await _approve_computer_task(
             db, settings=settings, user_id=user_id, chat_id=chat_id, arg=arg.strip()
         )
@@ -564,19 +620,26 @@ async def handle_update(
 
     # Default: any other text is a normal conversation handled by the master
     # AI orchestrator (no "/chat" prefix required).
-    answer = await _run_chat(db, settings=settings, user_id=user_id, prompt=text)
+    answer = await _run_chat(
+        db, settings=settings, user_id=user_id, chat_id=chat_id, prompt=text
+    )
     return await _say(
         db, settings=settings, user_id=user_id, chat_id=chat_id, text=answer[:4000]
     )
 
 
 async def _run_chat(
-    db: AsyncSession, *, settings: Any, user_id: uuid.UUID, prompt: str
+    db: AsyncSession, *, settings: Any, user_id: uuid.UUID, chat_id: int, prompt: str
 ) -> str:
-    """Run the central orchestrator (same permissions/approvals as web)."""
+    """Run the central orchestrator (same permissions/approvals as web).
+
+    Telegram keeps ONE persistent conversation per Telegram chat (owner-scoped)
+    and passes its recent history to the orchestrator, so follow-ups like
+    "What is my name?" work across messages, restarts and instances.
+    """
     from app.ai.orchestrator import Orchestrator
     from app.modules.ai import conversations as conversation_service
-    from app.modules.ai.models import AgentRun
+    from app.modules.ai.models import AgentRun, Conversation
     from app.modules.settings.models import UserSettings
     from app.modules.users.models import User
 
@@ -588,9 +651,29 @@ async def _run_chat(
         prefs = UserSettings(user_id=user_id)
         db.add(prefs)
         await db.flush()
-    conversation = await conversation_service.create(
-        db, user_id=user_id, title="Telegram chat", mode=prefs.operating_mode
+    conversation = await db.scalar(
+        select(Conversation)
+        .where(
+            Conversation.user_id == user_id,
+            Conversation.title == f"Telegram chat {chat_id}",
+            Conversation.archived_at.is_(None),
+        )
+        .order_by(Conversation.last_message_at.desc().nullslast(), Conversation.created_at.desc())
+        .limit(1)
     )
+    if conversation is None:
+        conversation = await conversation_service.create(
+            db, user_id=user_id, title=f"Telegram chat {chat_id}", mode=prefs.operating_mode
+        )
+    # History BEFORE this message is appended (owner-scoped conversation only).
+    rows = await conversation_service.recent_messages(
+        db, conversation_id=conversation.id, limit=40
+    )
+    history = [
+        {"role": row.role, "content": row.content}
+        for row in rows
+        if row.role in {"user", "assistant"} and row.content
+    ]
     await conversation_service.append_message(
         db, conversation_id=conversation.id, role="user", content=prompt
     )
@@ -607,7 +690,7 @@ async def _run_chat(
     parts: list[str] = []
     error_text: str | None = None
     async for event in orchestrator.stream(
-        run=run, conversation=conversation, user_message=prompt, history=[], cancel=None
+        run=run, conversation=conversation, user_message=prompt, history=history, cancel=None
     ):
         kind = event.get("event")
         data = event.get("data") or {}

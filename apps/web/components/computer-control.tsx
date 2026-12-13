@@ -44,6 +44,7 @@ interface AgentTaskRow {
   status: string;
   created_at: string | null;
   error_code: string | null;
+  result?: Record<string, unknown> | null;
 }
 
 export function ComputerControlConsole() {
@@ -71,7 +72,7 @@ export function ComputerControlConsole() {
         apiFetch<{ allowed_roots: string[] }>("/api/v1/computer/allowed-directories"),
         apiFetch<{ nexora_runs: ProcessRow[] }>("/api/v1/computer/processes"),
         apiFetch<AgentDeviceRow[]>("/api/v1/computer/agent/devices").catch(() => []),
-        apiFetch<AgentTaskRow[]>("/api/v1/computer/agent/tasks?limit=8").catch(() => []),
+        apiFetch<AgentTaskRow[]>("/api/v1/computer/agent/tasks?limit=30").catch(() => []),
       ]);
       setStatus(statusRow);
       setAllowedDirs(dirs.allowed_roots);
@@ -170,8 +171,23 @@ export function ComputerControlConsole() {
     }
   }
 
-  async function toggleAgentPause(device: AgentDeviceRow) {
+  async function browserCommand(capability: string) {
     setBusy(true);
+    setError(null);
+    try {
+      await mutate<unknown>("/api/v1/computer/agent/tasks", {
+        method: "POST",
+        json: { capability, args: {} },
+      });
+      await load();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Browser command failed.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function toggleAgentPause(device: AgentDeviceRow) {    setBusy(true);
     setError(null);
     try {
       await mutate<unknown>(`/api/v1/computer/agent/devices/${device.id}/pause`, {
@@ -188,8 +204,7 @@ export function ComputerControlConsole() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <Badge tone={status?.autonomy_paused ? "warn" : "ok"}>{status?.autonomy_paused ? "Autonomy paused" : "Autonomy active"}</Badge>
+      <div className="flex flex-wrap items-center justify-between gap-3">        <Badge tone={status?.autonomy_paused ? "warn" : "ok"}>{status?.autonomy_paused ? "Autonomy paused" : "Autonomy active"}</Badge>
         <Button variant="danger" onClick={() => void emergencyStop()} disabled={busy}>Emergency stop</Button>
       </div>
 
@@ -372,6 +387,43 @@ export function ComputerControlConsole() {
           </CardBody>
         </Card>
       ) : null}
+
+      <Card>
+        <CardHeader
+          title="Browser session"
+          description="Controlled Edge/Chrome session with a NEXORA-only profile. Actions run on your Windows computer through the Local Agent."
+        />
+        <CardBody className="space-y-3">
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" disabled={busy} onClick={() => void browserCommand("browser.session_start")}>Start session</Button>
+            <Button size="sm" variant="secondary" disabled={busy} onClick={() => void browserCommand("browser.session_status")}>Check status</Button>
+            <Button size="sm" variant="danger" disabled={busy} onClick={() => void browserCommand("browser.session_stop")}>Stop browsing</Button>
+          </div>
+          {(() => {
+            const rows = agentTasks.filter((task) => task.capability.startsWith("browser.")).slice(0, 6);
+            if (rows.length === 0) return <p className="text-sm text-muted">No browser activity yet.</p>;
+            return (
+              <ul className="space-y-1.5 text-xs">
+                {rows.map((task) => {
+                  const result = (task.result ?? {}) as { url?: string; title?: string; running?: boolean };
+                  return (
+                    <li key={task.id} className="flex flex-wrap items-center gap-2 border-t border-line pt-1.5">
+                      <span className="font-mono">{task.capability.replace("browser.", "")}</span>
+                      <Badge tone={task.status === "completed" ? "ok" : task.status === "failed" ? "danger" : task.status === "pending_approval" ? "warn" : "neutral"}>{task.status}</Badge>
+                      {result.url ? <span className="truncate text-muted">{result.title || result.url}</span> : null}
+                      {typeof result.running === "boolean" ? <span className="text-muted">running={String(result.running)}</span> : null}
+                      {task.error_code ? <span className="text-danger">{task.error_code}</span> : null}
+                    </li>
+                  );
+                })}
+              </ul>
+            );
+          })()}
+          <p className="text-[11px] text-muted">
+            Downloads go to an approved folder. Uploads, typing and other sensitive actions always wait for your approval.
+          </p>
+        </CardBody>
+      </Card>
 
       <Card>
         <CardHeader title="Process tracking" description="Recorded NEXORA-launched runs + system process names/pids; secrets not exposed." />

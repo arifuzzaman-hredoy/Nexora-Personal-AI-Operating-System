@@ -8,12 +8,18 @@ by life-management modules without a migration.
 from __future__ import annotations
 
 DEFAULT_CATEGORIES = [
+    "identity",
     "personal",
+    "education",
     "academic",
     "career",
     "skills",
     "projects",
     "tasks",
+    "goals",
+    "long_term",
+    "routines",
+    "activities",
     "finance",
     "health",
     "relationships",

@@ -83,6 +83,43 @@ export async function createMemory(payload: Json): Promise<MemoryItemRecord> {
   return mutate<MemoryItemRecord>("/api/v1/memory", { method: "POST", json: payload });
 }
 
+export interface MemoryExportRecord {
+  version: number;
+  exported_at: string;
+  item_count: number;
+  items: Array<{
+    category: string;
+    kind: string;
+    content: string;
+    verification_status: string;
+    sensitivity: string;
+    [key: string]: unknown;
+  }>;
+}
+
+export async function exportMemories(includeSensitive = false): Promise<MemoryExportRecord> {
+  return apiFetch<MemoryExportRecord>(
+    `/api/v1/memory/export?include_sensitive=${includeSensitive ? "true" : "false"}`
+  );
+}
+
+export interface MemoryImportResult {
+  imported_count: number;
+  skipped_count: number;
+  skipped: Array<{ index: string; reason: string; message: string }>;
+  dry_run: boolean;
+}
+
+export async function importMemories(
+  items: Array<{ category: string; content: string; kind?: string }>,
+  dryRun = false
+): Promise<MemoryImportResult> {
+  return mutate<MemoryImportResult>("/api/v1/memory/import", {
+    method: "POST",
+    json: { items, dry_run: dryRun },
+  });
+}
+
 export async function submitMemoryOnboarding(payload: Json): Promise<MemoryOnboardingResult> {
   return mutate<MemoryOnboardingResult>("/api/v1/memory/onboarding", {
     method: "POST",

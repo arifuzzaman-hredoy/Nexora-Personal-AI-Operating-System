@@ -7,7 +7,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -61,6 +61,10 @@ class AgentTask(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     __table_args__ = (
         Index("ix_agent_tasks_device_status", "device_id", "status", "created_at"),
         Index("ix_agent_tasks_user_status", "user_id", "status", "created_at"),
+        # Postgres treats NULLs as distinct, so tasks without a key are
+        # unaffected; concurrent retries with the same key can never create a
+        # second row (the API catches IntegrityError and returns the winner).
+        UniqueConstraint("user_id", "idempotency_key", name="uq_agent_tasks_user_idempotency"),
         {"schema": S},
     )
 

@@ -40,12 +40,21 @@ const NAV = [
   { href: "/memory", label: "Memory" },
 ];
 
-function NavLink({ href, label }: { href: string; label: string }) {
+function NavLink({
+  href,
+  label,
+  onNavigate,
+}: {
+  href: string;
+  label: string;
+  onNavigate?: () => void;
+}) {
   const pathname = usePathname();
   const active = pathname === href || pathname.startsWith(`${href}/`);
   return (
     <Link
       href={href}
+      onClick={onNavigate}
       className={`flex items-center rounded-lg px-3 py-2 text-sm transition-colors ${
         active
           ? "bg-accent-soft font-medium text-accent"
@@ -62,6 +71,7 @@ export function AppShell({ user, mode, children }: { user: User; mode: string; c
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   async function logout() {
     setBusy(true);
@@ -119,8 +129,21 @@ export function AppShell({ user, mode, children }: { user: User; mode: string; c
 
       <div className="flex min-h-dvh flex-col">
         <header className="flex items-center justify-between border-b border-line bg-surface px-4 py-3 md:hidden">
-          <span className="text-sm font-semibold tracking-[0.18em]">NEXORA</span>
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen((open) => !open)}
+              aria-expanded={mobileNavOpen}
+              aria-controls="mobile-nav"
+              aria-label={mobileNavOpen ? "Close navigation" : "Open navigation"}
+              className="rounded-lg border border-line px-2 py-1 text-sm text-muted hover:bg-elevated hover:text-ink"
+            >
+              {mobileNavOpen ? "✕" : "☰"}
+            </button>
+            <span className="text-sm font-semibold tracking-[0.18em]">NEXORA</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <NotificationCenter />
             <ThemeToggle />
             <button
               type="button"
@@ -132,6 +155,27 @@ export function AppShell({ user, mode, children }: { user: User; mode: string; c
             </button>
           </div>
         </header>
+        {mobileNavOpen ? (
+          <div id="mobile-nav" className="border-b border-line bg-surface px-4 py-3 md:hidden">
+            <GlobalSearch />
+            <nav
+              className="mt-3 grid max-h-[60dvh] grid-cols-2 gap-1 overflow-y-auto"
+              aria-label="Primary"
+            >
+              {NAV.map((item) => (
+                <NavLink
+                  key={item.href}
+                  {...item}
+                  onNavigate={() => setMobileNavOpen(false)}
+                />
+              ))}
+            </nav>
+            <p className="mt-3 truncate text-xs text-muted" title={user.email}>
+              {user.email} · {mode}
+            </p>
+            {error ? <p className="mt-1 text-[11px] text-danger">{error}</p> : null}
+          </div>
+        ) : null}
         <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 md:px-8 md:py-8">{children}</main>
       </div>
     </div>

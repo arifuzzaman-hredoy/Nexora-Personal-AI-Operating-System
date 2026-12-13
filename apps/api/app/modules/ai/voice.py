@@ -199,17 +199,23 @@ async def synthesize(
 
 
 async def voice_status(db: AsyncSession, *, settings: Any) -> dict[str, Any]:
-    groq = await db.get(AIProvider, "groq")
+    key = await _groq_key(db, settings)
+    whisper = _local_whisper_available()
     return {
         "browser_web_speech": True,
-        "local_whisper_installed": _local_whisper_available(),
-        "groq_configured": bool(groq and groq.api_key_enc),
+        "browser_wake_word": "explicit opt-in (toggle in chat; no background listening)",
+        "local_whisper_installed": whisper,
+        "groq_configured": bool(key),
         "fake_allowed": voice_fake_allowed(settings),
         "mode": settings.voice_provider_mode,
+        # A provider being available is not the same as having been exercised
+        # with real audio in this environment.
         "live_verified": False,
         "note": (
-            "Browser voice runs on-device with explicit mic consent and enters "
-            "the same orchestrator permissions. Server STT/TTS is live-verified "
-            "only after a key/local model test succeeds."
+            "Browser voice runs in your browser with explicit mic consent and enters "
+            "the same orchestrator permissions/approvals as typed chat. Chrome's Web "
+            "Speech may use the browser vendor's cloud service; wake word is explicit "
+            "opt-in. Server STT/TTS is marked live_verified only after a real audio "
+            "test in this environment."
         ),
     }

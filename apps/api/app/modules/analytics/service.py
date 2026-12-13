@@ -23,6 +23,7 @@ from app.modules.life.models import (
     Assignment,
     Certification,
     Exam,
+    FinanceCategory,
     FinanceExpense,
     FinanceIncome,
     Goal,
@@ -340,10 +341,20 @@ async def finance_report(
     expenses = sum(
         (r.amount for r in expense_rows if start_d <= r.occurred_on <= end_d), Decimal("0")
     )
+    category_rows = list(
+        (
+            await db.scalars(
+                select(FinanceCategory).where(
+                    FinanceCategory.user_id == user.id, FinanceCategory.status != "deleted"
+                )
+            )
+        ).all()
+    )
+    category_names = {row.id: row.name for row in category_rows}
     categories: dict[str, Decimal] = {}
     for row in expense_rows:
         if start_d <= row.occurred_on <= end_d:
-            key = "uncategorized"  # category name join omitted; id recorded
+            key = category_names.get(row.category_id) or "uncategorized"
             categories[key] = categories.get(key, Decimal("0")) + row.amount
     savings = list(
         (
@@ -360,6 +371,7 @@ async def finance_report(
         "income": float(income),
         "expenses": float(expenses),
         "net": float(income - expenses),
+        "by_category": {name: float(amount) for name, amount in sorted(categories.items())},
         "savings_goals": [
             {"name": s.name, "current": float(s.current_amount), "target": float(s.target_amount)}
             for s in savings

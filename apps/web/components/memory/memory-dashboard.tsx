@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react";
+import { type ChangeEvent, type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -15,7 +15,9 @@ import {
   createMemory,
   deleteMemory,
   disputeMemory,
+  exportMemories,
   getMemoryStats,
+  importMemories,
   listMemories,
   restoreMemory,
   searchMemories,
@@ -28,9 +30,10 @@ import {
 const PAGE_SIZE = 20;
 
 const CATEGORIES = [
-  "personal", "academic", "career", "skills", "projects", "tasks",
-  "finance", "health", "relationships", "events", "preferences", "decisions",
-  "conversations", "documents", "technical", "general",
+  "identity", "personal", "education", "academic", "career", "skills", "projects",
+  "tasks", "goals", "long_term", "routines", "activities", "finance", "health",
+  "relationships", "events", "preferences", "decisions", "conversations",
+  "documents", "technical", "general",
 ];
 const KINDS = [
   "fact", "preference", "event", "decision", "conversation", "insight", "note", "goal", "document",
@@ -62,6 +65,8 @@ export default function MemoryDashboard({
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [graphRefreshKey, setGraphRefreshKey] = useState(0);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
+  const [transferring, setTransferring] = useState(false);
 
   // Create form state
   const [showCreate, setShowCreate] = useState(false);
@@ -142,8 +147,64 @@ export default function MemoryDashboard({
     [filters, handleList]
   );
 
-  async function handleCreate(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  async function handleExport() {
+    setTransferring(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const data = await exportMemories(Boolean(filters.include_sensitive));
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = `nexora-memory-${new Date().toISOString().slice(0, 10)}.json`;
+      anchor.click();
+      URL.revokeObjectURL(url);
+      setMessage(`Exported ${data.item_count} memories (owner-portable JSON).`);
+    } catch (err) {
+      setError(err instanceof ApiRequestError ? err.message : "Export failed");
+    } finally {
+      setTransferring(false);
+    }
+  }
+
+  async function handleImportFile(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    setTransferring(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const parsed = JSON.parse(await file.text()) as {
+        items?: Array<{ category?: string; content?: string; kind?: string }>;
+      };
+      const rows = Array.isArray(parsed.items) ? parsed.items : [];
+      const items = rows
+        .filter((row) => row.category && row.content)
+        .map((row) => ({
+          category: String(row.category),
+          content: String(row.content),
+          kind: row.kind ? String(row.kind) : "fact",
+        }));
+      if (!items.length) {
+        setError("No importable memories found in that file.");
+        return;
+      }
+      const result = await importMemories(items);
+      setMessage(
+        `Imported ${result.imported_count}; skipped ${result.skipped_count} duplicate/conflicting.` +
+          (result.skipped_count ? " Review the list on the next refresh." : "")
+      );
+      await Promise.all([handleList(), refreshStats()]);
+    } catch (err) {
+      setError(err instanceof ApiRequestError ? err.message : "Import failed");
+    } finally {
+      setTransferring(false);
+    }
+  }
+
+  async function handleCreate(event: FormEvent<HTMLFormElement>) {    event.preventDefault();
     if (!newContent.trim()) {
       setError("Memory content cannot be empty.");
       return;
@@ -222,6 +283,24 @@ export default function MemoryDashboard({
           >
             Refresh
           </Button>
+          <Button onClick={handleExport} variant="ghost" size="sm" disabled={transferring}>
+            Export JSON
+          </Button>
+          <Button
+            onClick={() => importInputRef.current?.click()}
+            variant="ghost"
+            size="sm"
+            disabled={transferring}
+          >
+            Import JSON
+          </Button>
+          <input
+            ref={importInputRef}
+            type="file"
+            accept="application/json,.json"
+            className="hidden"
+            onChange={handleImportFile}
+          />
         </div>
       </div>
 

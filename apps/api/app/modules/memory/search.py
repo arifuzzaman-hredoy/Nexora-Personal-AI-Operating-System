@@ -171,6 +171,10 @@ async def search_memory(
         filters.append(MemoryItem.sensitivity == sensitivity)
     if not include_sensitive:
         filters.append(MemoryItem.sensitivity != "sensitive")
+    # Expired memories must not leak into prompts or search results.
+    filters.append(
+        MemoryItem.expires_at.is_(None) | (MemoryItem.expires_at > datetime.now(UTC))
+    )
 
     k = top_k or settings.memory_top_k
     candidate_limit = max(k * 4, 16)

@@ -105,6 +105,61 @@ class MemoryOnboardingResponse(BaseModel):
     created_count: int
 
 
+class MemoryExportItem(BaseModel):
+    """Owner-portable memory record (Mission 18 import/export).
+
+    Content is the redacted projection; ``sensitive`` items are only included
+    when the owner explicitly asks for them on export.
+    """
+
+    category: str
+    kind: str
+    content: str
+    source_type: str
+    source_ref: str | None = None
+    source_at: datetime | None = None
+    confidence: float | None = None
+    verification_status: str
+    sensitivity: str
+    expires_at: datetime | None = None
+    retention: str
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    created_at: datetime
+
+
+class MemoryExportOut(BaseModel):
+    version: int = 1
+    exported_at: datetime
+    item_count: int
+    items: list[MemoryExportItem]
+
+
+class MemoryImportItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    category: str = Field(..., min_length=1, max_length=64)
+    content: str = Field(..., min_length=1, max_length=8000)
+    kind: str = Field("fact")
+    confidence: float | None = Field(None, ge=0, le=1)
+    verification_status: str | None = None
+    sensitivity: str = Field("normal")
+    metadata: dict[str, Any] | None = None
+
+
+class MemoryImportRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    items: list[MemoryImportItem] = Field(..., min_length=1, max_length=500)
+    dry_run: bool = False
+
+
+class MemoryImportResult(BaseModel):
+    imported_count: int
+    skipped_count: int
+    skipped: list[dict[str, str]] = Field(default_factory=list)
+    dry_run: bool = False
+
+
 class MemoryVersionOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

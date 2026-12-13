@@ -98,7 +98,7 @@ def main() -> int:
     print(f"backing up {host_display} ...")
     result = subprocess.run(
         ["pg_dump", "-Fc", "--no-owner", "--no-acl", "-f", str(dump_path)],
-        env=env, capture_output=True, text=True,
+        env=env, check=False, capture_output=True, text=True,
     )
     if result.returncode != 0:
         print("pg_dump failed:", result.stderr.strip()[-500:], file=sys.stderr)
@@ -110,7 +110,7 @@ def main() -> int:
     alembic_version = None
     ver = subprocess.run(
         ["psql", "-Atc", "SELECT version_num FROM alembic_version LIMIT 1"],
-        env=env, capture_output=True, text=True,
+        env=env, check=False, capture_output=True, text=True,
     )
     if ver.returncode == 0 and ver.stdout.strip():
         alembic_version = ver.stdout.strip()

@@ -426,7 +426,21 @@ class SchedulerWorker:
                 try:
                     factory = get_session_factory()
                     async with factory() as session:
-                        await run_due_jobs(session, user_resolver=user_resolver, settings=settings)
+                        await run_due_jobs(
+                            session, user_resolver=user_resolver, settings=settings
+                        )
+                        # Proactive monitoring is a separate, owner-opt-in flag:
+                        # it creates suggestions/notifications only, never actions.
+                        if getattr(settings, "enable_proactive_scan", False):
+                            from sqlalchemy import select
+
+                            from app.modules.proactive import service as proactive
+                            from app.modules.users.models import User as UserModel
+
+                            owners = list((await session.scalars(select(UserModel))).all())
+                            for owner in owners:
+                                await proactive.scan(session, user=owner, settings=settings)
+                        await session.commit()
                 except Exception:  # noqa: S110
                     pass
                 await asyncio.sleep(self.interval_seconds)

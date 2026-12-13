@@ -69,6 +69,19 @@ async def list_messages(
     return list(rows.all())
 
 
+async def recent_messages(
+    db: AsyncSession, *, conversation_id: uuid.UUID, limit: int = 40
+) -> list[Message]:
+    """Most recent messages (chronological order) for context assembly."""
+    rows = await db.scalars(
+        select(Message)
+        .where(Message.conversation_id == conversation_id)
+        .order_by(Message.created_at.desc(), Message.id.desc())
+        .limit(max(1, min(limit, 200)))
+    )
+    return list(reversed(rows.all()))
+
+
 async def append_message(
     db: AsyncSession,
     *,

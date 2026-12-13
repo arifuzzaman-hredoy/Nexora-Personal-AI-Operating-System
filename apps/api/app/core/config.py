@@ -138,6 +138,9 @@ class Settings(BaseSettings):
     computer_max_output_chars: int = Field(20000, alias="NEXORA_COMPUTER_MAX_OUTPUT")
     computer_command_timeout_seconds: float = Field(30.0, alias="NEXORA_COMPUTER_TIMEOUT")
     enable_scheduler: bool = Field(False, alias="NEXORA_ENABLE_SCHEDULER")
+    # Proactive scans are owner-opt-in and never run by default. When both this
+    # and the scheduler are enabled, the worker runs one scan per owner user.
+    enable_proactive_scan: bool = Field(False, alias="NEXORA_ENABLE_PROACTIVE_SCAN")
 
     # ---- features ----
     enable_metrics: bool = Field(False, alias="ENABLE_METRICS")

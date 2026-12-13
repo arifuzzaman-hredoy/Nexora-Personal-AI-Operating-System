@@ -12,13 +12,29 @@ HTTPS calls only, and never opens an inbound port.
 2. Copy `agent_config.example.json` to `agent_config.json` in this folder and
    fill in the token, device id and the folders the agent may touch
    (`allowed_roots`). `agent_config.json` is gitignored.
-3. Start it:
+3. Install the browser-automation dependency (free, pure Python):
+   `py -3 -m pip install websocket-client`
+4. Start it:
 
    ```powershell
    py -3 nexora_agent.py --config agent_config.json
    ```
 
-   Use `--once` for a single poll cycle (useful for testing).
+   Use `--once` for a single poll cycle, `--log <file>` to append output to a
+   log file, `--interval` to change the idle poll interval. Only one instance
+   can run per install (OS lock file `agent.lock`); a second exits with code 3.
+
+## Browser automation (Mission 17)
+
+The agent controls your **installed Edge or Chrome** through the DevTools
+protocol using a **dedicated NEXORA profile** (`%LOCALAPPDATA%\NEXORA\
+browser-profile` by default; override with `browser_profile_dir` in the config).
+It never reads your personal browser profile, cookies or passwords.
+
+Ask NEXORA (web or Telegram) to "open YouTube" / "search Docker tutorials" /
+"summarize this page", or use Computer Control → Browser session (start /
+status / stop). Typing text, uploading files and other sensitive browser
+actions always wait for your approval; Level 3 actions require re-auth.
 
 ## What the agent will and will not do
 

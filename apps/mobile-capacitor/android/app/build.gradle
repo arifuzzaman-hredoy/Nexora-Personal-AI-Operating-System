@@ -44,6 +44,16 @@ dependencies {
 
 apply from: 'capacitor.build.gradle'
 
+// Capacitor 7's generated block targets Java 21. The owner's machine (and many
+// CI images) ship JDK 17, which AGP 8.7 fully supports, so pin 17 here. This
+// block runs after the generated file and therefore wins.
+android {
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
 try {
     def servicesJSON = file('google-services.json')
     if (servicesJSON.text) {

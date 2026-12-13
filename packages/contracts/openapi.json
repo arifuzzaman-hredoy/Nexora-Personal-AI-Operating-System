@@ -11342,6 +11342,265 @@
         "title": "MemoryConflictResolve",
         "type": "object"
       },
+      "MemoryExportItem": {
+        "description": "Owner-portable memory record (Mission 18 import/export).\n\nContent is the redacted projection; ``sensitive`` items are only included\nwhen the owner explicitly asks for them on export.",
+        "properties": {
+          "category": {
+            "title": "Category",
+            "type": "string"
+          },
+          "confidence": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence"
+          },
+          "content": {
+            "title": "Content",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "metadata": {
+            "additionalProperties": true,
+            "title": "Metadata",
+            "type": "object"
+          },
+          "retention": {
+            "title": "Retention",
+            "type": "string"
+          },
+          "sensitivity": {
+            "title": "Sensitivity",
+            "type": "string"
+          },
+          "source_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source At"
+          },
+          "source_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Ref"
+          },
+          "source_type": {
+            "title": "Source Type",
+            "type": "string"
+          },
+          "verification_status": {
+            "title": "Verification Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "category",
+          "kind",
+          "content",
+          "source_type",
+          "verification_status",
+          "sensitivity",
+          "retention",
+          "created_at"
+        ],
+        "title": "MemoryExportItem",
+        "type": "object"
+      },
+      "MemoryExportOut": {
+        "properties": {
+          "exported_at": {
+            "format": "date-time",
+            "title": "Exported At",
+            "type": "string"
+          },
+          "item_count": {
+            "title": "Item Count",
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/MemoryExportItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "version": {
+            "default": 1,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "exported_at",
+          "item_count",
+          "items"
+        ],
+        "title": "MemoryExportOut",
+        "type": "object"
+      },
+      "MemoryImportItem": {
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Category",
+            "type": "string"
+          },
+          "confidence": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence"
+          },
+          "content": {
+            "maxLength": 8000,
+            "minLength": 1,
+            "title": "Content",
+            "type": "string"
+          },
+          "kind": {
+            "default": "fact",
+            "title": "Kind",
+            "type": "string"
+          },
+          "metadata": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metadata"
+          },
+          "sensitivity": {
+            "default": "normal",
+            "title": "Sensitivity",
+            "type": "string"
+          },
+          "verification_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verification Status"
+          }
+        },
+        "required": [
+          "category",
+          "content"
+        ],
+        "title": "MemoryImportItem",
+        "type": "object"
+      },
+      "MemoryImportRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "dry_run": {
+            "default": false,
+            "title": "Dry Run",
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/MemoryImportItem"
+            },
+            "maxItems": 500,
+            "minItems": 1,
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "MemoryImportRequest",
+        "type": "object"
+      },
+      "MemoryImportResult": {
+        "properties": {
+          "dry_run": {
+            "default": false,
+            "title": "Dry Run",
+            "type": "boolean"
+          },
+          "imported_count": {
+            "title": "Imported Count",
+            "type": "integer"
+          },
+          "skipped": {
+            "items": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "title": "Skipped",
+            "type": "array"
+          },
+          "skipped_count": {
+            "title": "Skipped Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "imported_count",
+          "skipped_count"
+        ],
+        "title": "MemoryImportResult",
+        "type": "object"
+      },
       "MemoryLinkCreate": {
         "additionalProperties": false,
         "properties": {
@@ -31265,6 +31524,52 @@
           }
         },
         "summary": "Update Study-Plans",
+        "tags": [
+          "academics"
+        ]
+      }
+    },
+    "/api/v1/academics/study-plans/{plan_id}/apply": {
+      "post": {
+        "description": "Owner approval: turn a draft plan into real productivity tasks.\n\nOne task is created per scheduled 30-minute block, tagged with the plan id.\nApplying is idempotent: a second call never duplicates tasks. Nothing is\nmarked complete and no study progress is invented.",
+        "operationId": "apply_study_plan_api_v1_academics_study_plans__plan_id__apply_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "plan_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Plan Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Apply Study Plan Api V1 Academics Study Plans  Plan Id  Apply Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Apply Study Plan",
         "tags": [
           "academics"
         ]
@@ -56077,6 +56382,30 @@
         ]
       }
     },
+    "/api/v1/memory/categories": {
+      "get": {
+        "description": "Vocabulary for owner UIs (no data is read or inferred).",
+        "operationId": "memory_categories_api_v1_memory_categories_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Memory Categories Api V1 Memory Categories Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Memory Categories",
+        "tags": [
+          "memory"
+        ]
+      }
+    },
     "/api/v1/memory/conflicts": {
       "get": {
         "operationId": "list_memory_conflicts_api_v1_memory_conflicts_get",
@@ -56396,6 +56725,62 @@
         ]
       }
     },
+    "/api/v1/memory/export": {
+      "get": {
+        "description": "Export the owner's active memories as portable JSON.\n\nSensitive items are excluded unless the owner explicitly opts in; the\nexport contains the redacted projection (never the encrypted blob).",
+        "operationId": "export_memories_api_v1_memory_export_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "include_sensitive",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Include Sensitive",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 1000,
+              "maximum": 5000,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryExportOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Export Memories",
+        "tags": [
+          "memory"
+        ]
+      }
+    },
     "/api/v1/memory/graph": {
       "get": {
         "description": "Owner-scoped knowledge graph: memory nodes + relationship edges.\n\nNodes are active memories (label = truncated redacted content); edges are\n``memory_links`` rows whose endpoints are both present in the node set.\nDefined before ``GET /{memory_id}`` so \"graph\" is not captured as an id.",
@@ -56444,6 +56829,48 @@
         ]
       }
     },
+    "/api/v1/memory/import": {
+      "post": {
+        "description": "Import owner-provided memories with duplicate detection.\n\nImported rows are recorded as ``source_type=\"import\"`` and remain\n``unverified`` unless the payload explicitly says otherwise; an AI or web\npage can never call this endpoint without the owner's session + CSRF.",
+        "operationId": "import_memories_api_v1_memory_import_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MemoryImportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryImportResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Import Memories",
+        "tags": [
+          "memory"
+        ]
+      }
+    },
     "/api/v1/memory/onboarding": {
       "post": {
         "description": "Guided owner onboarding (Mission 5.6): store ONLY owner-supplied statements.\n\nNo facts are inferred or seeded. Duplicates are reported, never merged\nsilently. Each stored item is user-sourced (confirmed) via MemoryService.",
@@ -56481,6 +56908,54 @@
           }
         },
         "summary": "Memory Onboarding",
+        "tags": [
+          "memory"
+        ]
+      }
+    },
+    "/api/v1/memory/purge-expired": {
+      "post": {
+        "description": "Permanently delete expired memories (batched, owner-scoped).\n\nExpired rows are already hidden everywhere; this is explicit cleanup.\nThe response reports a count only, never deleted content.",
+        "operationId": "purge_expired_memories_api_v1_memory_purge_expired_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 500,
+              "maximum": 1000,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": true,
+                  "title": "Response Purge Expired Memories Api V1 Memory Purge Expired Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Purge Expired Memories",
         "tags": [
           "memory"
         ]

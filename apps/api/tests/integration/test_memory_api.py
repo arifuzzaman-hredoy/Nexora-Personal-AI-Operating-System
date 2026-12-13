@@ -609,3 +609,175 @@ async def test_memory_graph_returns_nodes_and_edges(client: AsyncClient, owner: 
         edge["source"] == a["id"] and edge["target"] == b["id"] and edge["relation"] == "related"
         for edge in body["edges"]
     )
+
+
+@pytest.mark.asyncio
+async def test_memory_export_and_import(client: AsyncClient, owner: dict) -> None:
+    normal = await _create(
+        client,
+        owner,
+        {
+            "category": "general",
+            "content": "Exportable routine: morning planning at 8am",
+            "kind": "note",
+            "source_type": "user",
+        },
+    )
+    sensitive = await _create(
+        client,
+        owner,
+        {
+            "category": "personal",
+            "content": "Sensitive export marker: bank branch code",
+            "kind": "note",
+            "source_type": "user",
+            "sensitivity": "sensitive",
+        },
+    )
+
+    export = await client.get("/api/v1/memory/export", headers=owner["headers"])
+    assert export.status_code == 200, export.text
+    body = export.json()
+    ids = {item["content"] for item in body["items"]}
+    assert "Exportable routine: morning planning at 8am" in ids
+    assert sensitive["content"] not in ids  # sensitive excluded by default
+    assert body["item_count"] == len(body["items"])
+
+    full = await client.get(
+        "/api/v1/memory/export?include_sensitive=true", headers=owner["headers"]
+    )
+    assert full.status_code == 200
+    assert sensitive["content"] in {item["content"] for item in full.json()["items"]}
+
+    payload = {
+        "items": [
+            {
+                "category": "skills",
+                "content": "Imported fact: Python packaging with pyproject.toml",
+                "kind": "fact",
+                "verification_status": "confirmed",
+            }
+        ]
+    }
+    dry = await client.post(
+        "/api/v1/memory/import", headers=owner["headers"], json={**payload, "dry_run": True}
+    )
+    assert dry.status_code == 200, dry.text
+    assert dry.json()["imported_count"] == 1 and dry.json()["dry_run"] is True
+
+    imported = await client.post("/api/v1/memory/import", headers=owner["headers"], json=payload)
+    assert imported.status_code == 200, imported.text
+    assert imported.json()["imported_count"] == 1
+    assert imported.json()["skipped_count"] == 0
+
+    listed = await client.get("/api/v1/memory?limit=100", headers=owner["headers"])
+    match = [
+        row
+        for row in listed.json()
+        if row["content"] == "Imported fact: Python packaging with pyproject.toml"
+    ]
+    assert match, listed.text
+    assert match[0]["source_type"] == "import"
+    assert match[0]["verification_status"] == "unverified"  # never auto-confirmed
+
+    duplicate = await client.post(
+        "/api/v1/memory/import", headers=owner["headers"], json=payload
+    )
+    assert duplicate.status_code == 200
+    assert duplicate.json()["imported_count"] == 0
+    assert duplicate.json()["skipped_count"] == 1
+    assert duplicate.json()["skipped"][0]["reason"] == "DUPLICATE_MEMORY"
+    assert normal["id"]
+
+
+@pytest.mark.asyncio
+async def test_expired_memories_are_not_retrieved(client: AsyncClient, owner: dict) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    past = (datetime.now(UTC) - timedelta(days=1)).isoformat()
+    future = (datetime.now(UTC) + timedelta(days=30)).isoformat()
+    expired = await _create(
+        client,
+        owner,
+        {
+            "category": "general",
+            "content": "Expired memo about a cancelled trip to Sylhet",
+            "source_type": "user",
+            "expires_at": past,
+        },
+    )
+    live = await _create(
+        client,
+        owner,
+        {
+            "category": "general",
+            "content": "Live memo about the next Dhaka meetup",
+            "source_type": "user",
+            "expires_at": future,
+        },
+    )
+
+    listed = await client.get("/api/v1/memory?limit=100", headers=owner["headers"])
+    ids = {row["id"] for row in listed.json()}
+    assert live["id"] in ids
+    assert expired["id"] not in ids
+
+    search = await client.get(
+        "/api/v1/memory/search?q=cancelled%20Sylhet%20trip", headers=owner["headers"]
+    )
+    assert search.status_code == 200, search.text
+    assert all(item["memory_id"] != expired["id"] for item in search.json())
+
+    export = await client.get("/api/v1/memory/export", headers=owner["headers"])
+    exported = {item["content"] for item in export.json()["items"]}
+    assert "Live memo about the next Dhaka meetup" in exported
+    assert "Expired memo about a cancelled trip to Sylhet" not in exported
+
+
+@pytest.mark.asyncio
+async def test_memory_categories_vocabulary(client: AsyncClient, owner: dict) -> None:
+    response = await client.get("/api/v1/memory/categories", headers=owner["headers"])
+    assert response.status_code == 200, response.text
+    body = response.json()
+    for required in ("identity", "education", "goals", "routines", "long_term"):
+        assert required in body["categories"]
+    assert "fact" in body["kinds"]
+    assert "user" in body["source_types"]
+
+
+@pytest.mark.asyncio
+async def test_purge_expired_memories_removes_only_expired(
+    client: AsyncClient, owner: dict
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    past = (datetime.now(UTC) - timedelta(days=2)).isoformat()
+    expired = await _create(
+        client,
+        owner,
+        {
+            "category": "general",
+            "content": "Old promo code for a closed shop",
+            "source_type": "user",
+            "expires_at": past,
+        },
+    )
+    keeper = await _create(
+        client,
+        owner,
+        {
+            "category": "general",
+            "content": "Current wifi password hint for the flat",
+            "source_type": "user",
+        },
+    )
+    purged = await client.post(
+        "/api/v1/memory/purge-expired?limit=1000", headers=owner["headers"]
+    )
+    assert purged.status_code == 200, purged.text
+    assert purged.json()["deleted"] >= 1
+
+    gone = await client.get(f"/api/v1/memory/{expired['id']}", headers=owner["headers"])
+    assert gone.status_code == 404
+    kept = await client.get(f"/api/v1/memory/{keeper['id']}", headers=owner["headers"])
+    assert kept.status_code == 200

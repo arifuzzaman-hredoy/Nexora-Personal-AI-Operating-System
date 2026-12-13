@@ -25,7 +25,7 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from backup_postgres import PBKDF2_ITERATIONS, libpq_env, load_database_url  # noqa: E402
+from backup_postgres import PBKDF2_ITERATIONS, libpq_env, load_database_url
 
 
 def decrypt_bytes(blob: bytes, passphrase: str) -> bytes:
@@ -44,7 +44,10 @@ def decrypt_bytes(blob: bytes, passphrase: str) -> bytes:
 
 
 def run(cmd: list[str], env: dict[str, str], **kwargs) -> subprocess.CompletedProcess:
-    return subprocess.run(cmd, env=env, capture_output=True, text=True, **kwargs)
+    check = kwargs.pop("check", False)
+    return subprocess.run(
+        cmd, env=env, check=check, capture_output=True, text=True, **kwargs
+    )
 
 
 def main() -> int:
@@ -55,7 +58,7 @@ def main() -> int:
     args = parser.parse_args()
 
     target = args.target_database
-    if not (target.endswith("_drill") or target.endswith("_restore")):
+    if not target.endswith(("_drill", "_restore")):
         print(
             f"REFUSED: target {target!r} must end with _drill or _restore. "
             "Restore drills never touch real databases.",
