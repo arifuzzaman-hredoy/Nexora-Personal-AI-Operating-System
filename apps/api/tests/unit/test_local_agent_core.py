@@ -173,7 +173,7 @@ def test_download_metadata_flags_executables_and_never_reads_content(
 def test_unicode_input_sends_utf16_units(monkeypatch) -> None:
     agent = _load()
     captured: list[tuple[int, int, int]] = []
-    monkeypatch.setattr(agent, "_focus_for_input", lambda name: 0)
+    monkeypatch.setattr(agent, "_focus_for_input", lambda name="", **_kw: 0)
     monkeypatch.setattr(agent, "_send_input", lambda events: captured.extend(events))
     text = "হ্যালো 😀"
     agent.input_type("notepad", text)
@@ -226,3 +226,187 @@ def test_docker_prefers_native_cli_then_falls_back(monkeypatch) -> None:
     info = agent.docker_ps()
     assert info["docker_available"] is False
     assert any(cmd[:3] == ["wsl", "-e", "docker"] for cmd in calls)
+
+
+# ---- Step 5: precision window targeting (fail-closed) ----------------------
+
+
+def _fake_windows() -> list[dict]:
+    return [
+        {
+            "hwnd": 1,
+            "pid": 10,
+            "process": "notepad",
+            "title": "Notes - Personal",
+            "is_foreground": True,
+        },
+        {
+            "hwnd": 2,
+            "pid": 11,
+            "process": "notepad",
+            "title": "Notes - Work",
+            "is_foreground": False,
+        },
+        {
+            "hwnd": 3,
+            "pid": 20,
+            "process": "code",
+            "title": "nexora_agent.py",
+            "is_foreground": False,
+        },
+        {
+            "hwnd": 4,
+            "pid": 11,
+            "process": "notepad",
+            "title": "Notes - Archive",
+            "is_foreground": False,
+        },
+    ]
+
+
+def test_resolve_window_by_exact_hwnd_never_falls_back() -> None:
+    agent = _load()
+    windows = _fake_windows()
+    assert agent._resolve_window(windows, hwnd=2)["title"] == "Notes - Work"
+    # Cross-checks that agree are accepted.
+    assert (
+        agent._resolve_window(
+            windows, hwnd=2, pid=11, process="notepad.exe", title_contains="work"
+        )["hwnd"]
+        == 2
+    )
+    # Missing hwnd: fail closed even though the process exists elsewhere.
+    with pytest.raises(agent.WindowTargetError) as caught:
+        agent._resolve_window(windows, hwnd=999, process="notepad")
+    assert "refusing to fall back" in str(caught.value)
+    assert len(caught.value.candidates) == 4
+    # Cross-check mismatches: fail closed, never a different window.
+    for kwargs in (
+        {"hwnd": 2, "process": "code"},
+        {"hwnd": 2, "pid": 10},
+        {"hwnd": 2, "title_contains": "personal"},
+    ):
+        with pytest.raises(agent.WindowTargetError):
+            agent._resolve_window(windows, **kwargs)
+    # Invalid handles are refused.
+    for bad in (0, -3, True, "2"):
+        with pytest.raises(agent.WindowTargetError):
+            agent._resolve_window(windows, hwnd=bad)  # type: ignore[arg-type]
+
+
+def test_resolve_window_by_title_contains_fails_closed() -> None:
+    agent = _load()
+    windows = _fake_windows()
+    # Case-insensitive substring, unique match.
+    assert agent._resolve_window(windows, title_contains="WORK")["hwnd"] == 2
+    assert (
+        agent._resolve_window(windows, process="notepad", title_contains="archive")["hwnd"]
+        == 4
+    )
+    # Multiple matches: fail closed with candidates listed, never guess.
+    with pytest.raises(agent.WindowTargetError) as caught:
+        agent._resolve_window(windows, title_contains="notes")
+    message = str(caught.value)
+    assert "Multiple visible windows" in message
+    assert "Notes - Work" in message and "hwnd=4" in message
+    assert {win["hwnd"] for win in caught.value.candidates} == {1, 2, 3, 4}
+    # Zero matches: fail closed.
+    with pytest.raises(agent.WindowTargetError):
+        agent._resolve_window(windows, title_contains="no such window")
+    # pid alone with two windows in one process is ambiguous too.
+    with pytest.raises(agent.WindowTargetError):
+        agent._resolve_window(windows, pid=11)
+    assert agent._resolve_window(windows, pid=11, title_contains="work")["hwnd"] == 2
+    # No criteria at all: fail closed.
+    with pytest.raises(agent.WindowTargetError):
+        agent._resolve_window(windows)
+    # Legacy process-only targeting keeps first-match behaviour.
+    assert agent._resolve_window(windows, process="notepad")["hwnd"] == 1
+
+
+def test_execute_dispatches_exact_window_targeting(monkeypatch) -> None:
+    agent = _load()
+    seen: dict[str, object] = {}
+
+    def fake_window_action(process, action, **kwargs):
+        seen.update({"process": process, "action": action, **kwargs})
+        return {"outcome": "focused"}
+
+    def fake_input_type(process, text, **kwargs):
+        seen.update({"process": process, "text": text, **kwargs})
+        return {"chars": len(text)}
+
+    monkeypatch.setattr(agent, "window_action", fake_window_action)
+    monkeypatch.setattr(agent, "input_type", fake_input_type)
+
+    agent.execute(
+        "window.focus",
+        {"hwnd": 42, "pid": 7, "title_contains": "Notes", "process": "notepad"},
+        {},
+    )
+    assert seen == {
+        "process": "notepad",
+        "action": "focus",
+        "hwnd": 42,
+        "pid": 7,
+        "title_contains": "Notes",
+    }
+
+    seen.clear()
+    agent.execute("input.type", {"hwnd": 9, "text": "hello"}, {})
+    assert seen == {"process": "", "text": "hello", "hwnd": 9, "pid": None, "title_contains": None}
+
+
+def test_window_target_requires_a_criterion(monkeypatch) -> None:
+    agent = _load()
+    with pytest.raises(ValueError, match="target is required"):
+        agent.window_action("", "focus")
+    with pytest.raises(ValueError, match="target is required"):
+        agent.input_type("", "hello")
+    with pytest.raises(ValueError, match="target is required"):
+        agent.input_keys("", "{ENTER}")
+
+
+def test_backend_window_target_policy_validation() -> None:
+    from app.modules.computer.agent_policy import validate_window_target_args
+
+    ok = validate_window_target_args(
+        "window.focus", {"hwnd": 5, "process": " notepad ", "ignored_extra": 1}
+    )
+    assert ok["process"] == "notepad"
+    assert ok["hwnd"] == 5
+    # Non-window capabilities pass through untouched.
+    assert validate_window_target_args("fs.read", {"path": "x"}) == {"path": "x"}
+    # Empty/blank targets are dropped, then the requirement fails closed.
+    with pytest.raises(ValueError, match="target is required"):
+        validate_window_target_args("input.type", {"text": "hi", "process": "  "})
+    for bad_args in (
+        {"hwnd": 0},
+        {"hwnd": -1},
+        {"hwnd": True},
+        {"hwnd": "42"},
+        {"pid": 0},
+        {"pid": False},
+        {"title_contains": "x" * 201},
+        {"title_contains": "   "},
+        {"process": "x" * 81},
+    ):
+        with pytest.raises(ValueError):
+            validate_window_target_args("window.minimize", bad_args)
+
+
+def test_agent_tools_window_target_schemas() -> None:
+    from app.ai.tools.agent_tools import TypeIntoWindowArgs, WindowTargetArgs
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        WindowTargetArgs()
+    assert WindowTargetArgs(hwnd=5).to_args() == {"hwnd": 5}
+    assert WindowTargetArgs(process="code", title_contains="main").to_args() == {
+        "process": "code",
+        "title_contains": "main",
+    }
+    with pytest.raises(ValidationError):
+        WindowTargetArgs(hwnd=0)
+    typed = TypeIntoWindowArgs(hwnd=3, text="hello")
+    assert typed.to_args() == {"hwnd": 3, "text": "hello"}

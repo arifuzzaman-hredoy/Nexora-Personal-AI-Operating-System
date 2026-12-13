@@ -45,6 +45,7 @@ from app.modules.computer.agent_policy import (
     DEFAULT_TASK_TTL_HOURS,
     MAX_TASK_ARGS_CHARS,
     level_for,
+    validate_window_target_args,
 )
 from app.modules.computer.models import AgentTask
 from app.modules.devices.models import Device
@@ -286,6 +287,10 @@ async def create_task(
         raise ValidationFailed(f"Unknown capability: {payload.capability}")
     if len(str(payload.args)) > MAX_TASK_ARGS_CHARS:
         raise ValidationFailed("Task arguments are too large")
+    try:
+        payload.args = validate_window_target_args(payload.capability, payload.args or {})
+    except ValueError as exc:
+        raise ValidationFailed(str(exc)) from exc
     if payload.idempotency_key:
         existing = await db.scalar(
             select(AgentTask).where(

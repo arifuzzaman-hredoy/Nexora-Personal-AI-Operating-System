@@ -17,7 +17,8 @@ from app.api.deps import (
     DbSession,
     session_rate_limit,
 )
-from app.core.errors import Unauthenticated
+from app.core.errors import Unauthenticated, ValidationFailed
+from app.modules.integrations import telegram_service
 from app.modules.life.base import audit_life
 from app.modules.proactive import service as proactive_service
 from app.modules.sessions import service as session_service
@@ -577,6 +578,82 @@ async def dismiss_suggestion(
     )
     await db.commit()
     return {"id": str(row.id), "status": row.status}
+
+
+class DeliveryPreferenceUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool
+    quiet_start: str | None = Field(default=None, max_length=5)
+    quiet_end: str | None = Field(default=None, max_length=5)
+
+
+async def _delivery_preferences_out(db: DbSession, user, settings: AppSettings) -> dict[str, Any]:
+    pref = await proactive_service.get_delivery_preference(db, user_id=user.id)
+    link = await telegram_service.get_link_for_user(db, user_id=user.id)
+    return {
+        **pref,
+        "telegram_delivery_config_enabled": bool(
+            settings.proactive_telegram_delivery_enabled
+        ),
+        "telegram_linked": link is not None,
+    }
+
+
+@router.get("/proactive/delivery-preferences")
+async def get_delivery_preferences(
+    db: DbSession, user: CurrentUser, settings: AppSettings
+) -> dict[str, Any]:
+    return await _delivery_preferences_out(db, user, settings)
+
+
+@router.put("/proactive/delivery-preferences")
+async def update_delivery_preferences(
+    payload: DeliveryPreferenceUpdate,
+    db: DbSession,
+    user: CurrentUser,
+    settings: AppSettings,
+    _csrf: CsrfProtected,
+) -> dict[str, Any]:
+    try:
+        await proactive_service.set_delivery_preference(
+            db,
+            settings,
+            user,
+            enabled=payload.enabled,
+            quiet_start=payload.quiet_start,
+            quiet_end=payload.quiet_end,
+        )
+    except ValueError as exc:
+        raise ValidationFailed(str(exc)) from exc
+    await audit_life(
+        db,
+        user.id,
+        "proactive.delivery_preferences.updated",
+        "proactive_preferences",
+        str(user.id),
+        meta={
+            "enabled": payload.enabled,
+            "quiet_start": payload.quiet_start,
+            "quiet_end": payload.quiet_end,
+        },
+    )
+    await db.commit()
+    return await _delivery_preferences_out(db, user, settings)
+
+
+# Step 5: spec-shaped aliases at /api/v1/proactive/* (the canonical routes
+# above stay at /api/v1/workflows/proactive/* for backward compatibility).
+proactive_alias_router = APIRouter(tags=["proactive"])
+proactive_alias_router.post("/proactive/scan")(proactive_scan)
+proactive_alias_router.get("/proactive/suggestions")(proactive_suggestions)
+proactive_alias_router.post("/proactive/suggestions/{suggestion_id}/dismiss")(
+    dismiss_suggestion
+)
+proactive_alias_router.get("/proactive/delivery-preferences")(get_delivery_preferences)
+proactive_alias_router.put("/proactive/delivery-preferences")(
+    update_delivery_preferences
+)
 
 
 # ---------------------------------------------------------------------------

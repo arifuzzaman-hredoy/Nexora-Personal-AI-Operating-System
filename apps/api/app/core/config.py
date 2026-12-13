@@ -141,6 +141,12 @@ class Settings(BaseSettings):
     # Proactive scans are owner-opt-in and never run by default. When both this
     # and the scheduler are enabled, the worker runs one scan per owner user.
     enable_proactive_scan: bool = Field(False, alias="NEXORA_ENABLE_PROACTIVE_SCAN")
+    # Step 5: Telegram delivery of high/urgent proactive suggestions is a
+    # deployment-level opt-in AND a per-user opt-in (see delivery preferences);
+    # both must be on before anything is sent. Default off (safe).
+    proactive_telegram_delivery_enabled: bool = Field(
+        False, alias="PROACTIVE_TELEGRAM_DELIVERY_ENABLED"
+    )
 
     # ---- features ----
     enable_metrics: bool = Field(False, alias="ENABLE_METRICS")

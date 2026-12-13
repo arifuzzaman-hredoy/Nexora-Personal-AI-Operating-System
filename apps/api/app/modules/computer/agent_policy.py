@@ -49,13 +49,35 @@ CAPABILITIES: dict[str, Capability] = {
     ),
     "terminal.run": Capability("terminal.run", 2, "Run an allowlisted development command"),
     # ---- Mission 16: desktop interaction engine ---------------------------
-    "window.list": Capability("window.list", 1, "List visible application windows"),
-    "window.focus": Capability("window.focus", 1, "Bring an application window to the foreground"),
-    "window.minimize": Capability("window.minimize", 1, "Minimize an application window"),
-    "window.maximize": Capability("window.maximize", 1, "Maximize an application window"),
-    "window.restore": Capability("window.restore", 1, "Restore an application window"),
-    "input.type": Capability("input.type", 2, "Type text into a verified target window"),
-    "input.keys": Capability("input.keys", 2, "Send an allowlisted key combination"),
+    "window.list": Capability(
+        "window.list",
+        1,
+        "List visible windows with exact hwnd/pid/process/title/is_foreground",
+    ),
+    "window.focus": Capability(
+        "window.focus",
+        1,
+        "Bring an exact window (hwnd/pid/title_contains/process) to the foreground",
+    ),
+    "window.minimize": Capability(
+        "window.minimize", 1, "Minimize an exact target window (hwnd/pid/title_contains/process)"
+    ),
+    "window.maximize": Capability(
+        "window.maximize", 1, "Maximize an exact target window (hwnd/pid/title_contains/process)"
+    ),
+    "window.restore": Capability(
+        "window.restore", 1, "Restore an exact target window (hwnd/pid/title_contains/process)"
+    ),
+    "input.type": Capability(
+        "input.type",
+        2,
+        "Type text into an exact verified target window (hwnd/pid/title_contains/process)",
+    ),
+    "input.keys": Capability(
+        "input.keys",
+        2,
+        "Send an allowlisted key combination to an exact target window",
+    ),
     "screen.capture": Capability(
         "screen.capture", 1, "Capture a screenshot locally (metadata only is reported)"
     ),
@@ -139,6 +161,62 @@ TERMINAL_ALLOWLIST: tuple[str, ...] = (
 
 MAX_TASK_ARGS_CHARS = 20_000
 DEFAULT_TASK_TTL_HOURS = 24
+
+# Capabilities that act on a specific window. Step 5 precision targeting: the
+# caller may (and for typing should) identify the window exactly via ``hwnd``
+# (optionally cross-checked with ``pid``/``process``/``title_contains``).
+# The Local Agent re-validates the same fields fail-closed before acting —
+# this backend check is defense-in-depth that rejects malformed targets long
+# before a task is queued.
+WINDOW_TARGET_CAPABILITIES = frozenset(
+    {
+        "window.focus",
+        "window.minimize",
+        "window.maximize",
+        "window.restore",
+        "input.type",
+        "input.keys",
+    }
+)
+
+
+def validate_window_target_args(capability: str, args: dict) -> dict:
+    """Validate/normalize window-target fields for window/input capabilities.
+
+    Returns a copy of ``args`` with empty target fields dropped. Raises
+    ``ValueError`` (fail closed) when no usable target is present or a field
+    is malformed. Non-window capabilities pass through unchanged.
+    """
+    if capability not in WINDOW_TARGET_CAPABILITIES:
+        return dict(args)
+    cleaned = dict(args)
+    for field in ("process", "hwnd", "pid", "title_contains"):
+        value = cleaned.get(field)
+        if value is None or value == "" or (isinstance(value, str) and not value.strip()):
+            cleaned.pop(field, None)
+    process = cleaned.get("process")
+    if process is not None:
+        if not isinstance(process, str) or not (1 <= len(process.strip()) <= 80):
+            raise ValueError("process must be a string of 1..80 characters")
+        cleaned["process"] = process.strip()
+    for field in ("hwnd", "pid"):
+        value = cleaned.get(field)
+        if value is not None and (
+            isinstance(value, bool) or not isinstance(value, int) or value <= 0
+        ):
+            raise ValueError(f"{field} must be a positive integer")
+    title = cleaned.get("title_contains")
+    if title is not None:
+        if not isinstance(title, str) or not (1 <= len(title.strip()) <= 200):
+            raise ValueError("title_contains must be a string of 1..200 characters")
+        cleaned["title_contains"] = title.strip()
+    if not any(
+        field in cleaned for field in ("process", "hwnd", "pid", "title_contains")
+    ):
+        raise ValueError(
+            "A window target is required: pass process, hwnd, pid, or title_contains"
+        )
+    return cleaned
 
 
 def level_for(capability: str) -> int | None:

@@ -533,3 +533,31 @@ export type TodayTask = {
   deadline: string | null;
   overdue: boolean;
 };
+
+// ---------------------------------------------------------------------------
+// Step 5: Proactive Care suggestions + Telegram delivery preferences
+// ---------------------------------------------------------------------------
+
+export type ProactivePriority = "low" | "normal" | "high" | "urgent";
+
+export type ProactiveSuggestion = {
+  id: string;
+  kind: string;
+  title: string;
+  description: string;
+  priority: ProactivePriority;
+  domain: string;
+  source_ref: string | null;
+  suggested_action: Record<string, unknown>;
+  status: string;
+  created_at: string;
+  separated_from_executed_actions: boolean;
+};
+
+export type ProactiveDeliveryPreferences = {
+  enabled: boolean;
+  quiet_start: string | null;
+  quiet_end: string | null;
+  telegram_delivery_config_enabled: boolean;
+  telegram_linked: boolean;
+};

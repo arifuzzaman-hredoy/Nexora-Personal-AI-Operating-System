@@ -42,6 +42,7 @@ api_router.include_router(ai_automation.router)
 # Phase 5 - computer control + autonomous execution
 api_router.include_router(computer.router)
 api_router.include_router(workflows.router)
+api_router.include_router(workflows.proactive_alias_router)
 
 # Phase 6 - multi-platform interfaces & production hardening
 api_router.include_router(devices.router)

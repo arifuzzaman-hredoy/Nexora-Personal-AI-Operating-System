@@ -13,13 +13,17 @@ import asyncio
 from datetime import timedelta
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
 
 from app.ai.tools.base import ToolContext, ToolError
 from app.core.authz import Level
 from app.db.base import utcnow
-from app.modules.computer.agent_policy import CAPABILITIES, level_for
+from app.modules.computer.agent_policy import (
+    CAPABILITIES,
+    level_for,
+    validate_window_target_args,
+)
 from app.modules.computer.models import AgentTask
 from app.modules.devices.models import Device
 
@@ -53,6 +57,52 @@ class OpenUrlArgs(_Base):
     url: str = Field(min_length=8, max_length=2000)
 
 
+class WindowTargetArgs(_Base):
+    """Exact window identification (Step 5 precision targeting).
+
+    At least one criterion is required. ``hwnd`` is the exact Win32 handle
+    from ``computer.list_windows`` and never falls back to another window;
+    combine it with ``pid``/``process``/``title_contains`` to cross-check.
+    """
+
+    process: str | None = Field(default=None, max_length=80)
+    hwnd: int | None = Field(default=None, ge=1)
+    pid: int | None = Field(default=None, ge=1)
+    title_contains: str | None = Field(default=None, max_length=200)
+
+    @model_validator(mode="after")
+    def _require_target(self) -> WindowTargetArgs:
+        if not any(
+            value is not None and value != ""
+            for value in (self.process, self.hwnd, self.pid, self.title_contains)
+        ):
+            raise ValueError(
+                "A window target is required: pass process, hwnd, pid, or title_contains"
+            )
+        return self
+
+    def to_args(self) -> dict[str, Any]:
+        return {
+            key: value
+            for key, value in self.model_dump().items()
+            if value is not None and value != ""
+        }
+
+
+class WindowActionArgs(WindowTargetArgs):
+    action: str = Field(default="focus")
+
+    @model_validator(mode="after")
+    def _valid_action(self) -> WindowActionArgs:
+        if self.action not in {"focus", "minimize", "maximize", "restore"}:
+            raise ValueError("action must be focus, minimize, maximize, or restore")
+        return self
+
+
+class TypeIntoWindowArgs(WindowTargetArgs):
+    text: str = Field(min_length=1, max_length=2000)
+
+
 async def _active_device(ctx: ToolContext) -> Device | None:
     return await ctx.db.scalar(
         select(Device)
@@ -70,6 +120,10 @@ async def _active_device(ctx: ToolContext) -> Device | None:
 async def _enqueue(
     ctx: ToolContext, capability: str, args: dict[str, Any], *, wait: bool
 ) -> dict[str, Any]:
+    try:
+        args = validate_window_target_args(capability, args)
+    except ValueError as exc:
+        raise ToolError("INVALID_WINDOW_TARGET", str(exc)) from exc
     level = level_for(capability)
     if level is None:
         raise ToolError("UNKNOWN_CAPABILITY", f"Unknown computer capability: {capability}")
@@ -176,6 +230,31 @@ async def open_url(ctx: ToolContext, args: OpenUrlArgs) -> dict[str, Any]:
     return await _enqueue(ctx, "browser.open", {"url": url}, wait=True)
 
 
+async def list_windows(ctx: ToolContext, args: AgentStatusArgs) -> dict[str, Any]:
+    _ = args
+    return await _enqueue(ctx, "window.list", {}, wait=True)
+
+
+async def focus_window(ctx: ToolContext, args: WindowTargetArgs) -> dict[str, Any]:
+    return await _enqueue(ctx, "window.focus", args.to_args(), wait=True)
+
+
+async def window_action_tool(ctx: ToolContext, args: WindowActionArgs) -> dict[str, Any]:
+    return await _enqueue(ctx, f"window.{args.action}", args.to_args(), wait=True)
+
+
+async def type_into_window(ctx: ToolContext, args: TypeIntoWindowArgs) -> dict[str, Any]:
+    # Level-2 capability: the registry obtained hash-bound owner approval
+    # before this handler runs (same pattern as computer.agent_task), so the
+    # task is queued directly for the Local Agent's fail-closed targeting.
+    return await _enqueue(
+        ctx,
+        "input.type",
+        {**args.to_args(), "text": args.text},
+        wait=False,
+    )
+
+
 async def agent_task(ctx: ToolContext, args: AgentTaskArgs) -> dict[str, Any]:
     if args.capability not in CAPABILITIES:
         raise ToolError("UNKNOWN_CAPABILITY", f"Unknown computer capability: {args.capability}")
@@ -233,10 +312,54 @@ AGENT_TOOLS: list[tuple[str, str, str, Level, type[BaseModel], Any, bool]] = [
         "Request an approved computer capability ONLY for: file operations "
         "(list/read/write/rename/move/delete), closing apps, window management, "
         "typing, screenshots, terminal allowlist commands, WhatsApp drafts. Do NOT "
-        "use to open apps or URLs (use computer.open_app / computer.open_url).",
+        "use to open apps or URLs (use computer.open_app / computer.open_url). "
+        "For window/input capabilities pass exact targeting: hwnd (from "
+        "computer.list_windows), pid, title_contains, and/or process.",
         2,
         AgentTaskArgs,
         agent_task,
+        True,
+    ),
+    (
+        "computer.list_windows",
+        "computer",
+        "List visible windows on the owner's computer with exact hwnd, pid, "
+        "process, title, and is_foreground. Use this first to identify the "
+        "exact window before focusing or typing into it.",
+        1,
+        AgentStatusArgs,
+        list_windows,
+        False,
+    ),
+    (
+        "computer.focus_window",
+        "computer",
+        "Bring one exact window to the foreground by hwnd (preferred), pid, "
+        "title_contains, or process. Never guesses a different window.",
+        1,
+        WindowTargetArgs,
+        focus_window,
+        False,
+    ),
+    (
+        "computer.window_action",
+        "computer",
+        "Focus, minimize, maximize, or restore one exact window identified "
+        "by hwnd/pid/title_contains/process (fail-closed, never guessed).",
+        1,
+        WindowActionArgs,
+        window_action_tool,
+        False,
+    ),
+    (
+        "computer.type_into_window",
+        "computer",
+        "Type text into one exact verified window (hwnd/pid/title_contains/"
+        "process). Approval-gated (Level 2); the Local Agent re-verifies the "
+        "target and foreground before sending any input.",
+        2,
+        TypeIntoWindowArgs,
+        type_into_window,
         True,
     ),
 ]

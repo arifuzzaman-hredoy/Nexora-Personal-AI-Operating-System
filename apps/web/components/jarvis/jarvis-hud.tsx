@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { VoiceControls } from "@/components/chat/voice-controls";
 import { HeadlinesCard, SoulCard, TodayTasksCard } from "@/components/jarvis/jarvis-briefing";
 import { JarvisHudCanvas } from "@/components/jarvis/jarvis-hud-canvas";
+import { ProactiveCare } from "@/components/jarvis/proactive-care";
 import { VisionControls } from "@/components/jarvis/vision-controls";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -686,6 +687,8 @@ export function JarvisHud({
           <HeadlinesCard />
 
           <TodayTasksCard />
+
+          <ProactiveCare />
 
           <section className="card flex min-h-[320px] flex-col overflow-hidden">
             <div className="flex flex-wrap gap-1 border-b border-line p-2" role="tablist" aria-label="Jarvis logs">

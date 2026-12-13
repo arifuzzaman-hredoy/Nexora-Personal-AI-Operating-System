@@ -583,24 +583,210 @@ def _process_image_name(pid: int) -> str:
         _kernel32.CloseHandle(handle)
 
 
-def _find_window(process_name: str) -> int:
-    """First visible top-level window of ``process_name`` (e.g. notepad)."""
+class WindowTargetError(RuntimeError):
+    """Fail-closed window-targeting error carrying the candidate windows.
+
+    Raised instead of ever guessing a different window: the message (and the
+    ``candidates``/``criteria`` attributes) is structured so the cloud side
+    and the owner can see exactly which windows existed and why none matched.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        criteria: dict[str, Any],
+        candidates: list[dict[str, Any]],
+    ) -> None:
+        super().__init__(message)
+        self.criteria = criteria
+        self.candidates = candidates
+
+
+def _normalize_process_name(name: str | None) -> str:
+    return (name or "").strip().lower().removesuffix(".exe")
+
+
+def _window_candidates_summary(windows: list[dict[str, Any]]) -> str:
+    parts = [
+        f"hwnd={win['hwnd']} pid={win['pid']} "
+        f"process={win['process']!r} title={win['title']!r}"
+        for win in windows[:10]
+    ]
+    return "; ".join(parts) if parts else "(no visible windows)"
+
+
+def _resolve_window(
+    windows: list[dict[str, Any]],
+    *,
+    process: str | None = None,
+    hwnd: int | None = None,
+    pid: int | None = None,
+    title_contains: str | None = None,
+) -> dict[str, Any]:
+    """Match exactly one enumerated window or fail closed (pure, testable).
+
+    Rules:
+    * ``hwnd`` given: that exact window must be present and must also match
+      any supplied ``process``/``pid``/``title_contains``. It NEVER falls
+      back to a different window.
+    * Otherwise criteria combine conjunctively (pid, process, case-insensitive
+      title substring). Zero matches always fail closed. Multiple matches
+      fail closed too when ``pid`` or ``title_contains`` discriminates —
+      the caller must narrow with an exact ``hwnd``. A process-only legacy
+      match keeps the historical first-match behaviour.
+    """
+    criteria: dict[str, Any] = {}
+    if process:
+        criteria["process"] = process
+    if hwnd is not None:
+        criteria["hwnd"] = hwnd
+    if pid is not None:
+        criteria["pid"] = pid
+    if title_contains:
+        criteria["title_contains"] = title_contains
+
+    def fail(message: str) -> WindowTargetError:
+        return WindowTargetError(
+            f"{message} Candidates: {_window_candidates_summary(windows)}",
+            criteria=criteria,
+            candidates=windows,
+        )
+
+    if not criteria:
+        raise fail("A window target is required: pass process, hwnd, pid, or title_contains.")
+
+    if hwnd is not None:
+        if isinstance(hwnd, bool) or not isinstance(hwnd, int) or hwnd <= 0:
+            raise fail("hwnd must be a positive integer window handle.")
+        match = next((win for win in windows if win["hwnd"] == hwnd), None)
+        if match is None:
+            raise fail(
+                f"No visible window with hwnd={hwnd}; "
+                "refusing to fall back to a different window."
+            )
+        problems: list[str] = []
+        if process and _normalize_process_name(match["process"]) != _normalize_process_name(process):
+            problems.append(
+                f"process {process!r} != window process {match['process']!r}"
+            )
+        if pid is not None and match["pid"] != pid:
+            problems.append(f"pid {pid} != window pid {match['pid']}")
+        if title_contains and title_contains.lower() not in match["title"].lower():
+            problems.append(
+                f"title {match['title']!r} does not contain {title_contains!r}"
+            )
+        if problems:
+            raise fail(
+                f"Window hwnd={hwnd} does not match the requested target "
+                f"({'; '.join(problems)}); refusing to fall back to a different window."
+            )
+        return match
+
+    candidates = list(windows)
+    if pid is not None:
+        candidates = [win for win in candidates if win["pid"] == pid]
+    if process:
+        wanted = _normalize_process_name(process)
+        candidates = [
+            win for win in candidates if _normalize_process_name(win["process"]) == wanted
+        ]
+    if title_contains:
+        needle = title_contains.lower()
+        candidates = [win for win in candidates if needle in win["title"].lower()]
+    if not candidates:
+        raise fail("No visible window matches the requested target.")
+    if len(candidates) > 1 and (title_contains is not None or pid is not None):
+        raise fail(
+            f"Multiple visible windows match the requested target "
+            f"({len(candidates)}); refusing to guess. "
+            "Narrow the target with an exact hwnd."
+        )
+    return candidates[0]
+
+
+def _opt_int(value: Any) -> int | None:
+    """Parse an optional integer task argument (hwnd/pid) strictly."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool):
+        raise ValueError("hwnd/pid must be integers, not booleans")
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.strip().lstrip("-").isdigit():
+        return int(value.strip())
+    raise ValueError(f"expected an integer, got {value!r}")
+
+
+def _resolve_target(
+    process_name: str = "",
+    *,
+    hwnd: int | None = None,
+    pid: int | None = None,
+    title_contains: str | None = None,
+) -> dict[str, Any]:
+    """Enumerate visible windows (Win32) and resolve the exact target."""
     _require_windows()
-    wanted = process_name.lower().removesuffix(".exe") + ".exe"
-    found: list[int] = []
-
-    def callback(hwnd, _lparam):
+    windows = _visible_windows(titled_only=False)
+    criteria: dict[str, Any] = {}
+    if process_name:
+        criteria["process"] = process_name
+    if hwnd is not None:
+        criteria["hwnd"] = hwnd
+    if pid is not None:
+        criteria["pid"] = pid
+    if title_contains:
+        criteria["title_contains"] = title_contains
+    if hwnd is not None:
+        if isinstance(hwnd, bool) or not isinstance(hwnd, int) or hwnd <= 0:
+            raise WindowTargetError(
+                "hwnd must be a positive integer window handle.",
+                criteria=criteria,
+                candidates=windows,
+            )
+        if not _user32.IsWindow(hwnd):
+            raise WindowTargetError(
+                f"hwnd={hwnd} is not a valid window handle; "
+                "refusing to fall back to a different window. "
+                f"Candidates: {_window_candidates_summary(windows)}",
+                criteria=criteria,
+                candidates=windows,
+            )
         if not _user32.IsWindowVisible(hwnd):
-            return True
-        pid = wintypes.DWORD()
-        _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        if pid.value and _process_image_name(pid.value) == wanted:
-            found.append(hwnd)
-            return False
-        return True
+            raise WindowTargetError(
+                f"hwnd={hwnd} is not a visible window; "
+                "refusing to fall back to a different window. "
+                f"Candidates: {_window_candidates_summary(windows)}",
+                criteria=criteria,
+                candidates=windows,
+            )
+    match = _resolve_window(
+        windows,
+        process=process_name or None,
+        hwnd=hwnd,
+        pid=pid,
+        title_contains=title_contains,
+    )
+    if _normalize_process_name(match["process"]) in PROTECTED_PROCESSES:
+        raise PermissionError(
+            f"Refusing to control protected system process: {match['process']}"
+        )
+    return match
 
-    _user32.EnumWindows(_WNDENUMPROC(callback), 0)
-    return found[0] if found else 0
+
+def _find_window(
+    process_name: str = "",
+    *,
+    hwnd: int | None = None,
+    pid: int | None = None,
+    title_contains: str | None = None,
+) -> int:
+    """Resolve a window handle fail-closed (see ``_resolve_window``)."""
+    return int(
+        _resolve_target(
+            process_name, hwnd=hwnd, pid=pid, title_contains=title_contains
+        )["hwnd"]
+    )
 
 
 def _activate(hwnd: int) -> bool:
@@ -633,42 +819,76 @@ def _validated_process(name: str) -> str:
     return cleaned
 
 
-def window_list() -> dict[str, Any]:
+def _visible_windows(limit: int = 60, *, titled_only: bool = True) -> list[dict[str, Any]]:
+    """Enumerate visible top-level windows with exact targeting fields."""
     _require_windows()
+    foreground = int(_user32.GetForegroundWindow() or 0)
     rows: list[dict[str, Any]] = []
 
     def callback(hwnd, _lparam):
-        if len(rows) >= 60 or not _user32.IsWindowVisible(hwnd):
+        if len(rows) >= limit or not _user32.IsWindowVisible(hwnd):
             return True
         pid = wintypes.DWORD()
         _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
         image = _process_image_name(pid.value) if pid.value else ""
         length = _user32.GetWindowTextLengthW(hwnd)
-        if image and length:
+        title = ""
+        if length:
             buf = ctypes.create_unicode_buffer(length + 1)
             _user32.GetWindowTextW(hwnd, buf, length + 1)
-            if buf.value.strip():
-                rows.append({"process": image.removesuffix(".exe"), "pid": pid.value,
-                             "title": buf.value, "hwnd": int(hwnd)})
+            title = buf.value
+        if image and (title.strip() or not titled_only):
+            rows.append(
+                {
+                    "hwnd": int(hwnd),
+                    "pid": pid.value,
+                    "process": image.removesuffix(".exe"),
+                    "title": title,
+                    "is_foreground": int(hwnd) == foreground,
+                }
+            )
         return True
 
     _user32.EnumWindows(_WNDENUMPROC(callback), 0)
-    return {"windows": rows}
+    return rows
 
 
-def window_action(process: str, action: str) -> dict[str, Any]:
-    name = _validated_process(process)
-    hwnd = _find_window(name)
-    if not hwnd:
-        raise RuntimeError(f"No visible window for process: {name}")
+def window_list() -> dict[str, Any]:
+    return {"windows": _visible_windows(titled_only=True)}
+
+
+def window_action(
+    process: str = "",
+    action: str = "focus",
+    *,
+    hwnd: int | None = None,
+    pid: int | None = None,
+    title_contains: str | None = None,
+) -> dict[str, Any]:
+    name = _validated_process(process) if process else ""
+    if not name and hwnd is None and pid is None and not title_contains:
+        raise ValueError(
+            "A window target is required: pass process, hwnd, pid, or title_contains"
+        )
+    target = _resolve_target(
+        name, hwnd=hwnd, pid=pid, title_contains=title_contains
+    )
+    handle = int(target["hwnd"])
     if action in ("focus", "restore"):
-        if not _activate(hwnd):
+        if not _activate(handle):
             raise RuntimeError("Windows refused to bring the target window to the foreground")
         outcome = "focused"
     else:
-        _user32.ShowWindow(hwnd, 6 if action == "minimize" else 3)
+        _user32.ShowWindow(handle, 6 if action == "minimize" else 3)
         outcome = f"{action}ed"
-    return {"process": name, "action": action, "outcome": outcome}
+    return {
+        "process": target["process"],
+        "hwnd": handle,
+        "pid": target["pid"],
+        "title": target["title"],
+        "action": action,
+        "outcome": outcome,
+    }
 
 
 def _send_input(events: list[tuple[int, int, int]]) -> None:
@@ -687,24 +907,43 @@ def _key_events(vk: int, *, down: bool) -> tuple[int, int, int]:
     return (vk, flags, 0)
 
 
-def _focus_for_input(name: str) -> int:
-    hwnd = _find_window(name)
-    if not hwnd:
-        raise RuntimeError(f"No visible window for process: {name}")
-    if not _activate(hwnd):
+def _focus_for_input(
+    name: str = "",
+    *,
+    hwnd: int | None = None,
+    pid: int | None = None,
+    title_contains: str | None = None,
+) -> int:
+    target = int(
+        _resolve_target(name, hwnd=hwnd, pid=pid, title_contains=title_contains)["hwnd"]
+    )
+    if not _activate(target):
         raise RuntimeError("Windows refused to bring the target window to the foreground")
-    if _user32.GetForegroundWindow() != hwnd:
+    if _user32.GetForegroundWindow() != target:
         raise RuntimeError("Target window is not in the foreground; input aborted")
-    return hwnd
+    return target
 
 
-def input_type(process: str, text: str) -> dict[str, Any]:
-    name = _validated_process(process)
+def input_type(
+    process: str = "",
+    text: str = "",
+    *,
+    hwnd: int | None = None,
+    pid: int | None = None,
+    title_contains: str | None = None,
+) -> dict[str, Any]:
+    name = _validated_process(process) if process else ""
+    if not name and hwnd is None and pid is None and not title_contains:
+        raise ValueError(
+            "A window target is required: pass process, hwnd, pid, or title_contains"
+        )
     if not text or len(text) > MAX_TYPE_CHARS:
         raise ValueError(f"text must be 1..{MAX_TYPE_CHARS} characters")
     if any(ord(ch) < 32 and ch not in "\n\t" for ch in text):
         raise ValueError("text contains unsupported control characters")
-    _focus_for_input(name)
+    target_hwnd = _focus_for_input(
+        name, hwnd=hwnd, pid=pid, title_contains=title_contains
+    )
     events: list[tuple[int, int, int]] = []
     for ch in text:
         if ch == "\n":
@@ -723,14 +962,32 @@ def input_type(process: str, text: str) -> dict[str, Any]:
                     (unit, _KEYEVENTF_UNICODE | _KEYEVENTF_KEYUP, 1),
                 ]
     _send_input(events)
-    return {"process": name, "chars": len(text), "method": "unicode_input"}
+    return {
+        "process": name,
+        "hwnd": target_hwnd,
+        "chars": len(text),
+        "method": "unicode_input",
+    }
 
 
-def input_keys(process: str, keys: str) -> dict[str, Any]:
-    name = _validated_process(process)
+def input_keys(
+    process: str = "",
+    keys: str = "",
+    *,
+    hwnd: int | None = None,
+    pid: int | None = None,
+    title_contains: str | None = None,
+) -> dict[str, Any]:
+    name = _validated_process(process) if process else ""
+    if not name and hwnd is None and pid is None and not title_contains:
+        raise ValueError(
+            "A window target is required: pass process, hwnd, pid, or title_contains"
+        )
     if keys not in KEY_COMBOS:
         raise PermissionError(f"Key combination not allowed: {keys}")
-    _focus_for_input(name)
+    target_hwnd = _focus_for_input(
+        name, hwnd=hwnd, pid=pid, title_contains=title_contains
+    )
     modifiers: list[int] = []
     rest = keys
     while rest[:1] in {"^", "+"}:
@@ -746,7 +1003,7 @@ def input_keys(process: str, keys: str) -> dict[str, Any]:
     events += [_key_events(vk, down=True), _key_events(vk, down=False)]
     events += [_key_events(mod, down=False) for mod in reversed(modifiers)]
     _send_input(events)
-    return {"process": name, "keys": keys}
+    return {"process": name, "hwnd": target_hwnd, "keys": keys}
 
 
 def screen_capture(path: str | None, allowed_roots: list[str]) -> dict[str, Any]:
@@ -1324,11 +1581,29 @@ def execute(capability: str, args: dict[str, Any], config: dict[str, Any]) -> di
     if capability == "window.list":
         return window_list()
     if capability in {"window.focus", "window.minimize", "window.maximize", "window.restore"}:
-        return window_action(a.get("process", ""), capability.split(".", 1)[1])
+        return window_action(
+            a.get("process", ""),
+            capability.split(".", 1)[1],
+            hwnd=_opt_int(a.get("hwnd")),
+            pid=_opt_int(a.get("pid")),
+            title_contains=a.get("title_contains") or None,
+        )
     if capability == "input.type":
-        return input_type(a.get("process", ""), a.get("text", ""))
+        return input_type(
+            a.get("process", ""),
+            a.get("text", ""),
+            hwnd=_opt_int(a.get("hwnd")),
+            pid=_opt_int(a.get("pid")),
+            title_contains=a.get("title_contains") or None,
+        )
     if capability == "input.keys":
-        return input_keys(a.get("process", ""), a.get("keys", ""))
+        return input_keys(
+            a.get("process", ""),
+            a.get("keys", ""),
+            hwnd=_opt_int(a.get("hwnd")),
+            pid=_opt_int(a.get("pid")),
+            title_contains=a.get("title_contains") or None,
+        )
     if capability == "screen.capture":
         return screen_capture(a.get("path"), roots)
     # ---- Mission 17: browser automation ----------------------------------
