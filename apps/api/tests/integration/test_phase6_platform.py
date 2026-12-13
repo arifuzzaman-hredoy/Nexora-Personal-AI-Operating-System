@@ -192,6 +192,61 @@ def test_registry_excludes_broken_muse_from_tool_routes() -> None:
     assert chat_names[-1] == "openrouter:meta/muse-ember-1.1:free"
 
 
+def test_registry_load_excludes_fake_provider_in_production() -> None:
+    """The seeded fake provider must never serve answers in production."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from app.ai.providers.registry import ProviderRegistry
+    from app.modules.ai.models import AIProvider
+
+    class _Result:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def all(self):
+            return list(self._rows)
+
+    class _Db:
+        def __init__(self, providers, models):
+            self._seq = [providers, models]
+
+        async def scalars(self, _stmt):
+            return _Result(self._seq.pop(0))
+
+    providers = [
+        AIProvider(name="fake", is_enabled=True),
+        AIProvider(name="groq", is_enabled=True, api_key_enc=None),
+    ]
+    models = [
+        _model("fake", "nexora-fake-1", billing="free_local", hosting="local"),
+        _model("groq", "llama-3.3-70b-versatile", billing="free_tier", verified=True),
+    ]
+    settings = SimpleNamespace(
+        is_production=True,
+        ai_free_only=True,
+        ai_provider_mode="auto",
+        ai_request_timeout_seconds=30,
+        provider_env_key=lambda _name: None,
+    )
+    registry = asyncio.run(ProviderRegistry.load(_Db(providers, models), settings))  # type: ignore[arg-type]
+    names = [r.model.qualified_name for r in registry.routes]
+    assert "fake:nexora-fake-1" not in names
+
+    dev_settings = SimpleNamespace(
+        is_production=False,
+        ai_free_only=True,
+        ai_provider_mode="auto",
+        ai_request_timeout_seconds=30,
+        provider_env_key=lambda _name: None,
+    )
+    dev_registry = asyncio.run(
+        ProviderRegistry.load(_Db(providers, models), dev_settings)  # type: ignore[arg-type]
+    )
+    dev_names = [r.model.qualified_name for r in dev_registry.routes]
+    assert "fake:nexora-fake-1" in dev_names  # dev/test convenience preserved
+
+
 @pytest.mark.asyncio
 async def test_registry_complete_never_invokes_paid_route() -> None:
     from app.ai.providers.base import ChatMessage, CompletionRequest, ProviderNotConfiguredError

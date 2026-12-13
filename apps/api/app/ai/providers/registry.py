@@ -152,6 +152,10 @@ class ProviderRegistry:
             row = provider_rows.get(model.provider_name)
             if row is None or not row.is_enabled:
                 continue
+            if settings.is_production and model.provider_name == "fake":
+                # Never silently serve fake answers in production, even
+                # though the seeded fake provider passes the free gate.
+                continue
             if not _free_only_allows(model, free_only=settings.ai_free_only):
                 # Paid, unknown-billing, or unverified free-tier: never routed
                 # while free-only mode is on (no silent paid fallback, ever).

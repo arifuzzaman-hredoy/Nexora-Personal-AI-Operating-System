@@ -14,6 +14,7 @@ from app.ai.fastpath import detect_fast_path
         ("open chrome", "computer.open_app", {"name": "chrome"}),
         ("calculator kholo", "computer.open_app", {"name": "calculator"}),
         ("Facebook open koro", "computer.open_url", {"url": "https://facebook.com"}),
+        ("ok now open my Facebook", "computer.open_url", {"url": "https://facebook.com"}),
         ("open facebook", "computer.open_url", {"url": "https://facebook.com"}),
         ("youtube open koro", "computer.open_url", {"url": "https://www.youtube.com"}),
         (
@@ -63,3 +64,11 @@ def test_fastpath_ignores_general_chat() -> None:
     assert detect_fast_path("Explain quantum computing simply") is None
     assert detect_fast_path("Write a poem about the moon") is None
     assert detect_fast_path("") is None
+    # Informational mentions of apps/sites are NOT commands.
+    assert detect_fast_path("tell me something about YouTube") is None
+    assert detect_fast_path("what is WhatsApp") is None
+    assert detect_fast_path("Tell me about Facebook please") is None
+    # Negated commands must never dispatch.
+    assert detect_fast_path("not open my YouTube") is None
+    assert detect_fast_path("don't open Chrome") is None
+    assert detect_fast_path("please do not open WhatsApp") is None

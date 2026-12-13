@@ -20,7 +20,11 @@ from app.ai.providers.base import (
     Usage,
     parse_tool_arguments,
 )
-from app.ai.providers.http import raise_for_provider_response, translate_transport_error
+from app.ai.providers.http import (
+    raise_for_provider_response,
+    raise_for_streaming_response,
+    translate_transport_error,
+)
 from app.ai.providers.sse import iter_sse
 
 DEFAULT_BASE_URL = "https://api.anthropic.com"
@@ -189,7 +193,7 @@ class AnthropicProvider(Provider):
                     json=self._body(request, stream=True),
                 ) as response,
             ):
-                raise_for_provider_response(response)
+                await raise_for_streaming_response(response)
                 async for _event, data in iter_sse(response):
                     try:
                         payload = json.loads(data)

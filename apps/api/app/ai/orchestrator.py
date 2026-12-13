@@ -47,6 +47,7 @@ from app.ai.providers.base import (
     ProviderBadResponseError,
     ProviderError,
     ProviderNotConfiguredError,
+    ProviderUnavailableError,
     Usage,
 )
 from app.ai.providers.registry import ProviderRegistry, Route
@@ -459,7 +460,12 @@ class Orchestrator:
         history: list[dict[str, str]],
         cancel: Any = None,
     ) -> AsyncIterator[dict[str, Any]]:
-        event = active_runs.register(run.id) if cancel is None else cancel
+        # Capture the PK as a plain value up front: after a rollback the ORM
+        # instance expires, and touching run attributes from error handlers
+        # (or generator close) triggers sync lazy-loads that crash with
+        # MissingGreenlet and mask the real error (observed live).
+        run_pk = run.id
+        event = active_runs.register(run_pk) if cancel is None else cancel
         ctx = self._ctx(run, conversation)
         try:
             await self.tools.sync_catalog(self.db)
@@ -590,7 +596,7 @@ class Orchestrator:
         except Exception:
             logger.exception("orchestrator_failed", run_id=str(run.id))
             await self.db.rollback()
-            fresh = await self.db.get(AgentRun, run.id)
+            fresh = await self.db.get(AgentRun, run_pk)
             if fresh is not None:
                 fresh.status = "failed"
                 fresh.error_code = "INTERNAL_ERROR"
@@ -605,7 +611,7 @@ class Orchestrator:
                 },
             )
         finally:
-            active_runs.unregister(run.id)
+            active_runs.unregister(run_pk)
 
     # ---- deterministic path ---------------------------------------------
     def _direct_answer(self, tool: str, outcome: ToolOutcome) -> str:
@@ -1113,6 +1119,28 @@ class Orchestrator:
                     # Partial answer already reached the user: keep it and
                     # finish gracefully instead of dropping the whole stream
                     # into a generic "stream failed" error.
+                    used_route = route
+                    self._warn(f"provider_interrupted:{route.provider_name}")
+                    break
+                self._warn(f"provider_failed:{route.provider_name}")
+            except RunCancelled:
+                raise
+            except Exception as exc:  # provider stream blew up unexpectedly
+                last_error = ProviderUnavailableError(
+                    f"provider stream failed: {type(exc).__name__}"
+                )
+                with contextlib.suppress(Exception):
+                    await self._record_call(
+                        run=run,
+                        route=route,
+                        usage=Usage(),
+                        cost=Decimal("0"),
+                        purpose="synthesize",
+                        latency_ms=int((time.perf_counter() - started) * 1000),
+                        status="error",
+                        error_code="STREAM_FAILED",
+                    )
+                if emitted:
                     used_route = route
                     self._warn(f"provider_interrupted:{route.provider_name}")
                     break

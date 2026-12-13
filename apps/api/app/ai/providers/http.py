@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+
 import httpx
 
 from app.ai.providers.base import (
@@ -16,7 +18,12 @@ from app.ai.providers.base import (
 def raise_for_provider_response(response: httpx.Response) -> None:
     if response.is_success:
         return
-    detail = response.text[:300]
+    try:
+        detail = response.text[:300]
+    except httpx.ResponseNotRead:
+        # Streaming responses are not read yet; never let the error mapper
+        # itself crash the stream (observed live as "The stream failed.").
+        detail = "(streaming response body not read)"
     status = response.status_code
     message = f"provider returned HTTP {status}: {detail}"
     if status in (401, 403):
@@ -31,6 +38,15 @@ def raise_for_provider_response(response: httpx.Response) -> None:
     if status in (408, 409, 425, 500, 502, 503, 504):
         raise ProviderUnavailableError(message)
     raise ProviderBadResponseError(message)
+
+
+async def raise_for_streaming_response(response: httpx.Response) -> None:
+    """Error-check a streaming response: read the error body first, then map it."""
+    if response.is_success:
+        return
+    with contextlib.suppress(Exception):
+        await response.aread()
+    raise_for_provider_response(response)
 
 
 def translate_transport_error(exc: httpx.HTTPError) -> Exception:

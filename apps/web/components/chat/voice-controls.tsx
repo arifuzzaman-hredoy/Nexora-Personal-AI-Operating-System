@@ -226,6 +226,7 @@ export function VoiceControls({
   const sentencePendingRef = useRef(0);
   // Barge-in: a second recognizer stays live while TTS speaks (conversation
   // mode) so the owner can interrupt NEXORA mid-sentence.
+  const prevStreamingRef = useRef(streaming);
   const bargeRecognitionRef = useRef<RecognitionLike | null>(null);
   const bargeActiveRef = useRef(false);
   const currentSpokenTextRef = useRef("");
@@ -349,6 +350,22 @@ export function VoiceControls({
     void speakReply(reply);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [conversationMode, lastReply, streaming, voiceState]);
+
+  // Stream-failure recovery: if streaming ends while still THINKING and no
+  // unspoken reply is pending (e.g. the SSE stream failed), reset to idle
+  // instead of leaving the UI stuck on THINKING forever.
+  useEffect(() => {
+    const wasStreaming = prevStreamingRef.current;
+    prevStreamingRef.current = streaming;
+    if (!wasStreaming || streaming) return;
+    if (voiceStateRef.current !== "thinking") return;
+    const reply = lastReplyRef.current;
+    if (!reply || reply === spokenRef.current) {
+      updateVoiceState("idle");
+      if (convModeRef.current) scheduleRestartListening();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [streaming]);
 
   function emitLevel(level: number, force = false): void {
     const now = typeof performance !== "undefined" ? performance.now() : Date.now();
@@ -771,12 +788,19 @@ export function VoiceControls({
   function pickBrowserVoice(lang: string): SpeechSynthesisVoice | null {
     try {
       const voices = window.speechSynthesis.getVoices();
-      const primary = lang.replace("_", "-").toLowerCase().slice(0, 2);
-      return (
-        voices.find((voice) =>
-          voice.lang.replace("_", "-").toLowerCase().startsWith(primary),
-        ) ?? null
-      );
+      const wanted = lang.replace("_", "-").toLowerCase();
+      // Strict natural-voice preference: exact locale first, then sibling
+      // locales of the same language (bn-BD -> bn-IN; en-US -> en-GB -> en).
+      const prefs = wanted.startsWith("bn")
+        ? ["bn-bd", "bn-in", "bn"]
+        : [wanted, "en-us", "en-gb", "en"];
+      for (const pref of prefs) {
+        const hit = voices.find((voice) =>
+          voice.lang.replace("_", "-").toLowerCase().startsWith(pref),
+        );
+        if (hit) return hit;
+      }
+      return null;
     } catch {
       return null;
     }
@@ -792,6 +816,10 @@ export function VoiceControls({
     const utterance = new SpeechSynthesisUtterance(text);
     utterance.lang = resolveBrowserLang();
     const voice = pickBrowserVoice(utterance.lang);
+    // No Bangla voice installed on this OS/browser: fail over to Edge Neural
+    // TTS (caller attempts server speech) instead of reading Bangla with an
+    // English voice or staying silent.
+    if (utterance.lang.toLowerCase().startsWith("bn") && !voice) return false;
     if (voice) utterance.voice = voice;
     utterance.rate = 1;
     utterance.pitch = 1;
@@ -842,6 +870,17 @@ export function VoiceControls({
     if (!played && gen === sentenceGenRef.current) {
       try {
         played = await playBrowserSpeech(text);
+      } catch {
+        played = false;
+      }
+    }
+    // Auto mode fell through (e.g. no Bangla browser voice): Edge Neural next.
+    if (!played && gen === sentenceGenRef.current && serverTtsRef.current) {
+      try {
+        const blob = prefetched ? await prefetched : await fetchServerSpeech(text);
+        if (blob && gen === sentenceGenRef.current && token === playbackTokenRef.current) {
+          played = await playBlob(blob, token);
+        }
       } catch {
         played = false;
       }
@@ -936,6 +975,17 @@ export function VoiceControls({
       }
     }
     if (token !== playbackTokenRef.current) return;
+    if (!played && serverTtsRef.current) {
+      // Instant browser speech unavailable/failed: fall back to Edge Neural.
+      try {
+        const blob = await fetchServerSpeech(text);
+        if (blob && token === playbackTokenRef.current) {
+          played = await playBlob(blob, token);
+        }
+      } catch {
+        played = false;
+      }
+    }
     if (!played) {
       setVoiceError("Natural audio could not play here. The text reply is still available.");
     }

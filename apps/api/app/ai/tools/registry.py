@@ -82,10 +82,17 @@ def _builtin_registry() -> dict[str, ToolSpecification]:
 _TOOL_TIMEOUTS: dict[str, float] = {
     "terminal.run": 330.0,
     "computer.system_info": 45.0,
-    "computer.open_app": 40.0,
-    "computer.list_windows": 40.0,
-    "computer.focus_window": 40.0,
-    "computer.window_action": 40.0,
+    # PC control must report back fast: agent-side launches are detached,
+    # so 25s is generous headroom without letting a stalled claim hang
+    # the chat stream (observed live as TOOL_TIMEOUT at the 10s default).
+    "computer.open_app": 25.0,
+    "computer.open_url": 25.0,
+    "computer.youtube_search": 25.0,
+    "computer.whatsapp_message": 25.0,
+    "computer.list_windows": 25.0,
+    "computer.focus_window": 25.0,
+    "computer.window_action": 25.0,
+    "computer.type_into_window": 25.0,
     "dev.test": 320.0,
     "dev.build": 320.0,
     "dev.server_start": 30.0,

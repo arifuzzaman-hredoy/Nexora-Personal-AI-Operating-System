@@ -162,6 +162,13 @@ def _detect_youtube(original: str, cleaned: str) -> FastPathAction | None:
         word in cleaned
         for word in ("search", "play", "chalao", "bajao", "খুঁজ", "চালা", "বাজা", "song", "গান")
     )
+    wants_open = bool(re.search(rf"\b{_OPEN_VERBS}\b", cleaned)) or cleaned in (
+        "youtube",
+        "ইউটিউব",
+    )
+    if not wants_search and not wants_open:
+        # Informational mentions ("tell me something about YouTube") are not commands.
+        return None
     if wants_search:
         query = _youtube_query(original)
         if query:
@@ -193,7 +200,8 @@ def _detect_open_site(cleaned: str) -> FastPathAction | None:
 
 def _detect_open_app(cleaned: str) -> FastPathAction | None:
     alias_pattern = "|".join(sorted((re.escape(a) for a in _APP_ALIASES), key=len, reverse=True))
-    match = re.search(rf"\b{_OPEN_VERBS}\s+({alias_pattern})\b", cleaned) or re.search(
+    filler = r"(?:\s+(?:now|my|please|the|a|an))*"
+    match = re.search(rf"\b{_OPEN_VERBS}{filler}\s+({alias_pattern})\b", cleaned) or re.search(
         rf"\b({alias_pattern})\s+{_OPEN_VERBS}\b", cleaned
     ) or re.match(rf"^({alias_pattern})$", cleaned)
     if not match:
@@ -222,6 +230,16 @@ def detect_fast_path(message: str) -> FastPathAction | None:
         return None
     cleaned = _clean(original)
     if not cleaned:
+        return None
+    # Never dispatch informational or negated requests as PC commands.
+    if re.match(
+        r"^(tell me|what is|what's|explain|describe|who is|how does|bolo)\b", cleaned
+    ):
+        return None
+    if re.search(
+        r"\b(?:not|never|don't|dont)\b[^.]{0,40}\b(?:open|khulo|kholo|chalao|launch|search|play)\b",
+        cleaned,
+    ):
         return None
     whatsapp = _detect_whatsapp_message(original, cleaned)
     if whatsapp is not None:
