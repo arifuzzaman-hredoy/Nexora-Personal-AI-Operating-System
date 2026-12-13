@@ -8082,6 +8082,67 @@
         "title": "HabitsUpdate",
         "type": "object"
       },
+      "HeadlineOut": {
+        "properties": {
+          "published_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Published At"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "url",
+          "source"
+        ],
+        "title": "HeadlineOut",
+        "type": "object"
+      },
+      "HeadlinesOut": {
+        "properties": {
+          "cached": {
+            "title": "Cached",
+            "type": "boolean"
+          },
+          "generated_at": {
+            "format": "date-time",
+            "title": "Generated At",
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/HeadlineOut"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items",
+          "generated_at",
+          "cached"
+        ],
+        "title": "HeadlinesOut",
+        "type": "object"
+      },
       "HealthResponse": {
         "properties": {
           "dependencies": {
@@ -19916,6 +19977,108 @@
         "title": "SoftwareInventoryUpdate",
         "type": "object"
       },
+      "SoulOut": {
+        "properties": {
+          "is_custom": {
+            "title": "Is Custom",
+            "type": "boolean"
+          },
+          "language": {
+            "enum": [
+              "auto",
+              "bn-BD",
+              "en-US"
+            ],
+            "title": "Language",
+            "type": "string"
+          },
+          "personality": {
+            "enum": [
+              "friendly",
+              "focused",
+              "creative",
+              "calm",
+              "professional"
+            ],
+            "title": "Personality",
+            "type": "string"
+          },
+          "tone": {
+            "enum": [
+              "warm",
+              "formal",
+              "casual",
+              "direct",
+              "playful"
+            ],
+            "title": "Tone",
+            "type": "string"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          }
+        },
+        "required": [
+          "personality",
+          "tone",
+          "language",
+          "is_custom"
+        ],
+        "title": "SoulOut",
+        "type": "object"
+      },
+      "SoulUpdate": {
+        "additionalProperties": false,
+        "properties": {
+          "language": {
+            "enum": [
+              "auto",
+              "bn-BD",
+              "en-US"
+            ],
+            "title": "Language",
+            "type": "string"
+          },
+          "personality": {
+            "enum": [
+              "friendly",
+              "focused",
+              "creative",
+              "calm",
+              "professional"
+            ],
+            "title": "Personality",
+            "type": "string"
+          },
+          "tone": {
+            "enum": [
+              "warm",
+              "formal",
+              "casual",
+              "direct",
+              "playful"
+            ],
+            "title": "Tone",
+            "type": "string"
+          }
+        },
+        "required": [
+          "personality",
+          "tone",
+          "language"
+        ],
+        "title": "SoulUpdate",
+        "type": "object"
+      },
       "StrategicPlansCreate": {
         "additionalProperties": false,
         "properties": {
@@ -21457,6 +21620,52 @@
         "title": "TasksUpdate",
         "type": "object"
       },
+      "TodayTaskOut": {
+        "properties": {
+          "deadline": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Deadline"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "overdue": {
+            "default": false,
+            "title": "Overdue",
+            "type": "boolean"
+          },
+          "priority": {
+            "title": "Priority",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "priority",
+          "status"
+        ],
+        "title": "TodayTaskOut",
+        "type": "object"
+      },
       "ToolOut": {
         "properties": {
           "description": {
@@ -22004,6 +22213,121 @@
           }
         },
         "title": "VersionCreate",
+        "type": "object"
+      },
+      "VisionAnalyzeOut": {
+        "properties": {
+          "analysis": {
+            "title": "Analysis",
+            "type": "string"
+          },
+          "completion_tokens": {
+            "title": "Completion Tokens",
+            "type": "integer"
+          },
+          "cost_usd": {
+            "default": 0.0,
+            "title": "Cost Usd",
+            "type": "number"
+          },
+          "image_bytes": {
+            "title": "Image Bytes",
+            "type": "integer"
+          },
+          "language": {
+            "title": "Language",
+            "type": "string"
+          },
+          "media_type": {
+            "title": "Media Type",
+            "type": "string"
+          },
+          "mode": {
+            "enum": [
+              "live",
+              "fake",
+              "mock"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "model_id": {
+            "title": "Model Id",
+            "type": "string"
+          },
+          "prompt_tokens": {
+            "title": "Prompt Tokens",
+            "type": "integer"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "analysis",
+          "source",
+          "language",
+          "provider",
+          "model_id",
+          "mode",
+          "media_type",
+          "image_bytes",
+          "prompt_tokens",
+          "completion_tokens"
+        ],
+        "title": "VisionAnalyzeOut",
+        "type": "object"
+      },
+      "VisionAnalyzeRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "image_base64": {
+            "maxLength": 6000000,
+            "minLength": 16,
+            "title": "Image Base64",
+            "type": "string"
+          },
+          "language": {
+            "default": "auto",
+            "enum": [
+              "auto",
+              "bn-BD",
+              "en-US"
+            ],
+            "title": "Language",
+            "type": "string"
+          },
+          "prompt": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prompt"
+          },
+          "source": {
+            "default": "camera",
+            "enum": [
+              "camera",
+              "screen"
+            ],
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "image_base64"
+        ],
+        "title": "VisionAnalyzeRequest",
         "type": "object"
       },
       "VolunteeringCreate": {
@@ -33565,6 +33889,74 @@
         ]
       }
     },
+    "/api/v1/ai/briefing/headlines": {
+      "get": {
+        "operationId": "get_headlines_api_v1_ai_briefing_headlines_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "language",
+            "required": false,
+            "schema": {
+              "default": "auto",
+              "title": "Language",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HeadlinesOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Headlines",
+        "tags": [
+          "ai"
+        ]
+      }
+    },
+    "/api/v1/ai/briefing/tasks": {
+      "get": {
+        "operationId": "get_today_tasks_api_v1_ai_briefing_tasks_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/TodayTaskOut"
+                  },
+                  "title": "Response Get Today Tasks Api V1 Ai Briefing Tasks Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Today Tasks",
+        "tags": [
+          "ai"
+        ]
+      }
+    },
     "/api/v1/ai/embeddings": {
       "get": {
         "operationId": "get_embedding_config_api_v1_ai_embeddings_get",
@@ -34083,6 +34475,66 @@
         ]
       }
     },
+    "/api/v1/ai/soul": {
+      "get": {
+        "operationId": "get_soul_api_v1_ai_soul_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SoulOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Soul",
+        "tags": [
+          "ai"
+        ]
+      },
+      "put": {
+        "operationId": "update_soul_api_v1_ai_soul_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SoulUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SoulOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Soul",
+        "tags": [
+          "ai"
+        ]
+      }
+    },
     "/api/v1/ai/tools": {
       "get": {
         "operationId": "list_tools_api_v1_ai_tools_get",
@@ -34124,6 +34576,48 @@
           }
         },
         "summary": "Get Usage",
+        "tags": [
+          "ai"
+        ]
+      }
+    },
+    "/api/v1/ai/vision/analyze": {
+      "post": {
+        "description": "Analyze one user-captured still frame. The image is never stored.",
+        "operationId": "analyze_vision_frame_api_v1_ai_vision_analyze_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VisionAnalyzeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VisionAnalyzeOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Analyze Vision Frame",
         "tags": [
           "ai"
         ]

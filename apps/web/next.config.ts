@@ -26,10 +26,11 @@ const nextConfig: NextConfig = {
           { key: "X-Frame-Options", value: "DENY" },
           { key: "Referrer-Policy", value: "no-referrer" },
           {
-            // Microphone is same-origin only for the explicit, consent-gated
-            // voice button in chat (never continuous/background recording).
+            // Camera + microphone are same-origin only for the explicit,
+            // consent-gated Jarvis LIVE CAMERA / SHARE SCREEN and voice
+            // controls (never continuous/background capture).
             key: "Permissions-Policy",
-            value: "camera=(), microphone=(self), geolocation=()",
+            value: "camera=(self), microphone=(self), geolocation=()",
           },
         ],
       },

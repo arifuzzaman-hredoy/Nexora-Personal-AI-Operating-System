@@ -63,7 +63,15 @@ class OpenAIProvider(Provider):
                     }
                 )
                 continue
-            item: dict[str, Any] = {"role": message.role, "content": message.content}
+            content: str | list[dict[str, Any]] = message.content
+            if message.image_url:
+                # OpenAI multimodal shape (also spoken by Groq, OpenRouter,
+                # Google AI Studio's OpenAI surface and GitHub Models).
+                content = [
+                    {"type": "text", "text": message.content},
+                    {"type": "image_url", "image_url": {"url": message.image_url}},
+                ]
+            item: dict[str, Any] = {"role": message.role, "content": content}
             if message.tool_calls:
                 item["tool_calls"] = [
                     {

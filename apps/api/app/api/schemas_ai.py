@@ -379,3 +379,82 @@ class EmbeddingReembedOut(BaseModel):
     dimension: int
     memories_updated: int
     chunks_updated: int
+
+
+# ---------------------------------------------------------------------------
+# Vision (Step 4): explicit still frames from camera / screen share
+# ---------------------------------------------------------------------------
+
+VisionSourceLiteral = Literal["camera", "screen"]
+VisionLanguageLiteral = Literal["auto", "bn-BD", "en-US"]
+SoulPersonalityLiteral = Literal["friendly", "focused", "creative", "calm", "professional"]
+SoulToneLiteral = Literal["warm", "formal", "casual", "direct", "playful"]
+
+
+class VisionAnalyzeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # PNG/JPEG/WEBP as a data URL or raw base64. The 4 MB cap is enforced on
+    # the decoded bytes in the service (magic-byte sniffed); this length cap
+    # only bounds the JSON payload itself.
+    image_base64: str = Field(min_length=16, max_length=6_000_000)
+    prompt: str | None = Field(default=None, max_length=1000)
+    source: VisionSourceLiteral = "camera"
+    language: VisionLanguageLiteral = "auto"
+
+
+class VisionAnalyzeOut(BaseModel):
+    analysis: str
+    source: str
+    language: str
+    provider: str
+    model_id: str
+    mode: Literal["live", "fake", "mock"]
+    media_type: str
+    image_bytes: int
+    prompt_tokens: int
+    completion_tokens: int
+    cost_usd: float = 0.0
+
+
+# ---------------------------------------------------------------------------
+# SOUL preset + daily briefing (Step 4)
+# ---------------------------------------------------------------------------
+
+
+class SoulOut(BaseModel):
+    personality: SoulPersonalityLiteral
+    tone: SoulToneLiteral
+    language: VisionLanguageLiteral
+    is_custom: bool
+    updated_at: datetime | None = None
+
+
+class SoulUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    personality: SoulPersonalityLiteral
+    tone: SoulToneLiteral
+    language: VisionLanguageLiteral
+
+
+class HeadlineOut(BaseModel):
+    title: str
+    url: str
+    source: str
+    published_at: str | None = None
+
+
+class HeadlinesOut(BaseModel):
+    items: list[HeadlineOut]
+    generated_at: datetime
+    cached: bool
+
+
+class TodayTaskOut(BaseModel):
+    id: uuid.UUID
+    title: str
+    priority: str
+    status: str
+    deadline: datetime | None = None
+    overdue: bool = False

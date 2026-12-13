@@ -23,10 +23,11 @@ test("PWA manifest + service worker + offline shell exist (mobile surface)", () 
   assert.match(read("app/layout.tsx"), /PwaRegister/);
 });
 
-test("microphone is same-origin only for explicit voice (never ambient)", () => {
+test("microphone and camera are same-origin only for explicit capture (never ambient)", () => {
   const config = read("next.config.ts");
   assert.match(config, /microphone=\(self\)/);
-  assert.match(config, /camera=\(\)/);
+  // Step 4: camera is same-origin only for the explicit LIVE CAMERA control.
+  assert.match(config, /camera=\(self\)/);
   const voice = read("components/chat/voice-controls.tsx");
   assert.match(voice, /SpeechRecognition/);
   assert.match(voice, /Listening/);

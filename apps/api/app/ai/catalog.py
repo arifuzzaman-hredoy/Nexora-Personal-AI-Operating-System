@@ -102,6 +102,20 @@ MODEL_CATALOG: dict[str, list[dict[str, Any]]] = {
             "quota_note": "Live-verified tool calling; reasoning-style output.",
         },
         {
+            "model_id": "meta-llama/llama-4-scout-17b-16e-instruct",
+            "display_name": "Llama 4 Scout (Groq free tier, vision)",
+            "context_window": 131_072,
+            "max_output": 16_384,
+            "tier": "fast",
+            "supports_tools": True,
+            "supports_vision": True,
+            "supports_json": True,
+            "billing": "free_tier",
+            "hosting": "hosted",
+            "is_enabled": False,
+            "quota_note": "Multimodal Scout on the Groq free dev tier; verify before routing.",
+        },
+        {
             "model_id": "openai/gpt-oss-20b",
             "display_name": "GPT-OSS 20B (Groq free tier)",
             "context_window": 131_072,
@@ -204,7 +218,9 @@ MODEL_CATALOG: dict[str, list[dict[str, Any]]] = {
             "max_output": 16_384,
             "tier": "reasoning",
             "supports_tools": False,
-            "supports_vision": False,
+            # The ``-vl`` suffix is a vision-language model; the Step 4 vision
+            # endpoint may route still frames to it on the free slug only.
+            "supports_vision": True,
             "supports_json": True,
             "supports_reasoning": True,
             "billing": "free_tier",

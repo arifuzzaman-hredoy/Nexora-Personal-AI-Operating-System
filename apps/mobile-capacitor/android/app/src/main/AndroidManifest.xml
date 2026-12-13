@@ -41,5 +41,11 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Voice input is user-initiated only; there is no background recording. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <!-- Camera is used only by the explicit, consent-gated Jarvis LIVE CAMERA
+         control (a still frame is captured when the user taps Capture); there
+         is no background or ambient capture. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
 </manifest>

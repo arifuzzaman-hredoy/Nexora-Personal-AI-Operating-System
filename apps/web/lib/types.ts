@@ -478,3 +478,58 @@ export type MemoryFilters = {
   cursor?: string;
   limit?: number;
 };
+
+// ---------------------------------------------------------------------------
+// Step 4: vision (camera / screen share), SOUL preset, daily briefing
+// ---------------------------------------------------------------------------
+
+export type VisionSource = "camera" | "screen";
+export type VisionLanguage = "auto" | "bn-BD" | "en-US";
+export type VisionMode = "live" | "fake" | "mock";
+
+export type VisionAnalyzeResult = {
+  analysis: string;
+  source: VisionSource;
+  language: VisionLanguage;
+  provider: string;
+  model_id: string;
+  mode: VisionMode;
+  media_type: string;
+  image_bytes: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  cost_usd: number;
+};
+
+export type SoulPersonality = "friendly" | "focused" | "creative" | "calm" | "professional";
+export type SoulTone = "warm" | "formal" | "casual" | "direct" | "playful";
+
+export type SoulPreset = {
+  personality: SoulPersonality;
+  tone: SoulTone;
+  language: VisionLanguage;
+  is_custom: boolean;
+  updated_at: string | null;
+};
+
+export type Headline = {
+  title: string;
+  url: string;
+  source: string;
+  published_at: string | null;
+};
+
+export type HeadlinesResponse = {
+  items: Headline[];
+  generated_at: string;
+  cached: boolean;
+};
+
+export type TodayTask = {
+  id: string;
+  title: string;
+  priority: string;
+  status: string;
+  deadline: string | null;
+  overdue: boolean;
+};

@@ -24,6 +24,7 @@ from app.ai.embeddings import (
 from app.ai.orchestrator import Orchestrator
 from app.ai.tools.base import ToolContext
 from app.ai.tools.registry import tool_registry
+from app.ai.vision import analyze_image, parse_image
 from app.api.deps import (
     AppSettings,
     CsrfProtected,
@@ -46,6 +47,8 @@ from app.api.schemas_ai import (
     EmbeddingModelOption,
     EmbeddingReembedOut,
     FreePolicyOut,
+    HeadlineOut,
+    HeadlinesOut,
     MessageOut,
     ModelCreate,
     ModelOut,
@@ -56,16 +59,22 @@ from app.api.schemas_ai import (
     RejectRequest,
     RunOut,
     RunStepOut,
+    SoulOut,
+    SoulUpdate,
+    TodayTaskOut,
     ToolOut,
     UsageDayOut,
     UsageResponse,
     UsageTotalsOut,
+    VisionAnalyzeOut,
+    VisionAnalyzeRequest,
 )
 from app.core.authz import OperatingMode
 from app.core.crypto import SecretBox, mask_secret
 from app.core.errors import Conflict, NotFound, Unauthenticated, ValidationFailed
 from app.core.logging import get_logger, redact
 from app.db.base import utcnow
+from app.modules.ai import briefing as briefing_service
 from app.modules.ai import conversations as conversation_service
 from app.modules.ai import execution
 from app.modules.ai import usage as usage_service
@@ -91,6 +100,7 @@ router = APIRouter(tags=["ai"])
 
 ChatRateLimit = Annotated[None, Depends(session_rate_limit("chat", 20))]
 ApprovalRateLimit = Annotated[None, Depends(session_rate_limit("approvals", 60))]
+VisionRateLimit = Annotated[None, Depends(session_rate_limit("vision", 30))]
 _TERMINAL_RUNS = {"completed", "failed", "cancelled"}
 
 
@@ -901,6 +911,157 @@ async def reembed_memories(
         memories_updated=len(items),
         chunks_updated=len(chunks),
     )
+
+
+# ---------------------------------------------------------------------------
+# Vision (Step 4): explicit camera / screen-share still frames, $0 routes
+# ---------------------------------------------------------------------------
+
+
+@router.post("/ai/vision/analyze", response_model=VisionAnalyzeOut)
+async def analyze_vision_frame(
+    payload: VisionAnalyzeRequest,
+    db: DbSession,
+    user: CurrentUser,
+    settings: AppSettings,
+    _csrf: CsrfProtected,
+    _rate: VisionRateLimit,
+) -> VisionAnalyzeOut:
+    """Analyze one user-captured still frame. The image is never stored."""
+    image = parse_image(payload.image_base64)
+    outcome = await analyze_image(
+        db,
+        settings,
+        image=image,
+        prompt=payload.prompt or "",
+        source=payload.source,
+        language=payload.language,
+    )
+    await usage_service.record_call(
+        db,
+        user_id=user.id,
+        run_id=None,
+        provider=outcome.provider,
+        model_id=outcome.model_id,
+        purpose="classify",
+        usage=outcome.usage,
+        cost=Decimal("0"),
+        latency_ms=outcome.latency_ms,
+        status="ok",
+    )
+    await audit.record(
+        db,
+        actor_type="user",
+        actor_id=audit_actor(user),
+        action="ai.vision_analyze",
+        outcome="allowed",
+        target_type="vision_frame",
+        target_id=f"{payload.source}:{image.media_type}",
+        level=0,
+        meta={
+            "source": payload.source,
+            "language": payload.language,
+            "provider": outcome.provider,
+            "model_id": outcome.model_id,
+            "mode": outcome.mode,
+            "media_type": image.media_type,
+            "image_bytes": image.size_bytes,
+            "prompt_chars": len(payload.prompt or ""),
+            "cost_usd": "0",
+        },
+    )
+    await db.commit()
+    return VisionAnalyzeOut(
+        analysis=outcome.analysis,
+        source=payload.source,
+        language=payload.language,
+        provider=outcome.provider,
+        model_id=outcome.model_id,
+        mode=outcome.mode,
+        media_type=image.media_type,
+        image_bytes=image.size_bytes,
+        prompt_tokens=outcome.usage.prompt_tokens,
+        completion_tokens=outcome.usage.completion_tokens,
+        cost_usd=0.0,
+    )
+
+
+# ---------------------------------------------------------------------------
+# SOUL preset + daily briefing (Step 4)
+# ---------------------------------------------------------------------------
+
+
+@router.get("/ai/soul", response_model=SoulOut)
+async def get_soul(db: DbSession, user: CurrentUser) -> SoulOut:
+    preset = await briefing_service.get_soul_preset(db, user)
+    return SoulOut(
+        personality=preset.personality,
+        tone=preset.tone,
+        language=preset.language,
+        is_custom=preset.is_custom,
+        updated_at=preset.updated_at,
+    )
+
+
+@router.put("/ai/soul", response_model=SoulOut)
+async def update_soul(
+    payload: SoulUpdate,
+    db: DbSession,
+    user: CurrentUser,
+    settings: AppSettings,
+    _csrf: CsrfProtected,
+) -> SoulOut:
+    preset = await briefing_service.set_soul_preset(
+        db,
+        settings,
+        user,
+        personality=payload.personality,
+        tone=payload.tone,
+        language=payload.language,
+    )
+    await audit.record(
+        db,
+        actor_type="user",
+        actor_id=audit_actor(user),
+        action="ai.soul.updated",
+        outcome="allowed",
+        target_type="soul_preset",
+        target_id=str(user.id),
+        level=0,
+        meta={
+            "personality": preset.personality,
+            "tone": preset.tone,
+            "language": preset.language,
+        },
+    )
+    await db.commit()
+    return SoulOut(
+        personality=preset.personality,
+        tone=preset.tone,
+        language=preset.language,
+        is_custom=preset.is_custom,
+        updated_at=preset.updated_at,
+    )
+
+
+@router.get("/ai/briefing/headlines", response_model=HeadlinesOut)
+async def get_headlines(
+    user: CurrentUser,
+    settings: AppSettings,
+    language: str = Query("auto"),
+) -> HeadlinesOut:
+    result = await briefing_service.get_headlines(settings, language)
+    return HeadlinesOut(
+        items=[HeadlineOut.model_validate(item) for item in result.items],
+        generated_at=result.generated_at,
+        cached=result.cached,
+    )
+
+
+@router.get("/ai/briefing/tasks", response_model=list[TodayTaskOut])
+async def get_today_tasks(db: DbSession, user: CurrentUser) -> list[TodayTaskOut]:
+    rows = await briefing_service.get_today_tasks(db, user)
+    return [TodayTaskOut.model_validate(row) for row in rows]
 
 
 # ---------------------------------------------------------------------------

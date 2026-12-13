@@ -32,6 +32,10 @@ class ChatMessage:
     tool_calls: tuple[ToolCall, ...] = ()
     tool_call_id: str | None = None
     name: str | None = None
+    # Optional image for multimodal requests (Step 4 vision). Stored as a
+    # canonical ``data:<media-type>;base64,...`` URL in memory only; adapters
+    # render it in their vendor-native multimodal shape.
+    image_url: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,6 +90,9 @@ class CompletionRequest:
     def token_estimate(self) -> int:
         """Rough pre-flight estimate (4 chars per token) for budget checks."""
         chars = sum(len(message.content) for message in self.messages)
+        # An attached image is a fixed, provider-side cost — never price it by
+        # its base64 length (that would inflate estimates by megabytes).
+        chars += sum(1024 for message in self.messages if message.image_url)
         chars += sum(len(json.dumps(tool.parameters)) for tool in self.tools)
         return max(1, chars // 4)
 

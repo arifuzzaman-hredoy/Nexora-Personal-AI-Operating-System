@@ -114,7 +114,9 @@ def create_app() -> FastAPI:
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "no-referrer")
         response.headers.setdefault(
-            "Permissions-Policy", "camera=(), microphone=(), geolocation=()"
+            # Camera/mic are same-origin only for the explicit, consent-gated
+            # Jarvis LIVE CAMERA / SHARE SCREEN controls (never ambient).
+            "Permissions-Policy", "camera=(self), microphone=(self), geolocation=()"
         )
         response.headers.setdefault(
             "Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'"

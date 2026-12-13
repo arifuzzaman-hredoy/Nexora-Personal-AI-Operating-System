@@ -1,0 +1,61 @@
+name: Android APK (manual debug build)
+
+# Manual-only workflow: builds an unsigned DEBUG APK of the Capacitor shell
+# and uploads it as a workflow artifact. It never runs on push/PR, never
+# signs a release, and publishes nothing. Trigger it from the Actions tab
+# ("Run workflow") when a sideloadable test APK is needed.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-debug-apk:
+    name: Build unsigned debug APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install compile SDK 35 + build tools
+        run: |
+          yes | sdkmanager --licenses > /dev/null
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/mobile-capacitor/package-lock.json
+
+      - name: Install Capacitor dependencies and sync
+        working-directory: apps/mobile-capacitor
+        run: |
+          npm ci
+          # The shell loads the remote web app (see capacitor.config.json
+          # server.url); a placeholder webDir keeps `cap sync` satisfied.
+          mkdir -p web-dist
+          test -f web-dist/index.html || echo '<!doctype html><title>NEXORA</title>' > web-dist/index.html
+          npx cap sync android
+
+      - name: Build debug APK
+        working-directory: apps/mobile-capacitor/android
+        run: ./gradlew assembleDebug --no-daemon
+
+      - name: Upload debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexora-debug-apk
+          path: apps/mobile-capacitor/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error

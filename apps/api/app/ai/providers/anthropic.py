@@ -99,6 +99,20 @@ class AnthropicProvider(Provider):
                 role = "assistant"
             else:
                 blocks = [{"type": "text", "text": message.content}]
+                if message.image_url and message.image_url.startswith("data:"):
+                    header, _, payload = message.image_url.partition(",")
+                    media_type = header.removeprefix("data:").split(";")[0] or "image/png"
+                    blocks = [
+                        {
+                            "type": "image",
+                            "source": {
+                                "type": "base64",
+                                "media_type": media_type,
+                                "data": payload,
+                            },
+                        },
+                        *blocks,
+                    ]
                 role = "user"
 
             if converted and converted[-1]["role"] == role:
