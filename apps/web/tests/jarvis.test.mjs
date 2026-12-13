@@ -281,8 +281,8 @@ test("Jarvis route, navigation, and terminate wiring exist", () => {
   assert.match(page, /redirect\("\/login"\)/);
   assert.match(page, /autonomy_paused/);
 
-  const shell = read("components/app-shell.tsx");
-  assert.match(shell, /"\/jarvis", label: "Jarvis HUD"/);
+  const shell = read("components/app-shell.tsx") + read("lib/navigation.ts");
+  assert.match(shell, /href: "\/jarvis", label: "Jarvis HUD"/);
 
   const canvas = read("components/jarvis/jarvis-hud-canvas.tsx");
   assert.match(canvas, /await import\("three"\)/);

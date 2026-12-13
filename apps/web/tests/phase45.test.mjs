@@ -21,7 +21,9 @@ const REQUIRED_NAV = [
 ];
 
 test("app shell exposes all required Phase 4 + Phase 5 navigation", () => {
-  const source = readFileSync(path.join(webRoot, "components/app-shell.tsx"), "utf8");
+  const source =
+    readFileSync(path.join(webRoot, "components/app-shell.tsx"), "utf8") +
+    readFileSync(path.join(webRoot, "lib/navigation.ts"), "utf8");
   for (const label of REQUIRED_NAV) {
     assert.ok(source.includes(`"${label}"`), `missing nav label: ${label}`);
   }

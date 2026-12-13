@@ -1,8 +1,10 @@
 "use client";
 
+import { PanelLeft } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { VoiceControls } from "@/components/chat/voice-controls";
+import { clampAudioLevel } from "@/lib/jarvis";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { API_URL, ApiRequestError, apiFetch } from "@/lib/api";
@@ -26,6 +28,42 @@ const SUGGESTIONS = [
   "Check the system health",
   "Show my preferences",
 ];
+
+/** Voice level bars driven by ref (no re-render per analyser tick). */
+function VoiceLevelBars({ levelRef }: { levelRef: { current: number } }) {
+  const barRefs = useRef<Array<HTMLSpanElement | null>>([]);
+  useEffect(() => {
+    const thresholds = [0.3, 0.55, 0.8, 1];
+    let raf = 0;
+    const tick = () => {
+      const level = clampAudioLevel(levelRef.current);
+      barRefs.current.forEach((el, index) => {
+        const threshold = thresholds[index] ?? 1;
+        if (el) {
+          el.style.backgroundColor =
+            level >= threshold ? "var(--color-accent)" : "var(--color-elevated)";
+        }
+      });
+      raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [levelRef]);
+  return (
+    <span className="flex items-end gap-0.5" aria-hidden="true">
+      {[0.3, 0.55, 0.8, 1].map((threshold, index) => (
+        <span
+          key={threshold}
+          ref={(el) => {
+            barRefs.current[index] = el;
+          }}
+          className="w-1 rounded-full bg-elevated"
+          style={{ height: `${4 + index * 3}px` }}
+        />
+      ))}
+    </span>
+  );
+}
 
 function newId(): string {
   return typeof crypto !== "undefined" && "randomUUID" in crypto
@@ -108,7 +146,8 @@ export function ChatWorkspace({
   const [rejectingId, setRejectingId] = useState<string | null>(null);
   const [lastReply, setLastReply] = useState<string | null>(null);
   const [voiceState, setVoiceState] = useState<VoiceState>("idle");
-  const [voiceLevel, setVoiceLevel] = useState(0);
+  const [showSidebar, setShowSidebar] = useState(true);
+  const voiceLevelRef = useRef(0);
   const [voiceInterrupt, setVoiceInterrupt] = useState(0);
   const [approveTarget, setApproveTarget] = useState<ProposalRecord | null>(null);
   const [password, setPassword] = useState("");
@@ -426,8 +465,8 @@ export function ChatWorkspace({
       : 0;
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-end justify-between gap-3">
+    <div className="flex h-full min-h-0 flex-col gap-4 overflow-y-auto p-4 sm:p-6 lg:overflow-hidden">
+      <div className="flex shrink-0 flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight">Chat</h1>
           <p className="mt-1 text-sm text-muted">
@@ -437,17 +476,7 @@ export function ChatWorkspace({
         <div className="flex items-center gap-2">
           {voiceState !== "idle" ? (
             <span className="flex items-center gap-1.5" title={`Voice: ${voiceState}`}>
-              <span className="flex items-end gap-0.5" aria-hidden="true">
-                {[0.3, 0.55, 0.8, 1].map((threshold, index) => (
-                  <span
-                    key={threshold}
-                    className={`w-1 rounded-full ${
-                      voiceLevel >= threshold ? "bg-accent" : "bg-elevated"
-                    }`}
-                    style={{ height: `${4 + index * 3}px` }}
-                  />
-                ))}
-              </span>
+              <VoiceLevelBars levelRef={voiceLevelRef} />
               <Badge
                 tone={
                   voiceState === "listening"
@@ -464,14 +493,34 @@ export function ChatWorkspace({
           <Badge tone={autonomyPaused ? "warn" : "ok"}>
             {autonomyPaused ? "Autonomy paused" : `Mode: ${mode}`}
           </Badge>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => setShowSidebar((value) => !value)}
+            aria-expanded={showSidebar}
+            aria-label="Toggle conversations sidebar"
+          >
+            <PanelLeft size={15} aria-hidden="true" className="mr-1.5" />
+            Conversations
+          </Button>
           <Button variant="secondary" size="sm" onClick={startNewConversation} disabled={streaming}>
             New chat
           </Button>
         </div>
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-[240px_minmax(0,1fr)_300px]">
-        <aside className="card flex max-h-[70vh] flex-col overflow-hidden">
+      <div
+        className={`grid min-h-0 flex-1 gap-4 ${
+          showSidebar
+            ? "lg:grid-cols-[240px_minmax(0,1fr)_300px]"
+            : "lg:grid-cols-[minmax(0,1fr)_300px]"
+        }`}
+      >
+        <aside
+          className={`card max-h-64 min-h-0 flex-col overflow-hidden lg:max-h-none ${
+            showSidebar ? "flex" : "hidden"
+          }`}
+        >
           <div className="border-b border-line px-4 py-3">
             <h2 className="text-sm font-semibold">Conversations</h2>
             <p className="mt-0.5 text-xs text-muted">{conversations.length} active</p>
@@ -507,7 +556,7 @@ export function ChatWorkspace({
           </ul>
         </aside>
 
-        <section className="card flex min-h-[70vh] flex-col overflow-hidden">
+        <section className="card flex min-h-[440px] min-w-0 flex-1 flex-col overflow-hidden lg:min-h-0">
           <header className="flex items-center justify-between border-b border-line px-4 py-3">
             <div className="min-w-0">
               <h2 className="truncate text-sm font-semibold">
@@ -526,7 +575,8 @@ export function ChatWorkspace({
             ) : null}
           </header>
 
-          <div className="flex-1 space-y-4 overflow-y-auto px-4 py-4" aria-live="polite">
+          <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4" aria-live="polite">
+            <div className="mx-auto w-full max-w-3xl space-y-4">
             {loadingThread ? <p className="text-sm text-muted">Loading…</p> : null}
 
             {!loadingThread && messages.length === 0 ? (
@@ -591,9 +641,11 @@ export function ChatWorkspace({
               );
             })}
             <div ref={bottomRef} />
+            </div>
           </div>
 
-          <div className="border-t border-line p-3">
+          <div className="shrink-0 border-t border-line p-3">
+            <div className="mx-auto w-full max-w-3xl">
             {error ? (
               <p className="mb-2 rounded-lg bg-danger-soft px-3 py-2 text-xs text-danger" role="alert">
                 {error}
@@ -644,7 +696,9 @@ export function ChatWorkspace({
                 onStop={() => {
                   if (streaming) void stopRun();
                 }}
-                onAudioLevel={setVoiceLevel}
+                onAudioLevel={(level) => {
+                  voiceLevelRef.current = clampAudioLevel(level);
+                }}
                 onVoiceState={setVoiceState}
                 interruptToken={voiceInterrupt}
                 lastReply={lastReply}
@@ -656,9 +710,10 @@ export function ChatWorkspace({
               </Button>
             </div>
           </div>
+            </div>
         </section>
 
-        <aside className="space-y-4">
+        <aside className="min-h-0 space-y-4 lg:overflow-y-auto lg:pr-1">
           <section className="card">
             <header className="border-b border-line px-4 py-3">
               <h2 className="text-sm font-semibold">Usage today</h2>

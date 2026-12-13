@@ -33,7 +33,7 @@ export default function AnalyticsPage() {
         <Button variant="secondary" size="sm" onClick={() => { window.location.href = `/api/v1/analytics/export?report=overview&format=json&period_days=${period}`; }}>Export JSON</Button>
         <Button variant="secondary" size="sm" onClick={() => { window.location.href = `/api/v1/analytics/export?report=productivity&format=csv&period_days=${period}`; }}>Export CSV</Button>
       </div>
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <ReportView title="Personal overview" path="/api/v1/analytics/overview" params={params} />
         {REPORTS.slice(1).map(([path, title]) => (
           <ReportView key={path} title={title} path={`/api/v1/analytics/${path}`} params={path === "fitness-summary" ? { period_days: "7" } : params} />

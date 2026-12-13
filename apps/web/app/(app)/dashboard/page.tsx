@@ -1,11 +1,14 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 
+import { ArrowRight, ClipboardCheck, MessageSquare, Sparkles } from "lucide-react";
+
 import { ActivityTimeline } from "@/components/activity-timeline";
 import { AutonomyControl } from "@/components/autonomy-control";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardBody, CardHeader, Stat } from "@/components/ui/card";
-import { getServerHealth, getServerSession } from "@/lib/server";
+import { PageHeader } from "@/components/ui/page-header";
+import { getServerHealth, getServerSession, serverGet } from "@/lib/server";
 
 export const dynamic = "force-dynamic";
 
@@ -24,10 +27,14 @@ const MODE_COPY: Record<string, string> = {
 };
 
 export default async function DashboardPage() {
-  const [{ data: session }, healthResult] = await Promise.all([
+  const [{ data: session }, healthResult, approvalsResult] = await Promise.all([
     getServerSession(),
     getServerHealth(),
+    serverGet<unknown[]>("/api/v1/approvals"),
   ]);
+  const pendingApprovals = Array.isArray(approvalsResult.data)
+    ? approvalsResult.data.length
+    : 0;
 
   if (!session) {
     redirect("/login");
@@ -39,27 +46,23 @@ export default async function DashboardPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-semibold tracking-tight">
-            Good to see you, {session.user.display_name}
-          </h1>
-          <p className="mt-1 text-sm text-muted">
-            {new Date().toLocaleDateString(undefined, {
-              weekday: "long",
-              year: "numeric",
-              month: "long",
-              day: "numeric",
-            })}
-          </p>
-        </div>
-        <Badge tone={session.autonomy_paused ? "warn" : "ok"}>
-          {session.autonomy_paused ? "Autonomy paused" : `Mode: ${session.mode}`}
-        </Badge>
-      </div>
+      <PageHeader
+        title={`Good to see you, ${session.user.display_name}`}
+        subtitle={new Date().toLocaleDateString(undefined, {
+          weekday: "long",
+          year: "numeric",
+          month: "long",
+          day: "numeric",
+        })}
+        badge={
+          <Badge tone={session.autonomy_paused ? "warn" : "ok"}>
+            {session.autonomy_paused ? "Autonomy paused" : `Mode: ${session.mode}`}
+          </Badge>
+        }
+      />
 
-      <div className="grid gap-4 lg:grid-cols-3">
-        <Card className="lg:col-span-2">
+      <div className="grid gap-4 lg:grid-cols-12">
+        <Card className="h-full lg:col-span-8">
           <CardHeader
             title="System health"
             description="Live status of the services NEXORA depends on."
@@ -90,7 +93,7 @@ export default async function DashboardPage() {
           </CardBody>
         </Card>
 
-        <Card>
+        <Card className="h-full lg:col-span-4">
           <CardHeader title="Autonomy" description="The emergency stop is always available." />
           <CardBody className="space-y-3">
             <p className="text-sm text-muted">{MODE_COPY[session.mode]}</p>
@@ -99,8 +102,55 @@ export default async function DashboardPage() {
         </Card>
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-3">
-        <Card>
+      <div className="grid gap-4 sm:grid-cols-3">
+        {[
+          {
+            href: "/jarvis",
+            label: "Jarvis HUD",
+            hint: "Voice-first command deck",
+            Icon: Sparkles,
+            badge: null as string | null,
+          },
+          {
+            href: "/chat",
+            label: "Chat",
+            hint: "Plan and act with approvals",
+            Icon: MessageSquare,
+            badge: null as string | null,
+          },
+          {
+            href: "/approvals",
+            label: "Pending approvals",
+            hint: "Review proposed actions",
+            Icon: ClipboardCheck,
+            badge:
+              pendingApprovals > 0 ? `${pendingApprovals} waiting` : null,
+          },
+        ].map(({ href, label, hint, Icon, badge }) => (
+          <Link key={href} href={href} className="card group block h-full p-4 transition-colors hover:bg-elevated">
+            <span className="flex items-center justify-between">
+              <span className="flex items-center gap-2 text-sm font-semibold">
+                <Icon size={17} aria-hidden="true" className="text-accent" />
+                {label}
+              </span>
+              <ArrowRight
+                size={15}
+                aria-hidden="true"
+                className="text-muted transition-transform group-hover:translate-x-0.5"
+              />
+            </span>
+            <span className="mt-1.5 block text-xs text-muted">{hint}</span>
+            {badge ? (
+              <span className="mt-2 inline-block">
+                <Badge tone="warn">{badge}</Badge>
+              </span>
+            ) : null}
+          </Link>
+        ))}
+      </div>
+
+      <div className="grid gap-4 lg:grid-cols-12">
+        <Card className="h-full lg:order-2 lg:col-span-5">
           <CardHeader title="Identity" description="The single owner account." />
           <CardBody className="space-y-3 text-sm">
             <div className="flex items-center justify-between gap-3">
@@ -134,14 +184,14 @@ export default async function DashboardPage() {
           </CardBody>
         </Card>
 
-        <Card>
+        <Card className="h-full lg:order-1 lg:col-span-7 lg:row-span-2">
           <CardHeader title="Activity timeline" description="Unified activity across modules." />
           <CardBody>
             <ActivityTimeline />
           </CardBody>
         </Card>
 
-        <Card>
+        <Card className="h-full lg:order-3 lg:col-span-5">
           <CardHeader title="Safety posture" description="Defaults that stay on." />
           <CardBody>
             <ul className="space-y-2 text-sm text-muted">

@@ -44,7 +44,7 @@ test("Phase 6 pages + navigation exist", () => {
   for (const route of ["ai-models", "devices", "observability"]) {
     assert.ok(read(`app/(app)/${route}/page.tsx`).length > 50, `route ${route}`);
   }
-  const shell = read("components/app-shell.tsx");
+  const shell = read("components/app-shell.tsx") + read("lib/navigation.ts");
   for (const label of ["AI Models", "Devices", "Observability"]) {
     assert.ok(shell.includes(`"${label}"`), `missing nav: ${label}`);
   }

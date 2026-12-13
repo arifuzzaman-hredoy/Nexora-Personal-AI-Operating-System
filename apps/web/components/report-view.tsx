@@ -29,7 +29,7 @@ export function ReportView({ title, path, params }: { title: string; path: strin
   }, [path]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
-    <Card>
+    <Card className="min-w-0">
       <CardHeader title={title} action={<Button variant="secondary" size="sm" onClick={() => void load()}>Refresh</Button>} />
       <CardBody>
         {loading ? <p className="text-sm text-muted">Loading…</p> : null}
@@ -69,10 +69,10 @@ function ReportData({ data }: { data: unknown }) {
     return (
       <div className="space-y-4">
         {scalars.length ? (
-          <dl className="grid gap-2 sm:grid-cols-3">
+          <dl className="grid min-w-0 gap-2 sm:grid-cols-3">
             {scalars.map(([key, value]) => (
-              <div key={key} className="rounded-lg border border-line px-3 py-2">
-                <dt className="text-[11px] uppercase tracking-wide text-muted">{key.replace(/_/g, " ")}</dt>
+              <div key={key} className="min-w-0 rounded-lg border border-line px-3 py-2">
+                <dt className="break-words text-[11px] uppercase tracking-wide text-muted">{key.replace(/_/g, " ")}</dt>
                 <dd className="mt-0.5 truncate text-sm font-medium">{value}</dd>
               </div>
             ))}

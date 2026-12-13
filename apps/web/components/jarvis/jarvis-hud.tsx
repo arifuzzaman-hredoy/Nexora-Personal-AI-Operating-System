@@ -170,7 +170,8 @@ export function JarvisHud({
   const terminatedRef = useRef(initialAutonomyPaused);
   const voiceStateRef = useRef<VoiceState>("idle");
   const messageEndRef = useRef<HTMLDivElement | null>(null);
-  const logEndRef = useRef<HTMLLIElement | null>(null);
+  const messagesScrollRef = useRef<HTMLDivElement | null>(null);
+  const logListRef = useRef<HTMLOListElement | null>(null);
 
   const appendLog = useCallback(
     (kind: JarvisLogEntry["kind"], message: string, detail?: string | null) => {
@@ -223,11 +224,16 @@ export function JarvisHud({
   }, [refreshNodes]);
 
   useEffect(() => {
-    messageEndRef.current?.scrollIntoView({ block: "end" });
+    // Scroll only the message pane itself — never ancestors (page jump on mobile).
+    if (messagesScrollRef.current) {
+      messagesScrollRef.current.scrollTop = messagesScrollRef.current.scrollHeight;
+    }
   }, [messages, streaming, conversationMode]);
 
   useEffect(() => {
-    logEndRef.current?.scrollIntoView({ block: "nearest" });
+    if (logListRef.current) {
+      logListRef.current.scrollTop = logListRef.current.scrollHeight;
+    }
   }, [logEntries.length, activeTab]);
 
   useEffect(() => {
@@ -604,8 +610,8 @@ export function JarvisHud({
     JARVIS_CONTEXT_MODES.find((item) => item.id === contextMode)?.hint ?? "";
 
   return (
-    <div className="space-y-4">
-      <header className="flex flex-wrap items-end justify-between gap-3">
+    <div className="flex h-full min-h-0 flex-col gap-4 overflow-y-auto p-4 sm:p-6 lg:overflow-hidden">
+      <header className="flex shrink-0 flex-wrap items-end justify-between gap-3">
         <div>
           <p className="font-mono text-[10px] font-medium tracking-[0.32em] text-accent">
             STEP 3 // JARVIS HUD
@@ -625,24 +631,8 @@ export function JarvisHud({
         </div>
       </header>
 
-      <JarvisHudCanvas
-        audioLevelRef={voiceLevelRef}
-        voiceState={voiceState}
-        visualMode={visualMode}
-        onVisualModeChange={changeVisualMode}
-        autonomyPaused={autonomyPaused}
-        terminated={terminated}
-        terminateBusy={terminateBusy}
-        onTerminate={() => void terminateAll()}
-      />
-      {terminateError ? (
-        <p className="rounded-lg bg-danger-soft px-3 py-2 text-xs text-danger" role="alert">
-          {terminateError}
-        </p>
-      ) : null}
-
-      <div className="grid gap-4 xl:grid-cols-[320px_minmax(0,1fr)]">
-        <aside className="space-y-4">
+      <div className="grid grid-cols-1 gap-4 lg:min-h-0 lg:flex-1 lg:grid-cols-[280px_minmax(0,1fr)] lg:overflow-hidden xl:grid-cols-[300px_minmax(0,1fr)_340px]">
+        <aside className="order-3 space-y-4 lg:order-1 lg:min-h-0 lg:overflow-y-auto lg:pr-1">
           <section className="card overflow-hidden">
             <header className="flex items-center justify-between border-b border-line px-3 py-2.5">
               <div>
@@ -704,14 +694,6 @@ export function JarvisHud({
             </div>
           </section>
 
-          <VisionControls />
-
-          <SoulCard />
-
-          <HeadlinesCard />
-
-          <TodayTasksCard />
-
           <ProactiveCare />
 
           <section className="card flex min-h-[320px] flex-col overflow-hidden">
@@ -733,7 +715,10 @@ export function JarvisHud({
                 </button>
               ))}
             </div>
-            <ol className="max-h-[360px] flex-1 space-y-1 overflow-y-auto p-2 font-mono text-[10px] leading-relaxed">
+            <ol
+              ref={logListRef}
+              className="max-h-[360px] flex-1 space-y-1 overflow-y-auto p-2 font-mono text-[10px] leading-relaxed"
+            >
               {visibleLogs.length === 0 ? (
                 <li className="px-1 py-4 text-center font-sans text-[11px] text-muted">
                   No {activeTab === "detailed" ? "telemetry" : activeTab} entries yet.
@@ -760,12 +745,29 @@ export function JarvisHud({
                   </li>
                 ))
               )}
-              <li ref={logEndRef} />
+              <li />
             </ol>
           </section>
         </aside>
 
-        <section className="card flex min-h-[640px] flex-col overflow-hidden">
+        <div className="order-1 flex flex-col gap-4 lg:order-2 lg:min-h-0">
+          <JarvisHudCanvas
+            audioLevelRef={voiceLevelRef}
+            voiceState={voiceState}
+            visualMode={visualMode}
+            onVisualModeChange={changeVisualMode}
+            autonomyPaused={autonomyPaused}
+            terminated={terminated}
+            terminateBusy={terminateBusy}
+            onTerminate={() => void terminateAll()}
+          />
+          {terminateError ? (
+            <p className="shrink-0 rounded-lg bg-danger-soft px-3 py-2 text-xs text-danger" role="alert">
+              {terminateError}
+            </p>
+          ) : null}
+
+          <section className="card flex min-h-[480px] flex-col overflow-hidden lg:min-h-0 lg:flex-1">
           <header className="flex flex-wrap items-center justify-between gap-2 border-b border-line px-3 py-2.5">
             <div className="flex rounded-lg border border-line p-0.5" role="group" aria-label="Conversation mode">
               {(["voice", "agent"] as const).map((item) => (
@@ -803,7 +805,7 @@ export function JarvisHud({
             </div>
           </header>
 
-          <div className="flex-1 space-y-3 overflow-y-auto p-3" aria-live="polite">
+          <div ref={messagesScrollRef} className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3" aria-live="polite">
             {conversationMode === "voice" ? (
               <>
                 <div className="rounded-xl border border-accent/30 bg-accent-soft/60 p-4">
@@ -994,10 +996,24 @@ export function JarvisHud({
               disabled={terminated}
             />
           </div>
-        </section>
+          </section>
+        </div>
+
+        <aside
+          aria-label="Vision and briefing panels"
+          className="order-2 grid content-start gap-4 sm:grid-cols-2 lg:order-3 lg:col-span-2 lg:min-h-0 lg:overflow-y-auto lg:pr-1 xl:col-span-1 xl:grid-cols-1"
+        >
+          <VisionControls />
+
+          <SoulCard />
+
+          <HeadlinesCard />
+
+          <TodayTasksCard />
+        </aside>
       </div>
 
-      <section className="card p-3">
+      <section className="card shrink-0 p-3">
         <div className="flex flex-wrap items-center gap-2">
           <span className="font-mono text-[10px] tracking-[0.2em] text-muted">CONTEXT</span>
           <div className="flex rounded-lg border border-line p-0.5" role="group" aria-label="Context mode">

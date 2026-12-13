@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardBody, CardHeader } from "@/components/ui/card";
+import { PageHeader } from "@/components/ui/page-header";
 import { apiFetch } from "@/lib/api";
 import { mutate } from "@/lib/client";
 
@@ -372,10 +373,7 @@ export function ModuleDashboard(config: ModuleConfig) {
 export function SimplePage({ title, description, children }: { title: string; description?: string; children: React.ReactNode }) {
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-xl font-semibold tracking-tight">{title}</h1>
-        {description ? <p className="mt-1 text-sm text-muted">{description}</p> : null}
-      </div>
+      <PageHeader title={title} subtitle={description} />
       {children}
     </div>
   );
