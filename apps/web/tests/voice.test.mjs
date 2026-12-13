@@ -107,6 +107,13 @@ test("streaming sentence splitter releases complete sentences only", async () =>
   assert.match(source, /liveReplyText/);
   assert.match(source, /takeSpeakableSentences/);
   assert.match(source, /enqueueSentence/);
+  // Barge-in: a listener stays armed while speaking; owner speech interrupts.
+  assert.match(source, /startBargeInListener/);
+  assert.match(source, /bargeIn\(/);
+  assert.match(source, /normalizeForEcho/);
+  // Auto engine prefers instant browser recognition/synthesis.
+  assert.match(source, /engineRef\.current === "auto" && getRecognitionCtor\(\)/);
+  assert.match(source, /engineRef\.current === "server" && serverTtsRef\.current/);
 });
 
 test("voice controls server-render without browser globals", async () => {

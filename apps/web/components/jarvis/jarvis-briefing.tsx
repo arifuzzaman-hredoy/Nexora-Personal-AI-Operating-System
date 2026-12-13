@@ -288,3 +288,42 @@ export function TodayTasksCard() {
     </section>
   );
 }
+
+/** TODAY — tabbed Headlines | Tasks card so the right rail never clips. */
+export function TodayTabsCard() {
+  const [tab, setTab] = useState<"headlines" | "tasks">("headlines");
+  const tabClass = (active: boolean) =>
+    `rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
+      active ? "bg-accent text-white" : "text-muted hover:text-ink"
+    }`;
+  return (
+    <section className="card overflow-hidden" aria-label="Today">
+      <div className="flex items-center justify-between gap-2 border-b border-line px-3 py-2.5">
+        <h2 className="font-mono text-[11px] tracking-[0.2em] text-accent">TODAY</h2>
+        <div className="flex rounded-lg border border-line p-0.5" role="tablist" aria-label="Today panels">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "headlines"}
+            onClick={() => setTab("headlines")}
+            className={tabClass(tab === "headlines")}
+          >
+            Headlines
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "tasks"}
+            onClick={() => setTab("tasks")}
+            className={tabClass(tab === "tasks")}
+          >
+            Tasks
+          </button>
+        </div>
+      </div>
+      <div className="[&>section]:border-0 [&>section]:shadow-none [&>section>header]:hidden">
+        {tab === "headlines" ? <HeadlinesCard /> : <TodayTasksCard />}
+      </div>
+    </section>
+  );
+}

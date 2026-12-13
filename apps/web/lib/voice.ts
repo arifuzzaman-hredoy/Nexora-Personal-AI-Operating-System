@@ -97,6 +97,7 @@ export function toSpeechText(text: string): string {
     .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
     .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
     .replace(/[*_>#|]+/g, " ")
+    .replace(/�/g, " ") // strip replacement chars
     .replace(/\s+/g, " ")
     .trim();
   return cleaned.slice(0, 4000);

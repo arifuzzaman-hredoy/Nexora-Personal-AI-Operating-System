@@ -166,6 +166,32 @@ def test_registry_prioritizes_strong_free_models() -> None:
     assert chained[0] == "groq:openai/gpt-oss-20b"
 
 
+def test_registry_excludes_broken_muse_from_tool_routes() -> None:
+    """Muse Ember hallucinated confirmations and broke planner JSON live:
+    it must never serve a tool-calling route when an alternative exists."""
+    from app.ai.providers.fake import FakeProvider
+    from app.ai.providers.registry import ProviderRegistry, Route
+
+    muse = _model(
+        "openrouter", "meta/muse-ember-1.1:free", billing="free_tier", verified=True,
+        supports_tools=True, supports_json=True,
+    )
+    groq = _model(
+        "groq", "llama-3.3-70b-versatile", billing="free_tier", verified=True,
+        supports_tools=True, supports_json=True,
+    )
+    registry = ProviderRegistry(
+        [Route(provider=FakeProvider(), model=muse), Route(provider=FakeProvider(), model=groq)],
+        free_only=True,
+    )
+    tool_names = [r.model.qualified_name for r in registry.route(needs_tools=True, needs_json=True)]
+    assert "openrouter:meta/muse-ember-1.1:free" not in tool_names
+    assert tool_names[0] == "groq:llama-3.3-70b-versatile"
+    # Plain chat (no tools) may still use it as a last-resort route.
+    chat_names = [r.model.qualified_name for r in registry.route()]
+    assert chat_names[-1] == "openrouter:meta/muse-ember-1.1:free"
+
+
 @pytest.mark.asyncio
 async def test_registry_complete_never_invokes_paid_route() -> None:
     from app.ai.providers.base import ChatMessage, CompletionRequest, ProviderNotConfiguredError

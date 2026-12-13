@@ -1,4 +1,6 @@
 # Local agent runtime files (never commit the paired token)
 agent_config.json
+agent.lock
+agent.log
 __pycache__/
 *.pyc

@@ -51,7 +51,7 @@ CAPABILITIES = {
     "fs.rename", "fs.move", "fs.delete", "docker.ps", "git.status",
     "comm.whatsapp_draft", "terminal.run",
     "window.list", "window.focus", "window.minimize", "window.maximize",
-    "window.restore", "input.type", "input.keys", "screen.capture",
+    "window.restore", "input.type", "input.keys", "whatsapp.message", "screen.capture",
     "browser.session_start", "browser.session_status", "browser.session_stop",
     "browser.open_url", "browser.new_tab", "browser.list_tabs",
     "browser.switch_tab", "browser.close_tab", "browser.navigate_back",
@@ -309,6 +309,47 @@ def app_open(name: str, extra: str | None = None) -> dict[str, Any]:
         return {"opened": target, "url": extra}
     spawn_detached(["cmd", "/c", "start", "", target])
     return {"opened": target}
+
+
+def whatsapp_message(contact: str, message: str) -> dict[str, Any]:
+    """Send a WhatsApp message to a named contact in one clean task flow.
+
+    Opens WhatsApp (desktop chain), focuses it, Ctrl+F searches the contact,
+    selects the first result, types the message and presses Enter to send.
+    If the desktop app cannot be focused (e.g. only the web fallback opened),
+    the task fails with a clear structured error instead of pretending.
+    """
+    contact_clean = (contact or "").strip()
+    if not contact_clean or len(contact_clean) > 80:
+        raise ValueError("contact must be 1..80 characters")
+    message_clean = " ".join((message or "").split())
+    if not message_clean or len(message_clean) > 2000:
+        raise ValueError("message must be 1..2000 characters")
+    opened = _open_whatsapp()
+    time.sleep(2.5)
+    try:
+        _focus_for_input("whatsapp")
+    except (WindowTargetError, RuntimeError) as exc:
+        raise RuntimeError(
+            "WhatsApp desktop window not found after opening "
+            f"(mode={opened.get('mode')}); install WhatsApp Desktop or open "
+            "it manually, then retry. "
+            f"({exc})"
+        ) from exc
+    input_keys("whatsapp", "^f")
+    time.sleep(0.4)
+    input_type("whatsapp", contact_clean)
+    time.sleep(1.2)
+    input_keys("whatsapp", "{ENTER}")
+    time.sleep(0.8)
+    input_type("whatsapp", message_clean)
+    input_keys("whatsapp", "{ENTER}")
+    return {
+        "contact": contact_clean,
+        "chars": len(message_clean),
+        "mode": opened.get("mode", "desktop"),
+        "sent": True,
+    }
 
 
 def browser_open(url: str) -> dict[str, Any]:
@@ -1660,6 +1701,8 @@ def execute(capability: str, args: dict[str, Any], config: dict[str, Any]) -> di
             pid=_opt_int(a.get("pid")),
             title_contains=a.get("title_contains") or None,
         )
+    if capability == "whatsapp.message":
+        return whatsapp_message(a.get("contact", ""), a.get("message", ""))
     if capability == "screen.capture":
         return screen_capture(a.get("path"), roots)
     # ---- Mission 17: browser automation ----------------------------------
@@ -1891,7 +1934,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="NEXORA Windows Local Agent")
     parser.add_argument("--config", default=str(Path(__file__).with_name("agent_config.json")))
     parser.add_argument("--once", action="store_true", help="poll once and exit")
-    parser.add_argument("--interval", type=float, default=10.0, help="idle poll interval seconds")
+    parser.add_argument("--interval", type=float, default=0.4, help="idle poll interval seconds")
     parser.add_argument("--max-iterations", type=int, default=0, help="0 = unlimited")
     parser.add_argument("--log", help="append agent output to this log file")
     args = parser.parse_args()
@@ -1919,25 +1962,35 @@ def main() -> int:
     heartbeat = HeartbeatThread(client)
     heartbeat.start()
     iterations = 0
-    backoff = max(5.0, args.interval)
+    # Fast polling: idle 0.4s, burst 0.2s for a few cycles right after a task
+    # so back-to-back queued commands execute almost instantly.
+    idle_interval = max(0.1, args.interval)
+    backoff = idle_interval
+    burst_left = 0
     try:
         while True:
             iterations += 1
             try:
                 beat = client.heartbeat()
-                backoff = max(5.0, args.interval)  # reset after a healthy call
+                backoff = idle_interval  # reset after a healthy call
                 if beat.get("paused"):
                     print(f"[{now_iso()}] agent is paused by the owner; idle")
+                    if not args.once:
+                        time.sleep(max(2.0, idle_interval))
                 else:
                     handled = run_once(client, config)
-                    if not handled and not args.once:
-                        time.sleep(max(2.0, args.interval))
+                    if handled:
+                        burst_left = 3
+                    elif burst_left > 0:
+                        burst_left -= 1
+                    if not args.once:
+                        time.sleep(0.2 if burst_left > 0 else idle_interval)
             except Exception as exc:
                 print(f"[{now_iso()}] agent loop error: {type(exc).__name__}: {exc}")
                 if args.once:
                     return 1
                 time.sleep(backoff)
-                backoff = min(60.0, backoff * 2)  # controlled retry/backoff
+                backoff = min(5.0, max(idle_interval, backoff * 2))  # controlled retry/backoff
             if args.once:
                 return 0
             if args.max_iterations and iterations >= args.max_iterations:

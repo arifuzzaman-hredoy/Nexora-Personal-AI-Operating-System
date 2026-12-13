@@ -472,3 +472,27 @@ def test_execute_browser_open_youtube_query(monkeypatch) -> None:
     monkeypatch.setattr(agent, "browser_open", fake_browser_open)
     agent.execute("browser.open", {"youtube_query": "lofi beats"}, {})
     assert seen["url"] == "https://www.youtube.com/results?search_query=lofi+beats"
+
+
+def test_whatsapp_message_flow_types_contact_and_sends(monkeypatch) -> None:
+    agent = _load()
+    calls: list[tuple[str, str]] = []
+    monkeypatch.setattr(agent, "_open_whatsapp", lambda: {"mode": "uwp_appsfolder"})
+    monkeypatch.setattr(agent, "_focus_for_input", lambda name, **_kw: 42)
+    monkeypatch.setattr(agent, "input_keys", lambda p, k, **_kw: calls.append(("keys", k)))
+    monkeypatch.setattr(agent, "input_type", lambda p, t, **_kw: calls.append(("type", t)))
+    monkeypatch.setattr(agent.time, "sleep", lambda _s: None)
+
+    out = agent.whatsapp_message("Rahul", "hello, kmn acho?")
+    assert out["sent"] is True
+    assert out["contact"] == "Rahul"
+    assert calls == [
+        ("keys", "^f"),
+        ("type", "Rahul"),
+        ("keys", "{ENTER}"),
+        ("type", "hello, kmn acho?"),
+        ("keys", "{ENTER}"),
+    ]
+
+    with pytest.raises(ValueError):
+        agent.whatsapp_message("", "hi")

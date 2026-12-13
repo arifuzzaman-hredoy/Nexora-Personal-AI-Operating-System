@@ -279,6 +279,7 @@ def test_bilingual_whisper_prompt_and_silence_trim() -> None:
 
     assert "Bangla" in voice.BILINGUAL_PROMPT
     assert "বাংলা" in voice.BILINGUAL_PROMPT
+    assert voice._clean_transcript("hello � world") == "hello   world"
 
     def tone(seconds: float, amp: int = 12000) -> bytes:
         count = int(16000 * seconds)

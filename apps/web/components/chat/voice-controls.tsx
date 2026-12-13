@@ -224,6 +224,11 @@ export function VoiceControls({
   const sentenceQueueRef = useRef<Promise<void>>(Promise.resolve());
   const sentenceGenRef = useRef(0);
   const sentencePendingRef = useRef(0);
+  // Barge-in: a second recognizer stays live while TTS speaks (conversation
+  // mode) so the owner can interrupt NEXORA mid-sentence.
+  const bargeRecognitionRef = useRef<RecognitionLike | null>(null);
+  const bargeActiveRef = useRef(false);
+  const currentSpokenTextRef = useRef("");
 
   const serverSttAvailable =
     serverSttOverride ??
@@ -357,6 +362,7 @@ export function VoiceControls({
   }
 
   function updateVoiceState(next: VoiceState): void {
+    if (next !== "speaking") stopBargeInListener();
     voiceStateRef.current = next;
     setVoiceState(next);
     callbacksRef.current.onVoiceState?.(next);
@@ -398,7 +404,88 @@ export function VoiceControls({
     }, 120);
   }
 
+  function stopBargeInListener(): void {
+    bargeActiveRef.current = false;
+    const recognition = bargeRecognitionRef.current;
+    bargeRecognitionRef.current = null;
+    try {
+      recognition?.stop();
+    } catch {
+      /* noop */
+    }
+  }
+
+  function normalizeForEcho(text: string): string {
+    return text
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}\s]/gu, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  function bargeIn(transcript: string): void {
+    stopBargeInListener();
+    stopAudioPlayback();
+    if (streamingRef.current) callbacksRef.current.onStop?.();
+    updateVoiceState("listening");
+    const text = transcript.trim();
+    if (!text) return;
+    if (callbacksRef.current.onVoiceSend) callbacksRef.current.onVoiceSend(text);
+    else callbacksRef.current.onTranscript(text);
+  }
+
+  function startBargeInListener(): void {
+    if (!convModeRef.current || bargeActiveRef.current || disabledRef.current) return;
+    const Ctor = getRecognitionCtor();
+    if (!Ctor) return;
+    let recognition: RecognitionLike;
+    try {
+      recognition = new Ctor();
+    } catch {
+      return;
+    }
+    bargeActiveRef.current = true;
+    bargeRecognitionRef.current = recognition;
+    recognition.lang = resolveBrowserLang();
+    recognition.interimResults = true;
+    recognition.continuous = true;
+    recognition.maxAlternatives = 1;
+    recognition.onresult = (event) => {
+      if (!bargeActiveRef.current) return;
+      let interim = "";
+      for (let index = event.resultIndex; index < event.results.length; index += 1) {
+        interim += event.results[index]?.[0]?.transcript ?? "";
+      }
+      const heard = normalizeForEcho(interim);
+      if (heard.length < 3) return;
+      const spoken = normalizeForEcho(currentSpokenTextRef.current);
+      // Echo guard: never let the recognizer hearing NEXORA's own TTS output
+      // trigger a false interruption.
+      if (spoken && spoken.includes(heard.slice(0, 24))) return;
+      bargeIn(interim.trim());
+    };
+    recognition.onerror = () => {
+      if (bargeRecognitionRef.current === recognition) {
+        bargeActiveRef.current = false;
+        bargeRecognitionRef.current = null;
+      }
+    };
+    recognition.onend = () => {
+      if (bargeRecognitionRef.current === recognition) {
+        bargeActiveRef.current = false;
+        bargeRecognitionRef.current = null;
+      }
+    };
+    try {
+      recognition.start();
+    } catch {
+      bargeActiveRef.current = false;
+      bargeRecognitionRef.current = null;
+    }
+  }
+
   function stopAudioPlayback(): void {
+    stopBargeInListener();
     sentenceGenRef.current += 1;
     sentencePendingRef.current = 0;
     sentenceQueueRef.current = Promise.resolve();
@@ -729,16 +816,22 @@ export function VoiceControls({
     });
   }
 
-  async function speakSentence(rawText: string, gen: number): Promise<void> {
+  async function speakSentence(
+    rawText: string,
+    gen: number,
+    prefetched?: Promise<Blob | null> | null,
+  ): Promise<void> {
     const text = toSpeechText(rawText);
     if (!text || gen !== sentenceGenRef.current) return;
+    currentSpokenTextRef.current = text;
     const token = playbackTokenRef.current + 1;
     playbackTokenRef.current = token;
     if (voiceStateRef.current !== "speaking") updateVoiceState("speaking");
+    startBargeInListener();
     let played = false;
-    if (engineRef.current !== "browser" && serverTtsRef.current) {
+    if (engineRef.current === "server" && serverTtsRef.current) {
       try {
-        const blob = await fetchServerSpeech(text);
+        const blob = prefetched ? await prefetched : await fetchServerSpeech(text);
         if (gen === sentenceGenRef.current && token === playbackTokenRef.current && blob) {
           played = await playBlob(blob, token);
         }
@@ -758,9 +851,16 @@ export function VoiceControls({
 
   function enqueueSentence(rawText: string): void {
     const gen = sentenceGenRef.current;
+    // Parallel prefetch: start the Edge TTS request NOW (while the previous
+    // sentence is still playing) instead of fetching sequentially per turn.
+    let prefetched: Promise<Blob | null> | null = null;
+    if (engineRef.current === "server" && serverTtsRef.current) {
+      const text = toSpeechText(rawText);
+      if (text) prefetched = fetchServerSpeech(text).catch(() => null);
+    }
     sentencePendingRef.current += 1;
     sentenceQueueRef.current = sentenceQueueRef.current
-      .then(() => speakSentence(rawText, gen))
+      .then(() => speakSentence(rawText, gen, prefetched))
       .catch(() => undefined)
       .finally(() => {
         sentencePendingRef.current = Math.max(0, sentencePendingRef.current - 1);
@@ -812,10 +912,12 @@ export function VoiceControls({
     const token = playbackTokenRef.current + 1;
     playbackTokenRef.current = token;
     updateVoiceState("speaking");
+    currentSpokenTextRef.current = text;
+    startBargeInListener();
     setLiveTranscript(text.slice(0, 180));
 
     let played = false;
-    if (engineRef.current !== "browser" && serverTtsRef.current) {
+    if (engineRef.current === "server" && serverTtsRef.current) {
       try {
         const blob = await fetchServerSpeech(text);
         if (token === playbackTokenRef.current && blob) {
@@ -1160,7 +1262,13 @@ export function VoiceControls({
     setLiveTranscript("");
     emitLiveTranscript("");
     stopAudioPlayback();
-    const choice = pickVoiceEngine(engineRef.current, serverSttRef.current);
+    // Auto engine: browser Web Speech first (near-zero latency, clean
+    // Bangla/Banglish in Chrome/Edge); server Whisper only when explicitly
+    // selected or when browser recognition is unavailable.
+    const choice =
+      engineRef.current === "auto" && getRecognitionCtor()
+        ? "browser"
+        : pickVoiceEngine(engineRef.current, serverSttRef.current);
     if (choice === "server" && hasServerRecordingSupport()) {
       void startServerListening();
     } else {

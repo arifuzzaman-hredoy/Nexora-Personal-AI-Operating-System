@@ -109,8 +109,14 @@ _MODEL_PRIORITY: dict[str, int] = {
     "openai/gpt-oss-120b": 7,
     "recursive/flint-v1.1:free": 8,
     "openai/gpt-oss-20b": 9,
-    "meta/muse-ember-1.1:free": 10,
+    # Muse Ember was observed live burning 2k-4.3k slow reasoning tokens
+    # while hallucinating confirmations and failing planner JSON
+    # (PLAN_INVALID). It is demoted to last resort and excluded below
+    # whenever tool-calling matters and an alternative exists.
+    "meta/muse-ember-1.1:free": 90,
 }
+
+_BROKEN_FOR_TOOLS = {"meta/muse-ember-1.1:free"}
 
 
 def _model_priority(model: AIModel) -> int:
@@ -234,6 +240,8 @@ class ProviderRegistry:
 
         def capable(route: Route) -> bool:
             model = route.model
+            if needs_tools and model.model_id in _BROKEN_FOR_TOOLS:
+                return False
             if needs_tools and not model.supports_tools:
                 return False
             if needs_json and not model.supports_json:

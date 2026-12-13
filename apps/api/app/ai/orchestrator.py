@@ -27,12 +27,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.cancel import active_runs
 from app.ai.embeddings import resolve_embedding_provider
+from app.ai.fastpath import detect_fast_path
 from app.ai.hashing import tool_args_hash
 from app.ai.intelligence import classify_intelligence, has_action_intent
 from app.ai.intent import detect_domains, resolve
 from app.ai.planning import (
     Plan,
     PlanRejected,
+    PlanStep,
     parse_plan,
     planner_messages,
     synthesis_messages,
@@ -488,6 +490,34 @@ class Orchestrator:
                     yield item
                 return
 
+            # Deterministic fast-path: obvious PC/browser commands dispatch
+            # immediately without waiting for LLM planning/generation.
+            fast = detect_fast_path(user_message)
+            if fast is not None and fast.kind == "tool":
+                async for item in self._run_direct(
+                    run=run,
+                    conversation=conversation,
+                    ctx=ctx,
+                    tool=fast.tool,
+                    intent=fast.intent,
+                    args=fast.args,
+                ):
+                    yield item
+                return
+            forced_plan = None
+            if fast is not None and fast.kind == "proposal":
+                forced_plan = Plan(
+                    intent=fast.intent,
+                    steps=[
+                        PlanStep(
+                            id="s1",
+                            tool=fast.tool,
+                            args=fast.args,
+                            rationale="Fast-path one-step command",
+                        )
+                    ],
+                )
+
             async for item in self._run_conversation(
                 run=run,
                 conversation=conversation,
@@ -495,6 +525,7 @@ class Orchestrator:
                 user_message=user_message,
                 history=history,
                 event=event,
+                forced_plan=forced_plan,
             ):
                 yield item
         except RunCancelled:
@@ -593,6 +624,13 @@ class Orchestrator:
                 f"Theme: **{result.get('theme')}** · Timezone: **{result.get('timezone')}** · "
                 f"Locale: **{result.get('locale')}** · Mode: **{result.get('operating_mode')}**"
             )
+        if tool in {"computer.open_app", "computer.open_url", "computer.youtube_search"}:
+            raw_inner = result.get("result")
+            inner: dict[str, Any] = raw_inner if isinstance(raw_inner, dict) else result
+            if tool == "computer.youtube_search":
+                return "Opening YouTube search results in your browser."
+            opened = inner.get("opened") or inner.get("url") or tool
+            return f"Opening **{opened}** on your PC."
         return json.dumps(result, indent=2, ensure_ascii=False)
 
     async def _run_direct(
@@ -603,12 +641,13 @@ class Orchestrator:
         ctx: ToolContext,
         tool: str,
         intent: str,
+        args: dict[str, Any] | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         run.intent = intent
         run.status = "executing"
         await self.db.commit()
         started = time.perf_counter()
-        outcome = await self.tools.invoke(ctx, tool, {})
+        outcome = await self.tools.invoke(ctx, tool, args or {})
         duration = int((time.perf_counter() - started) * 1000)
         spec = self.tools.get(tool)
         level = int(spec.level) if spec is not None else 0
@@ -655,6 +694,7 @@ class Orchestrator:
         user_message: str,
         history: list[dict[str, str]],
         event: Any,
+        forced_plan: Plan | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         registry = await self._registry_or_fail()
         context = self._context_history(history)
@@ -692,7 +732,12 @@ class Orchestrator:
         plan_started: float | None = None
 
         # ---- plan --------------------------------------------------------
-        if personal_context:
+        if forced_plan is not None:
+            # Deterministic fast-path (e.g. WhatsApp message): skip the LLM
+            # planner entirely; the normal approval-proposal flow below
+            # still applies unchanged.
+            plan = forced_plan
+        elif personal_context:
             plan_request = CompletionRequest(
                 model=primary.model.model_id,
                 messages=self._to_chat(
@@ -708,46 +753,79 @@ class Orchestrator:
             )
             await self._guard_budget(run, primary, plan_request)
             plan_started = time.perf_counter()
-            outcome = await registry.complete(
-                routes,
-                lambda model: CompletionRequest(
-                    model=model.model_id,
-                    messages=plan_request.messages,
-                    json_mode=True,
-                    max_tokens=min(1500, model.max_output),
-                ),
-                max_retries=self.settings.ai_max_retries,
-            )
-            for attempt in outcome.attempts:
-                self._warn(f"provider_retry:{attempt.provider}")
-            if outcome.route != primary:
-                self._warn("fallback_model")
-            if outcome.route.provider_name == "fake":
-                self._warn("fake_provider")
-            plan_cost = calculate_cost(outcome.route.model, outcome.result.usage)
-            if plan_cost is None:
-                self._warn("unpriced_model")
-            await self._record_call(
-                run=run,
-                route=outcome.route,
-                usage=outcome.result.usage,
-                cost=plan_cost,
-                purpose="plan",
-                latency_ms=int((time.perf_counter() - plan_started) * 1000),
-            )
-            run.model_id = outcome.route.model.qualified_name
-            await self.db.flush()
-
-            try:
-                plan = validate_plan(
-                    parse_plan(outcome.result.text),
-                    self.tools,
-                    max_steps=self.settings.ai_max_plan_steps,
+            plan = Plan(intent="chat")
+            remaining = list(routes)
+            while remaining:
+                try:
+                    outcome = await registry.complete(
+                        remaining,
+                        lambda model: CompletionRequest(
+                            model=model.model_id,
+                            messages=plan_request.messages,
+                            json_mode=True,
+                            max_tokens=min(1500, model.max_output),
+                        ),
+                        max_retries=self.settings.ai_max_retries,
+                    )
+                except ProviderError as exc:
+                    self._warn(f"plan_failed:{exc.code}")
+                    break
+                try:
+                    parsed = validate_plan(
+                        parse_plan(outcome.result.text),
+                        self.tools,
+                        max_steps=self.settings.ai_max_plan_steps,
+                    )
+                except PlanRejected as exc:
+                    # A model answered successfully but with unusable plan
+                    # JSON (the classic slow-reasoning failure mode). Record
+                    # it, drop that route, and retry the plan on the next
+                    # free model instead of surfacing PLAN_INVALID.
+                    with contextlib.suppress(Exception):
+                        await self._record_call(
+                            run=run,
+                            route=outcome.route,
+                            usage=outcome.result.usage,
+                            cost=zero_if_unknown(
+                                calculate_cost(outcome.route.model, outcome.result.usage)
+                            ),
+                            purpose="plan",
+                            latency_ms=int((time.perf_counter() - plan_started) * 1000),
+                            status="error",
+                            error_code="PLAN_INVALID",
+                        )
+                    remaining = [
+                        r
+                        for r in remaining
+                        if r.model.qualified_name != outcome.route.model.qualified_name
+                    ]
+                    if remaining:
+                        self._warn("plan_retry")
+                        continue
+                    logger.warning("plan_rejected", code=exc.code, run_id=str(run.id))
+                    self._warn(f"plan_rejected:{exc.code}")
+                    break
+                for attempt in outcome.attempts:
+                    self._warn(f"provider_retry:{attempt.provider}")
+                if outcome.route != primary:
+                    self._warn("fallback_model")
+                if outcome.route.provider_name == "fake":
+                    self._warn("fake_provider")
+                plan_cost = calculate_cost(outcome.route.model, outcome.result.usage)
+                if plan_cost is None:
+                    self._warn("unpriced_model")
+                await self._record_call(
+                    run=run,
+                    route=outcome.route,
+                    usage=outcome.result.usage,
+                    cost=plan_cost,
+                    purpose="plan",
+                    latency_ms=int((time.perf_counter() - plan_started) * 1000),
                 )
-            except PlanRejected as exc:
-                logger.warning("plan_rejected", code=exc.code, run_id=str(run.id))
-                self._warn(f"plan_rejected:{exc.code}")
-                plan = Plan(intent="chat")
+                run.model_id = outcome.route.model.qualified_name
+                await self.db.flush()
+                plan = parsed
+                break
         else:
             # General-knowledge questions are answered from the AI provider's
             # general knowledge; no personal-memory retrieval and no tool planning
@@ -1008,29 +1086,36 @@ class Orchestrator:
                     self._warn("unpriced_model")
                 if route.provider_name == "fake":
                     self._warn("fake_provider")
-                await self._record_call(
-                    run=run,
-                    route=route,
-                    usage=usage,
-                    cost=cost,
-                    purpose="synthesize",
-                    latency_ms=latency,
-                )
+                with contextlib.suppress(Exception):
+                    await self._record_call(
+                        run=run,
+                        route=route,
+                        usage=usage,
+                        cost=cost,
+                        purpose="synthesize",
+                        latency_ms=latency,
+                    )
                 break
             except ProviderError as exc:
                 last_error = exc
-                await self._record_call(
-                    run=run,
-                    route=route,
-                    usage=Usage(),
-                    cost=Decimal("0"),
-                    purpose="synthesize",
-                    latency_ms=int((time.perf_counter() - started) * 1000),
-                    status="error",
-                    error_code=exc.code,
-                )
+                with contextlib.suppress(Exception):
+                    await self._record_call(
+                        run=run,
+                        route=route,
+                        usage=Usage(),
+                        cost=Decimal("0"),
+                        purpose="synthesize",
+                        latency_ms=int((time.perf_counter() - started) * 1000),
+                        status="error",
+                        error_code=exc.code,
+                    )
                 if emitted:
-                    raise
+                    # Partial answer already reached the user: keep it and
+                    # finish gracefully instead of dropping the whole stream
+                    # into a generic "stream failed" error.
+                    used_route = route
+                    self._warn(f"provider_interrupted:{route.provider_name}")
+                    break
                 self._warn(f"provider_failed:{route.provider_name}")
 
         if used_route is None:

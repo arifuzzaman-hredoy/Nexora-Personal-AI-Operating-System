@@ -108,6 +108,11 @@ class TypeIntoWindowArgs(WindowTargetArgs):
     text: str = Field(min_length=1, max_length=2000)
 
 
+class WhatsappMessageArgs(_Base):
+    contact: str = Field(min_length=1, max_length=80)
+    message: str = Field(min_length=1, max_length=2000)
+
+
 async def _active_device(ctx: ToolContext) -> Device | None:
     return await ctx.db.scalar(
         select(Device)
@@ -269,6 +274,18 @@ async def type_into_window(ctx: ToolContext, args: TypeIntoWindowArgs) -> dict[s
     )
 
 
+async def whatsapp_message_tool(ctx: ToolContext, args: WhatsappMessageArgs) -> dict[str, Any]:
+    # Level-2 capability: registry approval happens before this handler; the
+    # Local Agent then opens WhatsApp, searches the contact, and sends in one
+    # clean task (no chained open/search/type steps, no text-only confirmations).
+    return await _enqueue(
+        ctx,
+        "whatsapp.message",
+        {"contact": args.contact.strip(), "message": args.message.strip()},
+        wait=False,
+    )
+
+
 async def agent_task(ctx: ToolContext, args: AgentTaskArgs) -> dict[str, Any]:
     if args.capability not in CAPABILITIES:
         raise ToolError("UNKNOWN_CAPABILITY", f"Unknown computer capability: {args.capability}")
@@ -376,6 +393,18 @@ AGENT_TOOLS: list[tuple[str, str, str, Level, type[BaseModel], Any, bool]] = [
         WindowActionArgs,
         window_action_tool,
         False,
+    ),
+    (
+        "computer.whatsapp_message",
+        "computer",
+        "Send a WhatsApp message to a named contact in ONE step (the Local "
+        "Agent opens WhatsApp, searches the contact, types and sends). "
+        "Approval-gated (Level 2). Use for 'WhatsApp e <name> ke <message> dao' "
+        "style requests instead of chaining open/search/type calls.",
+        2,
+        WhatsappMessageArgs,
+        whatsapp_message_tool,
+        True,
     ),
     (
         "computer.type_into_window",

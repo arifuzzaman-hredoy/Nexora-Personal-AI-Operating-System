@@ -78,6 +78,11 @@ CAPABILITIES: dict[str, Capability] = {
         2,
         "Send an allowlisted key combination to an exact target window",
     ),
+    "whatsapp.message": Capability(
+        "whatsapp.message",
+        2,
+        "Send a WhatsApp message to a named contact (approval required)",
+    ),
     "screen.capture": Capability(
         "screen.capture", 1, "Capture a screenshot locally (metadata only is reported)"
     ),

@@ -237,7 +237,7 @@ export function VisionControls() {
       </header>
 
       <div className="space-y-3 p-3">
-        <div className="relative aspect-video overflow-hidden rounded-lg bg-black">
+        <div className="relative aspect-[2/1] max-h-44 overflow-hidden rounded-lg bg-black">
           <video
             ref={videoRef}
             className="h-full w-full object-contain"

@@ -175,6 +175,11 @@ def _fake_synthesis(language: str, voice: str) -> dict[str, Any]:
     }
 
 
+def _clean_transcript(text: str) -> str:
+    """Strip replacement chars (``\ufffd``) and trim a Whisper transcript."""
+    return (text or "").replace("\ufffd", " ").strip()
+
+
 def _trim_silence_wav(audio: bytes) -> bytes:
     """Trim leading/trailing near-silence from a WAV clip (16-bit PCM).
 
@@ -259,7 +264,7 @@ async def transcribe(
         segments, info = model.transcribe(
             io.BytesIO(audio), language=stt_language, prompt=BILINGUAL_PROMPT
         )
-        text = "".join(seg.text for seg in segments).strip()
+        text = _clean_transcript("".join(seg.text for seg in segments))
         return {
             "text": text,
             "provider": "local-whisper",
@@ -272,27 +277,36 @@ async def transcribe(
     if key:
         import httpx
 
+        # Bangla gets the full whisper-large-v3 when available (better
+        # accuracy on short Bangla/Banglish phrases), turbo as fallback.
+        preferred = "whisper-large-v3" if stt_language == "bn" else "whisper-large-v3-turbo"
+        model_candidates = [preferred]
+        if preferred != "whisper-large-v3-turbo":
+            model_candidates.append("whisper-large-v3-turbo")
+        payload: dict[str, Any] | None = None
+        last_status = 0
         async with httpx.AsyncClient(timeout=30) as client:
             files = {"file": (filename, audio)}
-            data: dict[str, str] = {
-                "model": "whisper-large-v3-turbo",
-                "prompt": BILINGUAL_PROMPT,
-            }
-            if stt_language:
-                data["language"] = stt_language
-            resp = await client.post(
-                "https://api.groq.com/openai/v1/audio/transcriptions",
-                headers={"authorization": f"Bearer {key}"},
-                files=files,
-                data=data,
-            )
-            if resp.status_code >= 400:
-                raise DependencyUnavailable(
-                    f"Hosted transcription failed (HTTP {resp.status_code}); NOT VERIFIED"
+            for model_name in model_candidates:
+                data: dict[str, str] = {"model": model_name, "prompt": BILINGUAL_PROMPT}
+                if stt_language:
+                    data["language"] = stt_language
+                resp = await client.post(
+                    "https://api.groq.com/openai/v1/audio/transcriptions",
+                    headers={"authorization": f"Bearer {key}"},
+                    files=files,
+                    data=data,
                 )
-            payload = resp.json()
+                last_status = resp.status_code
+                if resp.status_code < 400:
+                    payload = resp.json()
+                    break
+        if payload is None:
+            raise DependencyUnavailable(
+                f"Hosted transcription failed (HTTP {last_status}); NOT VERIFIED"
+            )
         return {
-            "text": str(payload.get("text") or ""),
+            "text": _clean_transcript(str(payload.get("text") or "")),
             "provider": "groq-whisper",
             "language": payload.get("language"),
             "live_verified": True,

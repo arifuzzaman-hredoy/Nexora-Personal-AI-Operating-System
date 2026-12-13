@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { VoiceControls } from "@/components/chat/voice-controls";
-import { HeadlinesCard, SoulCard, TodayTasksCard } from "@/components/jarvis/jarvis-briefing";
+import { SoulCard, TodayTabsCard } from "@/components/jarvis/jarvis-briefing";
 import { JarvisHudCanvas } from "@/components/jarvis/jarvis-hud-canvas";
 import { ProactiveCare } from "@/components/jarvis/proactive-care";
 import { VisionControls } from "@/components/jarvis/vision-controls";
@@ -679,18 +679,9 @@ export function JarvisHud({
                 );
               })}
             </div>
-            <div className="border-t border-line px-3 py-2.5 text-[11px]">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-mono text-[10px] tracking-[0.16em] text-muted">
-                  {selected.label} NODE
-                </span>
-                <Badge tone={nodeTone(selected.status)}>{nodeStatusLabel(selected.status)}</Badge>
-              </div>
-              <p className="mt-1.5 text-ink">{selected.detail}</p>
-              <p className="mt-1 truncate font-mono text-[10px] text-muted" title={selected.source}>
-                {selected.source}
-              </p>
-            </div>
+            <p className="border-t border-line px-3 py-2 text-[11px] text-muted">
+              {selected.detail}
+            </p>
           </section>
 
           <ProactiveCare />
@@ -1007,9 +998,7 @@ export function JarvisHud({
 
           <SoulCard />
 
-          <HeadlinesCard />
-
-          <TodayTasksCard />
+          <TodayTabsCard />
         </aside>
       </div>
 
