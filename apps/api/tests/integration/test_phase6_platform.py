@@ -131,6 +131,41 @@ def test_registry_preferred_chain_and_capability_filter() -> None:
     assert "groq:a-model" not in names  # capability filter narrows when a fit exists
 
 
+def test_registry_prioritizes_strong_free_models() -> None:
+    """Intelligence upgrade: strong free chat models rank before weak ones."""
+    from app.ai.providers.fake import FakeProvider
+    from app.ai.providers.registry import ProviderRegistry, Route
+
+    models = [
+        _model("groq", "openai/gpt-oss-20b", billing="free_tier", verified=True),
+        _model("google_ai_studio", "gemini-2.5-flash-lite", billing="free_tier", verified=True),
+        _model("google_ai_studio", "gemini-2.5-flash", billing="free_tier", verified=True),
+        _model("groq", "llama-3.3-70b-versatile", billing="free_tier", verified=True),
+        _model("groq", "some-tiny-unknown-model", billing="free_tier", verified=True),
+    ]
+    registry = ProviderRegistry(
+        [Route(provider=FakeProvider(), model=m) for m in models], free_only=True
+    )
+    names = [r.model.qualified_name for r in registry.route()]
+    assert names.index("groq:llama-3.3-70b-versatile") < names.index(
+        "google_ai_studio:gemini-2.5-flash"
+    )
+    assert names.index("google_ai_studio:gemini-2.5-flash") < names.index(
+        "google_ai_studio:gemini-2.5-flash-lite"
+    )
+    assert names.index("google_ai_studio:gemini-2.5-flash-lite") < names.index(
+        "groq:openai/gpt-oss-20b"
+    )
+    assert names.index("groq:openai/gpt-oss-20b") < names.index("groq:some-tiny-unknown-model")
+
+    # An explicit role-assignment chain still outranks the priority list.
+    chained = [
+        r.model.qualified_name
+        for r in registry.route(preferred=["groq:openai/gpt-oss-20b"])
+    ]
+    assert chained[0] == "groq:openai/gpt-oss-20b"
+
+
 @pytest.mark.asyncio
 async def test_registry_complete_never_invokes_paid_route() -> None:
     from app.ai.providers.base import ChatMessage, CompletionRequest, ProviderNotConfiguredError

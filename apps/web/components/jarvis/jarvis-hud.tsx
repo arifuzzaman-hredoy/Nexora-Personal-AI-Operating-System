@@ -602,6 +602,8 @@ export function JarvisHud({
   }
 
   const visibleLogs = filterJarvisLogs(logEntries, activeTab);
+  const liveReplyText =
+    [...messages].reverse().find((row) => row.role === "assistant" && row.pending)?.content ?? "";
   const selected = nodes[selectedNode];
   const status = hudStatusLabel(terminated, autonomyPaused);
   const contextTarget = contextModeTarget(contextMode);
@@ -613,10 +615,7 @@ export function JarvisHud({
     <div className="flex h-full min-h-0 flex-col gap-4 overflow-y-auto p-4 sm:p-6 lg:overflow-hidden">
       <header className="flex shrink-0 flex-wrap items-end justify-between gap-3">
         <div>
-          <p className="font-mono text-[10px] font-medium tracking-[0.32em] text-accent">
-            STEP 3 // JARVIS HUD
-          </p>
-          <h1 className="mt-1 text-2xl font-semibold tracking-tight">Jarvis HUD</h1>
+          <h1 className="text-2xl font-semibold tracking-tight">Jarvis HUD</h1>
           <p className="mt-1 max-w-2xl text-sm text-muted">
             Audio-reactive command deck for the real-time Bangla/English voice pipeline. Voice
             turns use the same orchestrator, permissions, and L0–L5 approvals as typed chat.
@@ -992,6 +991,7 @@ export function JarvisHud({
               interruptToken={interruptToken}
               stopSignal={stopSignal}
               lastReply={lastReply}
+              liveReplyText={liveReplyText}
               streaming={streaming}
               disabled={terminated}
             />

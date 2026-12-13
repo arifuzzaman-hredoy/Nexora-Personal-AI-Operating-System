@@ -12,6 +12,7 @@ import {
   pickVoiceEngine,
   resolveServerLanguage,
   speechRecognitionLanguage,
+  takeSpeakableSentences,
   toSpeechText,
   voiceStateLabel,
   type VoiceEngine,
@@ -64,6 +65,8 @@ export type VoiceControlsProps = {
   /** Increment from a kill switch to stop listening and playback immediately. */
   stopSignal?: number;
   lastReply: string | null;
+  /** Partial assistant text while a reply streams in; enables sentence-level TTS. */
+  liveReplyText?: string;
   streaming?: boolean;
   disabled?: boolean;
 };
@@ -134,6 +137,7 @@ export function VoiceControls({
   interruptToken,
   stopSignal,
   lastReply,
+  liveReplyText = "",
   streaming = false,
   disabled = false,
 }: VoiceControlsProps) {
@@ -213,6 +217,13 @@ export function VoiceControls({
   const [serverSttOverride, setServerSttOverride] = useState<boolean | null>(null);
   const [serverTtsOverride, setServerTtsOverride] = useState<boolean | null>(null);
   const spokenRef = useRef<string | null>(null);
+  // Streaming sentence-TTS state: raw prefix already queued, the sequential
+  // playback chain, a generation counter (interrupt cancels queued items),
+  // and the number of sentences still pending playback.
+  const spokenRawRef = useRef("");
+  const sentenceQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const sentenceGenRef = useRef(0);
+  const sentencePendingRef = useRef(0);
 
   const serverSttAvailable =
     serverSttOverride ??
@@ -323,7 +334,10 @@ export function VoiceControls({
 
   // Conversation loop: reply finished streaming → speak → resume listening.
   useEffect(() => {
-    if (!conversationMode || voiceState !== "thinking" || streaming) return;
+    if (!conversationMode || streaming) return;
+    // Sentence streaming may already be speaking queued sentences; the final
+    // speakReply pass (remainder) still owns the turn-ending restart.
+    if (voiceState !== "thinking" && sentencePendingRef.current === 0) return;
     const reply = lastReply;
     if (!reply || reply === turnBaselineRef.current) return;
     clearThinkingWatchdog();
@@ -385,6 +399,10 @@ export function VoiceControls({
   }
 
   function stopAudioPlayback(): void {
+    sentenceGenRef.current += 1;
+    sentencePendingRef.current = 0;
+    sentenceQueueRef.current = Promise.resolve();
+    spokenRawRef.current = "";
     playbackTokenRef.current += 1;
     const source = playbackSourceRef.current;
     playbackSourceRef.current = null;
@@ -711,8 +729,81 @@ export function VoiceControls({
     });
   }
 
+  async function speakSentence(rawText: string, gen: number): Promise<void> {
+    const text = toSpeechText(rawText);
+    if (!text || gen !== sentenceGenRef.current) return;
+    const token = playbackTokenRef.current + 1;
+    playbackTokenRef.current = token;
+    if (voiceStateRef.current !== "speaking") updateVoiceState("speaking");
+    let played = false;
+    if (engineRef.current !== "browser" && serverTtsRef.current) {
+      try {
+        const blob = await fetchServerSpeech(text);
+        if (gen === sentenceGenRef.current && token === playbackTokenRef.current && blob) {
+          played = await playBlob(blob, token);
+        }
+      } catch {
+        played = false;
+      }
+    }
+    if (!played && gen === sentenceGenRef.current) {
+      try {
+        played = await playBrowserSpeech(text);
+      } catch {
+        played = false;
+      }
+    }
+    void played;
+  }
+
+  function enqueueSentence(rawText: string): void {
+    const gen = sentenceGenRef.current;
+    sentencePendingRef.current += 1;
+    sentenceQueueRef.current = sentenceQueueRef.current
+      .then(() => speakSentence(rawText, gen))
+      .catch(() => undefined)
+      .finally(() => {
+        sentencePendingRef.current = Math.max(0, sentencePendingRef.current - 1);
+        if (
+          sentencePendingRef.current === 0 &&
+          gen === sentenceGenRef.current &&
+          voiceStateRef.current === "speaking" &&
+          !streamingRef.current
+        ) {
+          updateVoiceState("idle");
+        }
+      });
+  }
+
+  // Sentence-level streaming TTS: as the reply token-streams in, speak each
+  // completed sentence immediately (queued sequentially) instead of waiting
+  // for the whole response — first audio in ~1.5–2s instead of 8–10s.
+  useEffect(() => {
+    if (!liveReplyText || disabled) return;
+    if (!conversationMode && !speakEnabled) return;
+    if (spokenRawRef.current && !liveReplyText.startsWith(spokenRawRef.current)) {
+      spokenRawRef.current = "";
+    }
+    const fresh = liveReplyText.slice(spokenRawRef.current.length);
+    if (!fresh) return;
+    const { sentences } = takeSpeakableSentences(fresh);
+    for (const sentence of sentences) {
+      spokenRawRef.current += sentence.raw;
+      enqueueSentence(sentence.raw);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [liveReplyText, speakEnabled, conversationMode, disabled]);
+
   async function speakReply(raw: string): Promise<void> {
-    const text = toSpeechText(raw);
+    // If sentence streaming already spoke a prefix of this reply, only the
+    // remainder (after the queue drains) still needs the final speak pass.
+    let rawToSpeak = raw;
+    if (spokenRawRef.current && raw.startsWith(spokenRawRef.current)) {
+      await sentenceQueueRef.current.catch(() => undefined);
+      rawToSpeak = raw.slice(spokenRawRef.current.length);
+    }
+    spokenRawRef.current = "";
+    const text = toSpeechText(rawToSpeak);
     if (!text) {
       updateVoiceState("idle");
       if (convModeRef.current) scheduleRestartListening();

@@ -264,3 +264,75 @@ async def test_voice_status_reports_step2_capabilities() -> None:
         "male": "en-US-GuyNeural",
     }
     assert status["live_verified"] is False
+
+
+# ---------------------------------------------------------------------------
+# Intelligence upgrade: bilingual prompt + silence trimming
+# ---------------------------------------------------------------------------
+
+
+def test_bilingual_whisper_prompt_and_silence_trim() -> None:
+    import io
+    import math
+    import struct
+    import wave as wavemod
+
+    assert "Bangla" in voice.BILINGUAL_PROMPT
+    assert "বাংলা" in voice.BILINGUAL_PROMPT
+
+    def tone(seconds: float, amp: int = 12000) -> bytes:
+        count = int(16000 * seconds)
+        return b"".join(
+            struct.pack("<h", int(amp * math.sin(2 * math.pi * 220 * i / 16000)))
+            for i in range(count)
+        )
+
+    raw = tone(1.5, 0) + tone(0.5) + tone(1.5, 0)
+    buf = io.BytesIO()
+    with wavemod.open(buf, "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(16000)
+        handle.writeframes(raw)
+    original = buf.getvalue()
+    trimmed = voice._trim_silence_wav(original)
+    assert 0 < len(trimmed) < len(original)
+    # Non-WAV payloads (browser WebM) pass through untouched.
+    assert voice._trim_silence_wav(b"not a wav") == b"not a wav"
+
+
+async def test_groq_transcribe_sends_bilingual_prompt(monkeypatch) -> None:
+    import httpx
+
+    captured: dict[str, str] = {}
+
+    class _Resp:
+        status_code = 200
+
+        def json(self) -> dict:
+            return {"text": "hello", "language": "bn"}
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args) -> bool:
+            return False
+
+        async def post(self, url, **kwargs):
+            captured.update(kwargs.get("data") or {})
+            return _Resp()
+
+    monkeypatch.setattr(httpx, "AsyncClient", _FakeClient)
+    monkeypatch.setattr(voice, "_local_whisper_available", lambda: False)
+    result = await voice.transcribe(
+        _FakeDb(),
+        settings=_Settings("auto", groq_key="test-key"),
+        audio=b"webm-bytes",
+        filename="audio.webm",
+    )
+    assert result["text"] == "hello"
+    assert captured.get("prompt") == voice.BILINGUAL_PROMPT

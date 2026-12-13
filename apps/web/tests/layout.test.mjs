@@ -143,4 +143,11 @@ test("chat and jarvis workspaces use dedicated full-height layouts", () => {
   const rightRail = hud.slice(hud.indexOf('aria-label="Vision and briefing panels"'));
   assert.match(rightRail, /<VisionControls \/>/);
   assert.match(rightRail, /<SoulCard \/>/);
+
+  // Laptop polish: stale Step-3 eyebrow gone; canvas scales with viewport.
+  assert.doesNotMatch(hud, /STEP 3 \/\/ JARVIS HUD/);
+  const canvas = read("components/jarvis/jarvis-hud-canvas.tsx");
+  assert.match(canvas, /h-\[38vh\]/);
+  assert.match(canvas, /max-h-\[380px\]/);
+  assert.match(canvas, /min-h-\[240px\]/);
 });

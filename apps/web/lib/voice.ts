@@ -102,6 +102,49 @@ export function toSpeechText(text: string): string {
   return cleaned.slice(0, 4000);
 }
 
+export interface SpeakableSentence {
+  /** Exact slice of the source text (for consumed-length tracking). */
+  raw: string;
+  /** Speakable plain text (see toSpeechText). */
+  text: string;
+}
+
+/**
+ * Split a growing streamed reply into complete speakable sentences.
+ *
+ * Boundaries are `.`, `!`, `?`, the Bangla danda `।`, and newlines (with a
+ * decimal-number guard so "3.5" is not split). The returned `rest` is the
+ * trailing partial sentence the caller should wait on. This powers
+ * sentence-by-sentence streaming TTS: sentence 1 starts speaking while the
+ * model is still generating sentence 2+.
+ */
+export function takeSpeakableSentences(text: string): {
+  sentences: SpeakableSentence[];
+  rest: string;
+} {
+  const sentences: SpeakableSentence[] = [];
+  let start = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i] as string;
+    const isBoundary = ch === "." || ch === "!" || ch === "?" || ch === "।" || ch === "\n";
+    if (!isBoundary) continue;
+    if (
+      ch === "." &&
+      i > 0 &&
+      i + 1 < text.length &&
+      /\d/.test(text[i - 1] as string) &&
+      /\d/.test(text[i + 1] as string)
+    ) {
+      continue;
+    }
+    const raw = text.slice(start, i + 1);
+    const speakable = toSpeechText(raw);
+    if (speakable) sentences.push({ raw, text: speakable });
+    start = i + 1;
+  }
+  return { sentences, rest: text.slice(start) };
+}
+
 export function voiceStateLabel(state: VoiceState): string {
   switch (state) {
     case "listening":

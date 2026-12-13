@@ -458,6 +458,8 @@ export function ChatWorkspace({
   }
 
   const activeConversation = conversations.find((item) => item.id === activeId) ?? null;
+  const liveReplyText =
+    [...messages].reverse().find((row) => row.role === "assistant" && row.pending)?.content ?? "";
   const today = usage?.today;
   const budgetPct =
     usage && usage.daily_budget_usd > 0
@@ -702,6 +704,7 @@ export function ChatWorkspace({
                 onVoiceState={setVoiceState}
                 interruptToken={voiceInterrupt}
                 lastReply={lastReply}
+                liveReplyText={liveReplyText}
                 streaming={streaming}
                 disabled={streaming}
               />

@@ -70,6 +70,22 @@ MODEL_CATALOG: dict[str, list[dict[str, Any]]] = {
     "fake": [],
     "groq": [
         {
+            "model_id": "llama-3.3-70b-versatile",
+            "display_name": "Llama 3.3 70B Versatile (Groq free tier)",
+            "context_window": 131_072,
+            "max_output": 32_768,
+            "tier": "standard",
+            "supports_tools": True,
+            "supports_vision": False,
+            "supports_json": True,
+            "supports_coding": True,
+            "supports_reasoning": True,
+            "billing": "free_tier",
+            "hosting": "hosted",
+            "is_enabled": False,
+            "quota_note": "Groq free dev tier; preferred strong/fast chat model when verified.",
+        },
+        {
             "model_id": "qwen/qwen3.8-27b",
             "display_name": "Qwen3.8 27B (Groq free tier)",
             "context_window": 131_072,
@@ -264,6 +280,21 @@ MODEL_CATALOG: dict[str, list[dict[str, Any]]] = {
         }
     ],
     "google_ai_studio": [
+        {
+            "model_id": "gemini-2.0-flash",
+            "display_name": "Gemini 2.0 Flash (AI Studio free tier)",
+            "context_window": 1_000_000,
+            "max_output": 8192,
+            "tier": "fast",
+            "supports_tools": True,
+            "supports_vision": True,
+            "supports_json": True,
+            "supports_coding": True,
+            "billing": "free_tier",
+            "hosting": "hosted",
+            "is_enabled": False,
+            "quota_note": "Gemini API free tier reported by Google; unverified until key test.",
+        },
         {
             "model_id": "gemini-2.5-flash",
             "display_name": "Gemini 2.5 Flash (AI Studio free tier)",

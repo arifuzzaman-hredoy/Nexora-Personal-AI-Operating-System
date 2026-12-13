@@ -410,3 +410,65 @@ def test_agent_tools_window_target_schemas() -> None:
         WindowTargetArgs(hwnd=0)
     typed = TypeIntoWindowArgs(hwnd=3, text="hello")
     assert typed.to_args() == {"hwnd": 3, "text": "hello"}
+
+
+# ---- Intelligence upgrade: one-step app/YouTube voice commands -------------
+
+
+def test_youtube_search_url_encoding() -> None:
+    agent = _load()
+    assert agent.youtube_search_url("arijit singh tum hi ho") == (
+        "https://www.youtube.com/results?search_query=arijit+singh+tum+hi+ho"
+    )
+    with pytest.raises(ValueError):
+        agent.youtube_search_url("   ")
+
+
+def test_app_open_youtube_and_new_aliases(monkeypatch) -> None:
+    agent = _load()
+    opened: list[str] = []
+    monkeypatch.setattr(agent.os, "startfile", lambda p: opened.append(str(p)), raising=False)
+
+    out = agent.app_open("youtube")
+    assert out["opened"] == "youtube"
+    assert opened[-1].startswith("https://www.youtube.com")
+    out = agent.app_open("youtube", "https://www.youtube.com/watch?v=abc")
+    assert opened[-1].endswith("watch?v=abc")
+
+    assert agent.APP_ALLOWLIST["calculator"] == "calc"
+    assert agent.APP_ALLOWLIST["spotify"] == "spotify"
+
+
+def test_whatsapp_launch_chain_uwp_then_web(monkeypatch) -> None:
+    agent = _load()
+    opened: list[str] = []
+    monkeypatch.setattr(agent.os, "startfile", lambda p: opened.append(str(p)), raising=False)
+    monkeypatch.setattr(agent.shutil, "which", lambda *_a, **_k: None)
+
+    monkeypatch.setattr(agent, "powershell_json", lambda script: "WhatsApp_2.0_x64__abc")
+    out = agent._open_whatsapp()
+    assert out["mode"] == "uwp_appsfolder"
+    assert "shell:AppsFolder\\WhatsApp_2.0_x64__abc!App" in opened[-1]
+
+    monkeypatch.setattr(agent, "powershell_json", lambda script: None)
+
+    def _boom(*_a, **_k):
+        raise OSError("no protocol handler")
+
+    monkeypatch.setattr(agent, "spawn_detached", _boom)
+    out = agent._open_whatsapp()
+    assert out["mode"] == "web_fallback"
+    assert opened[-1].startswith("https://web.whatsapp.com")
+
+
+def test_execute_browser_open_youtube_query(monkeypatch) -> None:
+    agent = _load()
+    seen: dict[str, str] = {}
+
+    def fake_browser_open(url: str) -> dict:
+        seen["url"] = url
+        return {"url": url}
+
+    monkeypatch.setattr(agent, "browser_open", fake_browser_open)
+    agent.execute("browser.open", {"youtube_query": "lofi beats"}, {})
+    assert seen["url"] == "https://www.youtube.com/results?search_query=lofi+beats"

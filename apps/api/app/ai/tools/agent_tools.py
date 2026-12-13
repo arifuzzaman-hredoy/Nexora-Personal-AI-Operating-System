@@ -10,6 +10,7 @@ approval-gated proposals exactly like every other tool in the registry.
 from __future__ import annotations
 
 import asyncio
+import urllib.parse
 from datetime import timedelta
 from typing import Any
 
@@ -55,6 +56,10 @@ class AgentTaskArgs(_Base):
 
 class OpenUrlArgs(_Base):
     url: str = Field(min_length=8, max_length=2000)
+
+
+class YoutubeSearchArgs(_Base):
+    query: str = Field(min_length=1, max_length=200)
 
 
 class WindowTargetArgs(_Base):
@@ -230,6 +235,15 @@ async def open_url(ctx: ToolContext, args: OpenUrlArgs) -> dict[str, Any]:
     return await _enqueue(ctx, "browser.open", {"url": url}, wait=True)
 
 
+async def youtube_search(ctx: ToolContext, args: YoutubeSearchArgs) -> dict[str, Any]:
+    """One-step 'open YouTube and search/play <query>' (single tool call)."""
+    query = args.query.strip()
+    if not query:
+        raise ToolError("INVALID_QUERY", "youtube query must not be blank")
+    url = "https://www.youtube.com/results?search_query=" + urllib.parse.quote_plus(query)
+    return await _enqueue(ctx, "browser.open", {"url": url}, wait=True)
+
+
 async def list_windows(ctx: ToolContext, args: AgentStatusArgs) -> dict[str, Any]:
     _ = args
     return await _enqueue(ctx, "window.list", {}, wait=True)
@@ -287,10 +301,11 @@ AGENT_TOOLS: list[tuple[str, str, str, Level, type[BaseModel], Any, bool]] = [
     (
         "computer.open_app",
         "computer",
-        "Open an application on the owner's Windows computer (Chrome, Edge, Firefox, "
-        "VS Code, Notepad, WhatsApp, Explorer, Terminal, Docker Desktop, PowerShell, "
-        "TikTok). Use this for EVERY request to open/launch an app instead of "
-        "computer.agent_task.",
+        "Open an application on the owner's Windows computer in ONE step (Chrome, "
+        "Edge, Firefox, VS Code, Notepad, WhatsApp, Explorer, Terminal, Docker "
+        "Desktop, PowerShell, TikTok, YouTube, Spotify, Calculator). Use this for "
+        "EVERY 'open <app>' request instead of computer.agent_task; for YouTube "
+        "searches use computer.youtube_search instead.",
         1,
         OpenAppArgs,
         open_app,
@@ -304,6 +319,17 @@ AGENT_TOOLS: list[tuple[str, str, str, Level, type[BaseModel], Any, bool]] = [
         1,
         OpenUrlArgs,
         open_url,
+        False,
+    ),
+    (
+        "computer.youtube_search",
+        "computer",
+        "Open YouTube search results for a query in the owner's browser in ONE "
+        "step. Use for EVERY 'open YouTube and search/play <song or query>' "
+        "request instead of chaining open_app + browser calls.",
+        1,
+        YoutubeSearchArgs,
+        youtube_search,
         False,
     ),
     (

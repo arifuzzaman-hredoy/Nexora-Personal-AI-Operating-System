@@ -144,6 +144,11 @@ APP_ALLOWLIST: dict[str, str] = {
     "windows terminal": "wt",
     "docker desktop": "docker desktop",
     "powershell": "powershell",
+    "tiktok": "tiktok",
+    "youtube": "youtube",
+    "spotify": "spotify",
+    "calculator": "calc",
+    "calc": "calc",
 }
 
 # Development commands allowed through terminal.run (prefix allowlist).

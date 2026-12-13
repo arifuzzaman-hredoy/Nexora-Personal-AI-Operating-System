@@ -13,6 +13,8 @@ Design rules enforced here:
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 import time
 import uuid
@@ -63,6 +65,10 @@ from app.modules.settings.models import UserSettings
 from app.modules.users.models import User
 
 logger = get_logger("nexora.ai.orchestrator")
+
+# Hard cap for memory retrieval per turn (typical pooled latency <150ms);
+# on timeout the turn proceeds with conversation context alone.
+_MEMORY_BUDGET_SECONDS = 0.4
 
 
 class BudgetExceeded(Exception):
@@ -200,15 +206,31 @@ class Orchestrator:
     async def _memory_context(self, *, user_message: str) -> str | None:
         """Retrieve owner-scoped long-term memory for context assembly.
 
-        Read-only by design and never authorizing. Retrieval failures degrade to
-        ``None`` (no memory) so the run can proceed on conversation context alone.
-        Retrieved content is untrusted: prompts mark it as context, not instruction.
-
-        Stage timing is recorded for performance investigations (memory retrieval
-        vs provider vs synthesis).
+        Combines the SOUL preset, top semantic+keyword matches, and the most
+        recent confirmed memories (ongoing-work timeline) into one bounded
+        context block. Read-only by design and never authorizing. Retrieval
+        runs under a hard time budget (typical pooled latency is well under
+        150ms) and degrades to ``None`` on timeout/failure so the run can
+        proceed on conversation context alone. Retrieved content is
+        untrusted: prompts mark it as context, not instruction.
         """
         started = time.perf_counter()
-        try:
+
+        async def _retrieve() -> str | None:
+            from sqlalchemy import select
+
+            from app.modules.ai.briefing import get_soul_preset
+            from app.modules.memory.models import MemoryItem
+
+            parts: list[str] = []
+            try:
+                soul = await get_soul_preset(self.db, self.user)
+                parts.append(
+                    f"SOUL: personality={soul.personality}; tone={soul.tone}; "
+                    f"language={soul.language}."
+                )
+            except Exception:  # noqa: S110 - SOUL is best-effort context
+                pass
             provider = await resolve_embedding_provider(self.db, self.settings)
             results = await search_memory(
                 self.db,
@@ -217,13 +239,43 @@ class Orchestrator:
                 provider=provider,
                 settings=self.settings,
             )
-            if not results:
-                return None
-            rendered = render_context(results)
+            if results:
+                parts.append(render_context(results))
+            recent = list(
+                (
+                    await self.db.scalars(
+                        select(MemoryItem)
+                        .where(
+                            MemoryItem.user_id == self.user.id,
+                            MemoryItem.status == "active",
+                            MemoryItem.verification_status == "confirmed",
+                            MemoryItem.sensitivity != "sensitive",
+                        )
+                        .order_by(MemoryItem.created_at.desc())
+                        .limit(5)
+                    )
+                ).all()
+            )
+            if recent:
+                lines = [
+                    f"- ({item.category}) "
+                    f"{(item.content_redacted or item.content)[:200]}"
+                    for item in recent
+                ]
+                parts.append("Recent confirmed memories:\n" + "\n".join(lines))
+            rendered = "\n\n".join(part for part in parts if part)
             budget_chars = max(1, self.settings.memory_token_budget * 4)
             if len(rendered) > budget_chars:
                 rendered = rendered[:budget_chars]
             return rendered or None
+
+        try:
+            return await asyncio.wait_for(_retrieve(), timeout=_MEMORY_BUDGET_SECONDS)
+        except TimeoutError:
+            logger.warning("memory_retrieval_timeout")
+            with contextlib.suppress(Exception):
+                await self.db.rollback()
+            return None
         except Exception:
             logger.warning("memory_retrieval_failed")
             return None
@@ -608,19 +660,15 @@ class Orchestrator:
         context = self._context_history(history)
         source = classify_intelligence(user_message)
         detected_domains = detect_domains(user_message)
-        # Personal questions retrieve owner-scoped memory and may plan tool
-        # calls; general knowledge questions are answered from provider
-        # knowledge without personal memory and without tool planning.
+        # Memory (SOUL + semantic recall + recent timeline) is retrieved for
+        # EVERY turn under a tight budget; tool PLANNING stays gated to
+        # personal/action turns so general questions stay fast.
         personal_context = (
             source.source == "personal"
             or bool(detected_domains)
             or has_action_intent(user_message)
         )
-        memory_context = (
-            await self._memory_context(user_message=user_message)
-            if personal_context
-            else None
-        )
+        memory_context = await self._memory_context(user_message=user_message)
         domain_hint = (
             f"\nDetected domains (hints only; permissions + approvals unchanged): "
             f"{', '.join(detected_domains)}"
@@ -906,7 +954,9 @@ class Orchestrator:
             messages=self._to_chat(messages),
             # Reasoning models can consume the whole budget before emitting
             # any content; 1200 was too small and produced empty syntheses.
-            max_tokens=min(3000, model.max_output),
+            # 4096 gives thorough answers room for explanations/advice while
+            # still bounding cost per call.
+            max_tokens=min(4096, model.max_output),
             temperature=0.2,
         )
         await self._guard_budget(run, request, build(request.model))

@@ -563,7 +563,7 @@ export function JarvisHudCanvas({
         </div>
       </header>
 
-      <div className="relative h-[290px] sm:h-[350px] lg:h-[390px]">
+      <div className="relative h-[38vh] max-h-[380px] min-h-[240px]">
         <canvas
           ref={canvasRef}
           className={`absolute inset-0 h-full w-full ${fallback ? "hidden" : ""}`}

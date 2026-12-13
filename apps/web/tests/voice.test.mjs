@@ -74,6 +74,41 @@ test("voice controls wire server STT/TTS, conversation mode and HUD hooks", () =
   assert.match(helper, /SPEAKING/);
 });
 
+test("streaming sentence splitter releases complete sentences only", async () => {
+  const voice = await jiti.import("../lib/voice.ts");
+
+  const first = voice.takeSpeakableSentences("Hello world. This is still streaming");
+  assert.deepEqual(
+    first.sentences.map((s) => s.text),
+    ["Hello world."],
+  );
+  assert.equal(first.rest, " This is still streaming");
+
+  const bangla = voice.takeSpeakableSentences("হ্যালো বিশ্ব। দ্বিতীয় বাক্য!");
+  assert.deepEqual(
+    bangla.sentences.map((s) => s.text),
+    ["হ্যালো বিশ্ব।", "দ্বিতীয় বাক্য!"],
+  );
+  assert.equal(bangla.rest, "");
+
+  // Decimals are not sentence boundaries; partial tails stay buffered.
+  const decimal = voice.takeSpeakableSentences("It costs 3.5 dollars");
+  assert.deepEqual(decimal.sentences, []);
+  assert.equal(decimal.rest, "It costs 3.5 dollars");
+
+  const lines = voice.takeSpeakableSentences("First line\nSecond partial");
+  assert.deepEqual(
+    lines.sentences.map((s) => s.text),
+    ["First line"],
+  );
+
+  // VoiceControls wires the live streaming text into the sentence queue.
+  const source = read("components/chat/voice-controls.tsx");
+  assert.match(source, /liveReplyText/);
+  assert.match(source, /takeSpeakableSentences/);
+  assert.match(source, /enqueueSentence/);
+});
+
 test("voice controls server-render without browser globals", async () => {
   const { VoiceControls } = await jiti.import("../components/chat/voice-controls.tsx");
   const html = renderToStaticMarkup(

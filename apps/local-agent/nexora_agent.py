@@ -85,6 +85,10 @@ APP_ALLOWLIST = {
     "file explorer": "explorer", "terminal": "wt", "windows terminal": "wt",
     "docker desktop": "docker desktop", "powershell": "powershell",
     "tiktok": "tiktok",
+    # Step 5+: one-step voice targets (handled specially in app_open when the
+    # launcher target is not a plain executable name).
+    "youtube": "youtube", "spotify": "spotify",
+    "calculator": "calc", "calc": "calc",
     # Friendly aliases for the owner's phrasing ("open my text editor").
     "editor": "notepad", "text editor": "notepad", "my editor": "notepad",
 }
@@ -238,18 +242,68 @@ def spawn_detached(argv: list[str]) -> None:
     )
 
 
+def _open_whatsapp() -> dict[str, Any]:
+    """Launch WhatsApp via the first strategy that exists on this machine.
+
+    Order: desktop install (PATH / per-user install path) -> Microsoft Store
+    UWP app through ``shell:AppsFolder`` -> ``whatsapp://`` protocol handler
+    -> WhatsApp Web in the default browser. One voice command, one result.
+    """
+    candidates: list[str | None] = [shutil.which("WhatsApp.exe"), shutil.which("WhatsApp")]
+    local_appdata = os.environ.get("LOCALAPPDATA")
+    if local_appdata:
+        candidates.append(str(Path(local_appdata) / "WhatsApp" / "WhatsApp.exe"))
+    for exe in candidates:
+        if exe and Path(exe).is_file():
+            spawn_detached([exe])
+            return {"opened": "whatsapp", "mode": "desktop_exe"}
+    try:
+        family = powershell_json(
+            "$p = Get-AppxPackage *WhatsApp* -ErrorAction SilentlyContinue "
+            "| Select-Object -First 1 -ExpandProperty PackageFamilyName; if ($p) { $p }"
+        )
+    except Exception:  # noqa: S110 - fall through to the next strategy
+        family = None
+    if isinstance(family, str) and family.strip():
+        os.startfile(f"shell:AppsFolder\\{family.strip()}!App")
+        return {"opened": "whatsapp", "mode": "uwp_appsfolder"}
+    try:
+        spawn_detached(["cmd", "/c", "start", "", "whatsapp://"])
+        return {"opened": "whatsapp", "mode": "protocol"}
+    except Exception:  # noqa: S110 - web fallback below
+        pass
+    os.startfile("https://web.whatsapp.com")
+    return {"opened": "whatsapp", "mode": "web_fallback", "url": "https://web.whatsapp.com"}
+
+
+def youtube_search_url(query: str) -> str:
+    """Build the one-step YouTube results URL for a voice search command."""
+    cleaned = (query or "").strip()
+    if not cleaned or len(cleaned) > 300:
+        raise ValueError("youtube_query must be 1..300 characters")
+    return "https://www.youtube.com/results?search_query=" + urllib.parse.quote_plus(cleaned)
+
+
 def app_open(name: str, extra: str | None = None) -> dict[str, Any]:
     key = (name or "").strip().lower()
     if key not in APP_ALLOWLIST:
         raise PermissionError(f"Application not allowlisted: {name}")
     target = APP_ALLOWLIST[key]
+    if target == "youtube":
+        url = extra if extra and extra.startswith(("http://", "https://")) else "https://www.youtube.com/"
+        os.startfile(url)
+        return {"opened": "youtube", "url": url, "mode": "browser"}
     if target == "whatsapp":
         if extra and extra.startswith("draft:"):
             payload = extra[len("draft:"):]
-            os.startfile(f"whatsapp://send?text={urllib.parse.quote(payload)}")
-            return {"opened": "whatsapp", "mode": "draft_prefilled", "draft_chars": len(payload)}
-        spawn_detached(["cmd", "/c", "start", "", "whatsapp://"])
-        return {"opened": "whatsapp", "mode": "app"}
+            try:
+                os.startfile(f"whatsapp://send?text={urllib.parse.quote(payload)}")
+                return {"opened": "whatsapp", "mode": "draft_prefilled", "draft_chars": len(payload)}
+            except OSError:
+                web_url = "https://web.whatsapp.com/send?text=" + urllib.parse.quote(payload)
+                os.startfile(web_url)
+                return {"opened": "whatsapp", "mode": "draft_web_fallback", "url": web_url}
+        return _open_whatsapp()
     if target in {"chrome", "msedge", "firefox"} and extra and extra.startswith("http"):
         spawn_detached(["cmd", "/c", "start", "", extra])
         return {"opened": target, "url": extra}
@@ -1551,6 +1605,8 @@ def execute(capability: str, args: dict[str, Any], config: dict[str, Any]) -> di
     if capability == "app.close":
         return app_close(a.get("process", ""))
     if capability == "browser.open":
+        if a.get("youtube_query"):
+            return browser_open(youtube_search_url(str(a["youtube_query"])))
         return browser_open(a.get("url", ""))
     if capability == "fs.list":
         return fs_list(a.get("path", ""), roots)

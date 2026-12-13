@@ -93,6 +93,30 @@ def _free_only_allows(model: AIModel, *, free_only: bool) -> bool:
     return model.is_verified_free
 
 
+# Intelligence priority for known strong free-tier chat models (lower = first).
+# Explicit requests and role-assignment chains still outrank this list; the
+# free-only gate still filters candidates before any of this applies. Weak /
+# tiny fallbacks rank last so they are used only when stronger models are
+# rate-limited or unavailable.
+_MODEL_PRIORITY: dict[str, int] = {
+    "llama-3.3-70b-versatile": 0,
+    "meta-llama/llama-4-scout-17b-16e-instruct": 1,
+    "gemini-2.5-flash": 2,
+    "gemini-2.0-flash": 3,
+    "qwen/qwen3.8-27b": 4,
+    "gemini-2.5-flash-lite": 5,
+    "nvidia/nemotron-3.5-super-vl:free": 6,
+    "openai/gpt-oss-120b": 7,
+    "recursive/flint-v1.1:free": 8,
+    "openai/gpt-oss-20b": 9,
+    "meta/muse-ember-1.1:free": 10,
+}
+
+
+def _model_priority(model: AIModel) -> int:
+    return _MODEL_PRIORITY.get(model.model_id, 50)
+
+
 class ProviderRegistry:
     """Immutable snapshot of instantiated providers and their enabled models."""
 
@@ -232,10 +256,11 @@ class ProviderRegistry:
             name = route.model.qualified_name
             return requested in {name, route.model.model_id}
 
-        def sort_key(route: Route) -> tuple[int, int, int, int, str]:
+        def sort_key(route: Route) -> tuple[int, int, int, int, int, str]:
             return (
                 0 if matches(route) else 1,
                 chain_rank.get(route.model.qualified_name, len(chain_rank) + 1),
+                _model_priority(route.model),
                 0 if route.model.is_default else 1,
                 abs(tier_order.get(route.model.tier, 1) - preferred_tier),
                 route.model.qualified_name,

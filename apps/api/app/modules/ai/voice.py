@@ -45,6 +45,14 @@ _WHISPER_LANGUAGES = {
     "en-us": "en",
 }
 
+# Contextual decoder hint: primes Whisper toward Bangla script + Roman
+# Banglish (Banglish) + English code-mixing, which otherwise gets garbled or
+# forced into the wrong language on short phrases.
+BILINGUAL_PROMPT = (
+    "Bangla, Banglish, and English voice commands and conversation. "
+    "বাংলা ও ইংরেজি কথোপকথন।"
+)
+
 
 def voice_fake_allowed(settings: Any) -> bool:
     if settings.voice_provider_mode == "fake":
@@ -167,6 +175,60 @@ def _fake_synthesis(language: str, voice: str) -> dict[str, Any]:
     }
 
 
+def _trim_silence_wav(audio: bytes) -> bytes:
+    """Trim leading/trailing near-silence from a WAV clip (16-bit PCM).
+
+    Short voice commands often carry long silent heads/tails that make
+    Whisper hallucinate or mis-detect language. Non-WAV input (browser WebM)
+    and any parse failure pass through unchanged.
+    """
+    try:
+        with wave.open(io.BytesIO(audio), "rb") as handle:
+            params = handle.getparams()
+            frames = handle.readframes(handle.getnframes())
+    except (wave.Error, EOFError):
+        return audio
+    if params.sampwidth != 2 or not frames:
+        return audio
+    import array
+
+    samples = array.array("h")
+    usable = len(frames) - (len(frames) % 2 * params.nchannels)
+    try:
+        samples.frombytes(frames[:usable])
+    except (ValueError, OverflowError):
+        return audio
+    channels = max(1, params.nchannels)
+    chunk_frames = max(1, params.framerate // 20)  # 50ms chunks
+    chunk_samples = chunk_frames * channels
+    energies: list[float] = []
+    for start in range(0, len(samples) - chunk_samples + 1, chunk_samples):
+        window = samples[start : start + chunk_samples]
+        energies.append(sum(s * s for s in window) / max(1, len(window)))
+    if not energies:
+        return audio
+    peak = max(energies)
+    if peak <= 0:
+        return audio
+    threshold = max(40_000.0, peak * 0.02)
+    first = next((i for i, e in enumerate(energies) if e >= threshold), None)
+    if first is None:
+        return audio
+    last = next(i for i in range(len(energies) - 1, -1, -1) if energies[i] >= threshold)
+    pad = 2  # keep 100ms of context on each side
+    start_frame = max(0, first - pad) * chunk_frames
+    end_frame = min(params.nframes, (last + pad + 1) * chunk_frames)
+    if end_frame - start_frame >= params.nframes:
+        return audio
+    frame_bytes = params.nchannels * params.sampwidth
+    trimmed = frames[start_frame * frame_bytes : end_frame * frame_bytes]
+    out = io.BytesIO()
+    with wave.open(out, "wb") as handle:
+        handle.setparams(params)
+        handle.writeframes(trimmed)
+    return out.getvalue()
+
+
 async def transcribe(
     db: AsyncSession,
     *,
@@ -179,6 +241,7 @@ async def transcribe(
         raise ValidationFailed("audio is empty")
     if len(audio) > MAX_AUDIO_BYTES:
         raise ValidationFailed("audio exceeds 10 MB limit")
+    audio = _trim_silence_wav(audio)
 
     # ``auto`` intentionally becomes None so Whisper can detect Bangla, English,
     # or code-mixed Banglish on its own.
@@ -193,7 +256,9 @@ async def transcribe(
         from faster_whisper import WhisperModel
 
         model = WhisperModel("tiny", device="cpu", compute_type="int8")
-        segments, info = model.transcribe(io.BytesIO(audio), language=stt_language)
+        segments, info = model.transcribe(
+            io.BytesIO(audio), language=stt_language, prompt=BILINGUAL_PROMPT
+        )
         text = "".join(seg.text for seg in segments).strip()
         return {
             "text": text,
@@ -209,7 +274,10 @@ async def transcribe(
 
         async with httpx.AsyncClient(timeout=30) as client:
             files = {"file": (filename, audio)}
-            data: dict[str, str] = {"model": "whisper-large-v3-turbo"}
+            data: dict[str, str] = {
+                "model": "whisper-large-v3-turbo",
+                "prompt": BILINGUAL_PROMPT,
+            }
             if stt_language:
                 data["language"] = stt_language
             resp = await client.post(
