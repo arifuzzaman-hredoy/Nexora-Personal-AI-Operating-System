@@ -57,8 +57,12 @@ export type VoiceControlsProps = {
   onAudioLevel?: (level: number) => void;
   /** idle | listening | thinking | speaking, mirrored to the HUD. */
   onVoiceState?: (state: VoiceState) => void;
+  /** Interim browser speech text, mirrored to the Step 3 live transcript. */
+  onLiveTranscript?: (text: string) => void;
   /** Increment when the owner types or sends, to interrupt speech instantly. */
   interruptToken?: number;
+  /** Increment from a kill switch to stop listening and playback immediately. */
+  stopSignal?: number;
   lastReply: string | null;
   streaming?: boolean;
   disabled?: boolean;
@@ -126,7 +130,9 @@ export function VoiceControls({
   onStop,
   onAudioLevel,
   onVoiceState,
+  onLiveTranscript,
   interruptToken,
+  stopSignal,
   lastReply,
   streaming = false,
   disabled = false,
@@ -155,7 +161,8 @@ export function VoiceControls({
   const discardRecordingRef = useRef(false);
   const startingServerRef = useRef(false);
   const wantsListeningRef = useRef(false);
-  const convModeRef = useRef(false);  const wakeModeRef = useRef(false);
+  const convModeRef = useRef(false);
+  const wakeModeRef = useRef(false);
   const voiceStateRef = useRef<VoiceState>("idle");
   const turnBaselineRef = useRef<string | null>(null);
   const lastInterruptRef = useRef<number | undefined>(undefined);
@@ -177,7 +184,9 @@ export function VoiceControls({
     onStop,
     onAudioLevel,
     onVoiceState,
+    onLiveTranscript,
   });
+  const stopSignalRef = useRef(stopSignal);
 
   const [supported] = useState(() => getRecognitionCtor() !== null);
   const [listening, setListening] = useState(false);
@@ -221,8 +230,16 @@ export function VoiceControls({
       onStop,
       onAudioLevel,
       onVoiceState,
+      onLiveTranscript,
     };
   });
+  useEffect(() => {
+    if (stopSignal === undefined) return;
+    if (stopSignalRef.current === stopSignal) return;
+    stopSignalRef.current = stopSignal;
+    stopEverything();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stopSignal]);
   useEffect(() => {
     streamingRef.current = streaming;
     disabledRef.current = disabled;
@@ -319,6 +336,10 @@ export function VoiceControls({
     if (!force && now - lastLevelAtRef.current < 80) return;
     lastLevelAtRef.current = now;
     callbacksRef.current.onAudioLevel?.(Math.max(0, Math.min(1, level)));
+  }
+
+  function emitLiveTranscript(text: string): void {
+    callbacksRef.current.onLiveTranscript?.(text);
   }
 
   function updateVoiceState(next: VoiceState): void {
@@ -450,6 +471,7 @@ export function VoiceControls({
     setWakeListening(false);
     setListening(false);
     setLiveTranscript("");
+    emitLiveTranscript("");
     releaseVoiceResources();
     updateVoiceState("idle");
   }
@@ -506,6 +528,7 @@ export function VoiceControls({
       return;
     }
     setLiveTranscript(text);
+    emitLiveTranscript(text);
     callbacksRef.current.onTranscript(text);
     if (convModeRef.current && callbacksRef.current.onVoiceSend) {
       turnBaselineRef.current = lastReplyRef.current;
@@ -952,6 +975,7 @@ export function VoiceControls({
     wantsListeningRef.current = true;
     setVoiceError(null);
     setLiveTranscript("");
+    emitLiveTranscript("");
     stopAudioPlayback();
     const recognition = new Ctor();
     recognition.lang = resolveBrowserLang();
@@ -984,7 +1008,10 @@ export function VoiceControls({
         else interim += piece;
       }
       const live = (finalText || interim).trim();
-      if (live) setLiveTranscript(live);
+      if (live) {
+        setLiveTranscript(live);
+        emitLiveTranscript(live);
+      }
       if (finalText.trim() && !sent) {
         sent = true;
         wantsListeningRef.current = false;
@@ -1040,6 +1067,7 @@ export function VoiceControls({
     wantsListeningRef.current = true;
     setVoiceError(null);
     setLiveTranscript("");
+    emitLiveTranscript("");
     stopAudioPlayback();
     const choice = pickVoiceEngine(engineRef.current, serverSttRef.current);
     if (choice === "server" && hasServerRecordingSupport()) {

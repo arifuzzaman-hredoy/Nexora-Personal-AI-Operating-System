@@ -36,6 +36,7 @@ const NAV = [
   { href: "/approvals", label: "Approvals" },
   { href: "/settings", label: "Settings" },
   // core areas preserved
+  { href: "/jarvis", label: "Jarvis HUD" },
   { href: "/chat", label: "Chat" },
   { href: "/memory", label: "Memory" },
 ];
