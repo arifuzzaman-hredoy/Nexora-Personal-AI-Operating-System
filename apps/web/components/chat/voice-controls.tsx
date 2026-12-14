@@ -6,6 +6,11 @@ import { Button } from "@/components/ui/button";
 import { API_URL, apiFetch } from "@/lib/api";
 import { getCsrfToken } from "@/lib/client";
 import {
+  fetchLocalSpeech,
+  probeLocalBridge,
+  type BridgeHealth,
+} from "@/lib/local-bridge";
+import {
   normalizeVoiceEngine,
   normalizeVoiceGender,
   normalizeVoiceLanguage,
@@ -177,6 +182,8 @@ export function VoiceControls({
   const voiceGenderRef = useRef<VoiceGender>("female");
   const serverSttRef = useRef(false);
   const serverTtsRef = useRef(false);
+  const localBridgeRef = useRef<BridgeHealth | null>(null);
+  const localTtsBrokenUntilRef = useRef(0);
   const streamingRef = useRef(streaming);
   const disabledRef = useRef(disabled);
   const lastReplyRef = useRef(lastReply);
@@ -214,6 +221,7 @@ export function VoiceControls({
     readStored("nexora-wake-phrase", "hey nexora"),
   );
   const [serverStatus, setServerStatus] = useState<VoiceStatus | null>(null);
+  const [localBridge, setLocalBridge] = useState<BridgeHealth | null>(null);
   const [serverSttOverride, setServerSttOverride] = useState<boolean | null>(null);
   const [serverTtsOverride, setServerTtsOverride] = useState<boolean | null>(null);
   const spokenRef = useRef<string | null>(null);
@@ -288,6 +296,27 @@ export function VoiceControls({
       cancelled = true;
     };
   }, []);
+
+  // Probe the paired desktop agent once per page load (300ms budget). When it
+  // is reachable, voice and PC commands bypass Vercel/Render entirely.
+  useEffect(() => {
+    let cancelled = false;
+    void probeLocalBridge(300, true).then((health) => {
+      if (cancelled) return;
+      localBridgeRef.current = health;
+      setLocalBridge(health);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  function refreshLocalBridge(force = false): void {
+    void probeLocalBridge(300, force).then((health) => {
+      localBridgeRef.current = health;
+      setLocalBridge(health);
+    });
+  }
 
   useEffect(() => {
     wakeModeRef.current = wakeMode;
@@ -687,8 +716,19 @@ export function VoiceControls({
   }
 
   async function fetchServerSpeech(text: string): Promise<Blob | null> {
-    const csrf = await getCsrfToken();
     const language = resolveServerLanguage(voiceLangRef.current, text);
+    // Desktop owner: Edge Neural TTS runs on the paired PC, so the first
+    // audio chunk arrives without the Vercel -> Render -> Edge round-trip.
+    if (
+      localBridgeRef.current?.tts &&
+      Date.now() >= localTtsBrokenUntilRef.current
+    ) {
+      const local = await fetchLocalSpeech(text, language, voiceGenderRef.current);
+      if (local) return local;
+      // Do not pay a failed local attempt on every sentence; retry in 60s.
+      localTtsBrokenUntilRef.current = Date.now() + 60_000;
+    }
+    const csrf = await getCsrfToken();
     const response = await fetch(`${API_URL}/api/v1/voice/synthesize`, {
       method: "POST",
       credentials: "include",
@@ -857,7 +897,9 @@ export function VoiceControls({
     if (voiceStateRef.current !== "speaking") updateVoiceState("speaking");
     startBargeInListener();
     let played = false;
-    if (engineRef.current === "server" && serverTtsRef.current) {
+    const naturalFirst =
+      engineRef.current === "server" || Boolean(localBridgeRef.current?.tts);
+    if (naturalFirst && (serverTtsRef.current || localBridgeRef.current?.tts)) {
       try {
         const blob = prefetched ? await prefetched : await fetchServerSpeech(text);
         if (gen === sentenceGenRef.current && token === playbackTokenRef.current && blob) {
@@ -875,7 +917,11 @@ export function VoiceControls({
       }
     }
     // Auto mode fell through (e.g. no Bangla browser voice): Edge Neural next.
-    if (!played && gen === sentenceGenRef.current && serverTtsRef.current) {
+    if (
+      !played &&
+      gen === sentenceGenRef.current &&
+      (serverTtsRef.current || localBridgeRef.current?.tts)
+    ) {
       try {
         const blob = prefetched ? await prefetched : await fetchServerSpeech(text);
         if (blob && gen === sentenceGenRef.current && token === playbackTokenRef.current) {
@@ -893,7 +939,10 @@ export function VoiceControls({
     // Parallel prefetch: start the Edge TTS request NOW (while the previous
     // sentence is still playing) instead of fetching sequentially per turn.
     let prefetched: Promise<Blob | null> | null = null;
-    if (engineRef.current === "server" && serverTtsRef.current) {
+    if (
+      (engineRef.current === "server" || localBridgeRef.current?.tts) &&
+      (serverTtsRef.current || localBridgeRef.current?.tts)
+    ) {
       const text = toSpeechText(rawText);
       if (text) prefetched = fetchServerSpeech(text).catch(() => null);
     }
@@ -956,7 +1005,9 @@ export function VoiceControls({
     setLiveTranscript(text.slice(0, 180));
 
     let played = false;
-    if (engineRef.current === "server" && serverTtsRef.current) {
+    const naturalFirst =
+      engineRef.current === "server" || Boolean(localBridgeRef.current?.tts);
+    if (naturalFirst && (serverTtsRef.current || localBridgeRef.current?.tts)) {
       try {
         const blob = await fetchServerSpeech(text);
         if (token === playbackTokenRef.current && blob) {
@@ -975,7 +1026,7 @@ export function VoiceControls({
       }
     }
     if (token !== playbackTokenRef.current) return;
-    if (!played && serverTtsRef.current) {
+    if (!played && (serverTtsRef.current || localBridgeRef.current?.tts)) {
       // Instant browser speech unavailable/failed: fall back to Edge Neural.
       try {
         const blob = await fetchServerSpeech(text);
@@ -1306,6 +1357,7 @@ export function VoiceControls({
 
   function startListening(): void {
     if (disabledRef.current || streamingRef.current) return;
+    refreshLocalBridge();
     if (wakeModeRef.current) stopWakeMode();
     wantsListeningRef.current = true;
     setVoiceError(null);
@@ -1471,6 +1523,7 @@ export function VoiceControls({
     setVoiceError(null);
     // Unlock audio output while the click gesture is still active.
     unlockAudioContext();
+    refreshLocalBridge(true);
     convModeRef.current = true;
     setConversationMode(true);
     startListening();
@@ -1659,6 +1712,16 @@ export function VoiceControls({
           </span>
           {conversationMode ? (
             <span className="shrink-0 font-mono text-[10px] text-muted">VOICE / AGENT</span>
+          ) : null}
+          {localBridge?.ok ? (
+            <span
+              className="hidden shrink-0 rounded-full bg-ok-soft px-2 py-0.5 font-mono text-[10px] text-ok sm:inline"
+              title={`Direct local bridge: ${localBridge.device}${
+                localBridge.tts ? " · local Edge TTS" : ""
+              }`}
+            >
+              PC LINK
+            </span>
           ) : null}
           <span className="min-w-0 flex-1 truncate text-[11px] text-muted" title={statusHint}>
             {statusHint}

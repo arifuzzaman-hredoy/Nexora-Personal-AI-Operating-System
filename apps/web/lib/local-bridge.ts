@@ -1,0 +1,492 @@
+/**
+ * Localhost agent bridge client (127.0.0.1:8765).
+ *
+ * The paired Windows agent exposes four safe actions and Edge Neural TTS on
+ * loopback. When the owner is at their desktop, the browser calls that bridge
+ * directly: PC commands and speech no longer travel
+ * Browser -> Vercel -> Render -> Neon -> PC and back.
+ *
+ * Security posture mirrors the agent:
+ * - Only open_app / open_url / youtube_search / whatsapp_message exist here.
+ * - Informational and negated utterances are never treated as commands.
+ * - WhatsApp sends require an explicit confirm flag (the owner's own command).
+ * - On phones (or when the agent is off) every helper degrades to `null` and
+ *   the caller falls back to the existing cloud path.
+ */
+
+export const LOCAL_BRIDGE_URL = "http://127.0.0.1:8765";
+export const LOCAL_BRIDGE_SECRET_KEY = "nexora-bridge-secret";
+
+export type BridgeHealth = {
+  ok: boolean;
+  device: string;
+  version?: string;
+  tts?: boolean;
+  capabilities?: string[];
+};
+
+export type LocalCommandAction =
+  | { type: "open_app"; name: string }
+  | { type: "open_url"; url: string }
+  | { type: "youtube_search"; query: string }
+  | { type: "whatsapp_message"; contact: string; message: string; confirm: true };
+
+export type LocalCommand = {
+  action: LocalCommandAction;
+  /** Crisp confirmation spoken/printed immediately (never claims a cloud run). */
+  confirmation: string;
+  /** Short label for logs/notices. */
+  label: string;
+};
+
+type BridgeExecution = {
+  ok: boolean;
+  ms: number;
+  result: Record<string, unknown> | null;
+  error: string | null;
+};
+
+const OPEN_VERBS = String.raw`(?:open|khulo|kholo|koro|kor|chalao|launch|chalu\s+kor|খোলো|খুলো|চালাও|ওপেন\s+করো)`;
+const FILLER = String.raw`(?:\s+(?:now|my|please|the|a|an|আমার|একটা|প্লিজ))*`;
+
+const SITE_URLS: Record<string, string> = {
+  facebook: "https://facebook.com",
+  fb: "https://facebook.com",
+  "ফেসবুক": "https://facebook.com",
+  youtube: "https://www.youtube.com",
+  "ইউটিউব": "https://www.youtube.com",
+  google: "https://www.google.com",
+  "গুগল": "https://www.google.com",
+  gmail: "https://mail.google.com",
+  github: "https://github.com",
+  instagram: "https://www.instagram.com",
+  tiktok: "https://www.tiktok.com",
+  twitter: "https://x.com",
+  x: "https://x.com",
+  chatgpt: "https://chatgpt.com",
+  linkedin: "https://www.linkedin.com",
+};
+
+const APP_ALIASES: Record<string, string> = {
+  chrome: "chrome",
+  "google chrome": "chrome",
+  edge: "edge",
+  "microsoft edge": "edge",
+  firefox: "firefox",
+  code: "code",
+  vscode: "code",
+  "vs code": "code",
+  "visual studio code": "code",
+  notepad: "notepad",
+  "নোটপ্যাড": "notepad",
+  explorer: "explorer",
+  "file explorer": "explorer",
+  terminal: "terminal",
+  "windows terminal": "terminal",
+  powershell: "powershell",
+  calculator: "calculator",
+  calc: "calculator",
+  "ক্যালকুলেটর": "calculator",
+  spotify: "spotify",
+  whatsapp: "whatsapp",
+  "হোয়াটসঅ্যাপ": "whatsapp",
+  "হোয়াটসঅ্যাপে": "whatsapp",
+};
+
+const YOUTUBE_FILLER = new Set([
+  "youtube",
+  "ইউটিউব",
+  "open",
+  "kore",
+  "koro",
+  "kor",
+  "e",
+  "search",
+  "play",
+  "chalao",
+  "bajao",
+  "dao",
+  "please",
+  "kholo",
+  "khulo",
+  "chaliye",
+  "bajiye",
+  "খুঁজো",
+  "খুজো",
+  "চালাও",
+  "বাজাও",
+  "খোলো",
+  "করো",
+  "দাও",
+  "for",
+  "me",
+  "a",
+  "the",
+  "song",
+  "songs",
+  "video",
+  "videos",
+  "গান",
+  "এ",
+  "তে",
+]);
+
+let healthCache: { at: number; value: BridgeHealth | null } | null = null;
+
+function isBangla(text: string): boolean {
+  return /[\u0980-\u09FF]/.test(text);
+}
+
+function clean(input: string): string {
+  return input.trim().toLowerCase().replace(/\s+/g, " ").replace(/[.!?]+$/u, "");
+}
+
+/** Same safety rule as the server fast-path: never dispatch prose questions. */
+function isInformational(cleaned: string): boolean {
+  return /^(tell me|what is|what's|whats|explain|describe|who is|how does|how to|what do you know|bolo|কি|কী|কেন|কিভাবে)\b/u.test(
+    cleaned,
+  );
+}
+
+/** Negated PC requests ("don't open", "open koro na") are not commands. */
+function isNegated(cleaned: string): boolean {
+  if (
+    /\b(?:not|never|don't|dont|do not)\b[^.]{0,40}\b(?:open|khulo|kholo|chalao|launch|search|play)\b/u.test(
+      cleaned,
+    )
+  ) {
+    return true;
+  }
+  return (
+    /\b(?:open|khulo|kholo|chalao|launch|search|play)\b[^.]{0,60}\b(?:na|nah)\s*$/u.test(
+      cleaned,
+    ) ||
+    /(?:open|khulo|kholo|chalao|launch|search|play|খোলো|খুলো|চালাও|বাজাও|খোঁজো|খুঁজো)\s*(?:না|na|nah)\b/u.test(
+      cleaned,
+    ) || /(?:না|নয়|na|nah)\s*(?:open|খোলো|খুলো|চালাও)/u.test(cleaned)
+  );
+}
+
+function youtubeQuery(original: string): string {
+  return original
+    .split(/[^\p{L}\p{N}]+/gu)
+    .filter((word) => word && !YOUTUBE_FILLER.has(word.toLowerCase()))
+    .join(" ")
+    .trim();
+}
+
+function parseWhatsApp(original: string, cleaned: string): LocalCommand | null {
+  // English: "send <message> to <contact> on whatsapp"
+  const english = original.match(
+    /send\s+(.+?)\s+to\s+(.+?)(?:\s+on\s+whatsapp)?\s*$/iu,
+  );
+  if (english && cleaned.includes("whatsapp")) {
+    const message = english[1]?.trim() ?? "";
+    const contact = english[2]?.trim() ?? "";
+    if (contact && message && contact.length <= 80 && message.length <= 2000) {
+      return {
+        action: { type: "whatsapp_message", contact, message, confirm: true },
+        confirmation: `Sending a WhatsApp message to ${contact} now.`,
+        label: `WhatsApp → ${contact}`,
+      };
+    }
+  }
+  // Banglish: "whatsapp e <contact> ke <message> dao/pathao"
+  const banglish = original.match(
+    /whats?app\b.*?\b([A-Za-z\u0980-\u09FF][\w .-]{0,60}?)\s+(?:ke|কে)\s+(.+?)(?:\s+(?:dao|pathao|send|পাঠাও|পাঠিয়ে\s+দাও))?\s*$/iu,
+  );
+  if (banglish) {
+    let contact = (banglish[1] ?? "").replace(/^[,.\s]+|[,.\s]+$/g, "");
+    let previous = "";
+    while (contact !== previous) {
+      previous = contact;
+      contact = contact.replace(/^(open|kore|koro|kor|e|te)\s+/iu, "").trim();
+    }
+    const message = (banglish[2] ?? "").trim();
+    if (
+      contact &&
+      message &&
+      contact.length <= 80 &&
+      message.length <= 2000 &&
+      !YOUTUBE_FILLER.has(contact.toLowerCase())
+    ) {
+      return {
+        action: { type: "whatsapp_message", contact, message, confirm: true },
+        confirmation: `Sending a WhatsApp message to ${contact} now.`,
+        label: `WhatsApp → ${contact}`,
+      };
+    }
+  }
+  return null;
+}
+
+function parseYouTube(original: string, cleaned: string): LocalCommand | null {
+  if (!cleaned.includes("youtube") && !cleaned.includes("ইউটিউব")) return null;
+  const wantsSearch =
+    /search|play|chalao|bajao|খুঁজ|খোঁজ|চালা|বাজা|song|গান/u.test(cleaned);
+  const wantsOpen =
+    new RegExp(`(?:^|\\s)(?:${OPEN_VERBS})(?=\\s|$)`, "u").test(cleaned) ||
+    cleaned === "youtube" ||
+    cleaned === "ইউটিউব";
+  if (!wantsSearch && !wantsOpen) return null;
+  if (wantsSearch) {
+    const query = youtubeQuery(original);
+    if (query) {
+      return {
+        action: { type: "youtube_search", query: query.slice(0, 200) },
+        confirmation: isBangla(original)
+          ? `ইউটিউবে "${query}" খুঁজছি।`
+          : `Searching YouTube for "${query}" on your PC.`,
+        label: `YouTube search: ${query}`,
+      };
+    }
+  }
+  return {
+    action: { type: "open_url", url: SITE_URLS.youtube as string },
+    confirmation: isBangla(original) ? "YouTube খুলছি।" : "Opening YouTube on your PC.",
+    label: "Open YouTube",
+  };
+}
+
+function parseOpen(original: string, cleaned: string): LocalCommand | null {
+  const domain = cleaned.match(
+    new RegExp(
+      `(?:^|\\s)(?:${OPEN_VERBS})${FILLER}\\s+([a-z0-9-]+\\.(?:com|org|io|net|dev))(?=\\s|$)`,
+      "u",
+    ),
+  );
+  if (domain?.[1]) {
+    return {
+      action: { type: "open_url", url: `https://${domain[1]}` },
+      confirmation: `Opening ${domain[1]} on your PC.`,
+      label: `Open ${domain[1]}`,
+    };
+  }
+  const aliases = [...Object.keys(SITE_URLS), ...Object.keys(APP_ALIASES)]
+    .sort((a, b) => b.length - a.length)
+    .map((alias) => alias.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    .join("|");
+  const match =
+    cleaned.match(
+      new RegExp(
+        `(?:^|\\s)(?:${OPEN_VERBS})${FILLER}\\s+(${aliases})(?=\\s|$)`,
+        "u",
+      ),
+    ) ??
+    cleaned.match(
+      new RegExp(`\\b(${aliases})\\s+(?:${OPEN_VERBS})(?=\\s|$)`, "u"),
+    ) ??
+    cleaned.match(new RegExp(`^(${aliases})$`, "u"));
+  if (!match?.[1]) return null;
+  const spoken = match[1];
+  const site = SITE_URLS[spoken];
+  if (site) {
+    return {
+      action: { type: "open_url", url: site },
+      confirmation: isBangla(original)
+        ? `${spoken} খুলছি।`
+        : `Opening ${spoken} on your PC.`,
+      label: `Open ${spoken}`,
+    };
+  }
+  const app = APP_ALIASES[spoken];
+  if (!app) return null;
+  return {
+    action: { type: "open_app", name: app },
+    confirmation: isBangla(original)
+      ? `${spoken} খুলছি।`
+      : `Opening ${spoken} on your PC.`,
+    label: `Open ${spoken}`,
+  };
+}
+
+/**
+ * Parse a spoken/typed PC command into a local bridge action.
+ * Returns null for informational, negated, ambiguous, or unsupported text.
+ */
+export function parseLocalCommand(input: string): LocalCommand | null {
+  const original = (input ?? "").trim();
+  if (!original || original.length > 500) return null;
+  const cleaned = clean(original);
+  if (!cleaned || isInformational(cleaned) || isNegated(cleaned)) return null;
+  const whatsapp = parseWhatsApp(original, cleaned);
+  if (whatsapp) return whatsapp;
+  const youtube = parseYouTube(original, cleaned);
+  if (youtube) return youtube;
+  return parseOpen(original, cleaned);
+}
+
+function readBridgeSecret(): string {
+  if (typeof window === "undefined") return "";
+  try {
+    return window.localStorage.getItem(LOCAL_BRIDGE_SECRET_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function bridgeHeaders(json = false): Record<string, string> {
+  const headers: Record<string, string> = { Accept: "application/json" };
+  if (json) headers["Content-Type"] = "application/json";
+  const secret = readBridgeSecret();
+  if (secret) headers["X-Nexora-Bridge-Secret"] = secret;
+  return headers;
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal, cache: "no-store" });
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+/**
+ * Probe the bridge once (300ms budget) and cache the answer briefly.
+ * Connection-refused (agent off / phone) resolves to null immediately.
+ */
+export async function probeLocalBridge(
+  timeoutMs = 300,
+  force = false,
+): Promise<BridgeHealth | null> {
+  if (typeof window === "undefined") return null;
+  const now = Date.now();
+  if (!force && healthCache && now - healthCache.at < 8_000) {
+    return healthCache.value;
+  }
+  let value: BridgeHealth | null = null;
+  try {
+    const response = await fetchWithTimeout(
+      `${LOCAL_BRIDGE_URL}/health`,
+      { method: "GET", headers: { Accept: "application/json" }, mode: "cors" },
+      timeoutMs,
+    );
+    if (response.ok) {
+      const payload = (await response.json()) as Partial<BridgeHealth>;
+      if (payload && payload.ok === true) {
+        value = {
+          ok: true,
+          device: typeof payload.device === "string" ? payload.device : "NEXORA PC",
+          version: typeof payload.version === "string" ? payload.version : undefined,
+          tts: payload.tts === true,
+          capabilities: Array.isArray(payload.capabilities)
+            ? payload.capabilities.filter((item): item is string => typeof item === "string")
+            : undefined,
+        };
+      }
+    }
+  } catch {
+    value = null;
+  }
+  healthCache = { at: Date.now(), value };
+  return value;
+}
+
+function actionArgs(action: LocalCommandAction): Record<string, unknown> {
+  switch (action.type) {
+    case "open_app":
+      return { name: action.name };
+    case "open_url":
+      return { url: action.url };
+    case "youtube_search":
+      return { query: action.query };
+    case "whatsapp_message":
+      return { contact: action.contact, message: action.message };
+  }
+}
+
+/** Execute one safe action through the loopback bridge (never throws). */
+export async function executeLocalAction(
+  action: LocalCommandAction,
+  timeoutMs = 2_500,
+): Promise<BridgeExecution> {
+  if (typeof window === "undefined") {
+    return { ok: false, ms: 0, result: null, error: "Not a browser" };
+  }
+  const started = typeof performance !== "undefined" ? performance.now() : Date.now();
+  try {
+    const response = await fetchWithTimeout(
+      `${LOCAL_BRIDGE_URL}/execute`,
+      {
+        method: "POST",
+        headers: bridgeHeaders(true),
+        mode: "cors",
+        body: JSON.stringify({
+          action: action.type,
+          args: actionArgs(action),
+          ...(action.type === "whatsapp_message" ? { confirm: true } : {}),
+        }),
+      },
+      timeoutMs,
+    );
+    const payload = (await response.json().catch(() => null)) as
+      | { ok?: unknown; result?: unknown; error?: { message?: unknown } }
+      | null;
+    const elapsed =
+      (typeof performance !== "undefined" ? performance.now() : Date.now()) - started;
+    const ok = response.ok && payload?.ok === true;
+    return {
+      ok,
+      ms: Math.max(0, Math.round(elapsed)),
+      result:
+        payload?.result && typeof payload.result === "object"
+          ? (payload.result as Record<string, unknown>)
+          : null,
+      error: ok
+        ? null
+        : typeof payload?.error?.message === "string"
+          ? payload.error.message
+          : `Bridge HTTP ${response.status}`,
+    };
+  } catch (caught) {
+    const elapsed =
+      (typeof performance !== "undefined" ? performance.now() : Date.now()) - started;
+    return {
+      ok: false,
+      ms: Math.max(0, Math.round(elapsed)),
+      result: null,
+      error: caught instanceof Error ? caught.message : "Bridge unreachable",
+    };
+  }
+}
+
+/**
+ * Fetch Edge Neural audio from the local agent (`/tts`). Returns null when the
+ * bridge is unreachable, edge-tts is missing, or the response is not audio, so
+ * the caller can fall back to cloud TTS.
+ */
+export async function fetchLocalSpeech(
+  text: string,
+  language: "bn-BD" | "en-US",
+  gender: "female" | "male",
+  timeoutMs = 8_000,
+): Promise<Blob | null> {
+  if (typeof window === "undefined") return null;
+  const cleanText = text.trim().slice(0, 4000);
+  if (!cleanText) return null;
+  try {
+    const response = await fetchWithTimeout(
+      `${LOCAL_BRIDGE_URL}/tts`,
+      {
+        method: "POST",
+        headers: bridgeHeaders(true),
+        mode: "cors",
+        body: JSON.stringify({ text: cleanText, language, gender }),
+      },
+      timeoutMs,
+    );
+    if (!response.ok) return null;
+    const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
+    if (!contentType.includes("audio") && !contentType.includes("mpeg")) return null;
+    const blob = await response.blob();
+    return blob.size > 0 ? blob : null;
+  } catch {
+    return null;
+  }
+}

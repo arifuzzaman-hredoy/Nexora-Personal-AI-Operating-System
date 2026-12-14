@@ -1,8 +1,10 @@
 # NEXORA Windows Local Agent
 
 Lightweight executor that lets NEXORA act on the owner's Windows machine.
-Runs as a plain Python process (stdlib only, Python 3.10+), makes **outbound**
-HTTPS calls only, and never opens an inbound port.
+Runs as a plain Python process, makes **outbound** HTTPS calls for the cloud
+task queue, and exposes a **loopback-only** bridge on `127.0.0.1:8765` for the
+owner's own desktop browser (safe PC actions + Edge Neural TTS). No other
+inbound port is opened.
 
 ## Setup (owner, once)
 
@@ -13,7 +15,9 @@ HTTPS calls only, and never opens an inbound port.
    fill in the token, device id and the folders the agent may touch
    (`allowed_roots`). `agent_config.json` is gitignored.
 3. Install the browser-automation dependency (free, pure Python):
-   `py -3 -m pip install websocket-client`
+   `py -3 -m pip install websocket-client edge-tts` (`edge-tts` powers local
+   Edge Neural speech; without it the bridge advertises `tts: false` and the web
+   falls back to cloud TTS).
 4. Start it:
 
    ```powershell
@@ -23,6 +27,40 @@ HTTPS calls only, and never opens an inbound port.
    Use `--once` for a single poll cycle, `--log <file>` to append output to a
    log file, `--interval` to change the idle poll interval. Only one instance
    can run per install (OS lock file `agent.lock`); a second exits with code 3.
+
+## Localhost bridge (`127.0.0.1:8765`)
+
+The paired agent hosts a thread-safe loopback server so the owner's desktop
+browser can execute four safe actions and Edge Neural TTS without a
+Vercel → Render → Neon round-trip:
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /health` | `{ ok, device, version, tts, capabilities }` |
+| `POST /execute` | `open_app`, `open_url`, `youtube_search`, `whatsapp_message` |
+| `POST /tts` | streamed MP3 (`bn-BD-NabanitaNeural`/`PradeepNeural`, `en-US-AriaNeural`/`GuyNeural`) |
+
+Guardrails:
+
+- Binds to `127.0.0.1` only; rejects non-loopback `Host` headers (DNS
+  rebinding) and any `Origin` other than `https://nexora.oxytumzone.com` or
+  `http://localhost:3000`.
+- Filesystem, terminal, raw-input, screen and every L4/L5 capability are not
+  reachable through the bridge. WhatsApp sends require `confirm: true`.
+- Slow native work (WhatsApp focus/type/send, Store-app launch) runs in a
+  worker thread; the HTTP response returns immediately.
+- Optional shared secret: set `"bridge_secret"` in `agent_config.json`, then
+  once in the web console run
+  `localStorage.setItem("nexora-bridge-secret", "<the same value>")`.
+  Requests without the matching `X-Nexora-Bridge-Secret` are rejected.
+- `bridge_enabled` defaults to `true`; set it to `false` to keep the cloud-only
+  path. `bridge_port` defaults to `8765`.
+
+Repo root has a one-click launcher for all three processes:
+
+```powershell
+pwsh -File .\start_nexora_local.ps1
+```
 
 ## Browser automation (Mission 17)
 

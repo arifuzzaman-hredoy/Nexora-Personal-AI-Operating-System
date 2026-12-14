@@ -9,6 +9,11 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { API_URL, ApiRequestError, apiFetch } from "@/lib/api";
 import { getCsrfToken, mutate } from "@/lib/client";
+import {
+  executeLocalAction,
+  parseLocalCommand,
+  probeLocalBridge,
+} from "@/lib/local-bridge";
 import type { VoiceState } from "@/lib/voice";
 import type {
   ChatCitation,
@@ -256,6 +261,39 @@ export function ChatWorkspace({
     runIdRef.current = null;
 
     try {
+      // Sub-second desktop path: when the paired local agent is reachable,
+      // safe PC commands execute on this machine immediately and speak a crisp
+      // confirmation — no Vercel/Render/Neon round-trip. Phones and offline
+      // agents fall through to the normal cloud stream unchanged.
+      const localCommand = parseLocalCommand(text);
+      if (localCommand) {
+        const bridge = await probeLocalBridge(300);
+        if (bridge?.ok) {
+          const local = await executeLocalAction(localCommand.action);
+          if (local.ok) {
+            const reply = localCommand.confirmation;
+            setMessages((prev) =>
+              prev.map((message) =>
+                message.id === assistantId
+                  ? {
+                      ...message,
+                      content: reply,
+                      pending: false,
+                      model_id: "local-bridge",
+                    }
+                  : message,
+              ),
+            );
+            setLastReply(reply);
+            setNotice(
+              `Executed locally on ${bridge.device} in ${local.ms}ms — no cloud round-trip.`,
+            );
+            return;
+          }
+          setNotice("Local PC bridge refused that action — using cloud routing.");
+        }
+      }
+
       const csrf = await getCsrfToken();
       const response = await fetch(`${API_URL}/api/v1/chat/stream`, {
         method: "POST",

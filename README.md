@@ -112,6 +112,13 @@ npm run dev            # http://localhost:3000
 Open `http://localhost:3000` and create the owner account on first run. Secrets live in
 `.env` (copy `.env.example`); the app refuses to start with a missing or short master key.
 
+**One-click desktop:** `pwsh -File .\start_nexora_local.ps1` starts the API, the web app,
+and the paired Windows agent with its loopback bridge (`127.0.0.1:8765`). With the agent
+live, `/jarvis` and `/chat` execute safe PC commands and Edge Neural TTS on this machine
+(no Vercel/Render/Neon hop) and fall back to the cloud automatically when it is off.
+Use `-NoBrowser` to skip opening Jarvis and `-SkipAgent` for cloud-only. Bridge
+allowlist/secret details: `apps/local-agent/README.md`.
+
 **AI providers:** with no key configured, chat runs on the deterministic offline provider
 (available outside production). Add a real key under **Settings → AI** (encrypted at rest)
 to use OpenAI, Anthropic, or any OpenAI-compatible endpoint. See `docs/COST_MODEL.md` for

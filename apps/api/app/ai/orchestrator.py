@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import re
 import time
 import uuid
 from collections.abc import AsyncIterator
@@ -35,6 +36,7 @@ from app.ai.planning import (
     Plan,
     PlanRejected,
     PlanStep,
+    fast_answer_messages,
     parse_plan,
     planner_messages,
     synthesis_messages,
@@ -72,6 +74,25 @@ logger = get_logger("nexora.ai.orchestrator")
 # Hard cap for memory retrieval per turn (typical pooled latency <150ms);
 # on timeout the turn proceeds with conversation context alone.
 _MEMORY_BUDGET_SECONDS = 0.4
+# The one-pass Jarvis lane gets a tighter budget and only the top-3 matches.
+_FAST_MEMORY_BUDGET_SECONDS = 0.15
+_FAST_MEMORY_RESULTS = 3
+# Explicit owner-data/tool lookups keep the full planner so read tools still
+# run (calendar, tasks, email, files, messages, devices, workflows, money).
+# Everything else — general Q&A, programming help, personal recall, voice
+# chat — answers on the one-pass lane.
+_TOOL_QUERY_RE = re.compile(
+    r"\b(calendar|schedule|agenda|task|tasks|todo|to-do|reminder|reminders|"
+    r"email|emails|inbox|unread|attachment|file|files|folder|folders|"
+    r"directory|download|downloads|document|documents|message|messages|"
+    r"whatsapp|telegram|notification|notifications|device|devices|"
+    r"workflow|workflows|automation|automations|budget|expense|expenses|"
+    r"transaction|transactions|invoice|subscription|subscriptions|"
+    r"preference|preferences|setting|settings|profile|theme|timezone)\b"
+    r"|ক্যালেন্ডার|টাস্ক|ইমেইল|ফাইল|ফোল্ডার|মেসেজ|হোয়াটসঅ্যাপ"
+    r"|কাজের\s+তালিকা|রিমাইন্ডার|সেটিংস|প্রোফাইল",
+    re.IGNORECASE,
+)
 
 
 class BudgetExceeded(Exception):
@@ -104,6 +125,23 @@ def _jsonable(value: Any) -> Any:
 
 def _event(kind: str, data: dict[str, Any]) -> dict[str, Any]:
     return {"event": kind, "data": {key: _jsonable(value) for key, value in data.items()}}
+
+
+def wants_fast_lane(message: str, *, forced_plan: Plan | None = None) -> bool:
+    """True when a turn can skip planner → JSON → validator → synthesizer.
+
+    Conversational Q&A and voice turns (no mutating action intent, no explicit
+    owner-data/tool lookup, no deterministic PC command) answer in one streamed
+    provider call. Tool lookups and mutating requests keep the full planner
+    pipeline.
+    """
+    if forced_plan is not None:
+        return False
+    if detect_fast_path(message) is not None:
+        return False
+    if _TOOL_QUERY_RE.search(message):
+        return False
+    return not has_action_intent(message)
 
 
 def _history_summary(omitted: list[dict[str, str]]) -> str:
@@ -206,18 +244,22 @@ class Orchestrator:
             raise ProviderNotConfiguredError("No AI provider is configured")
         return self._registry
 
-    async def _memory_context(self, *, user_message: str) -> str | None:
+    async def _memory_context(self, *, user_message: str, compact: bool = False) -> str | None:
         """Retrieve owner-scoped long-term memory for context assembly.
 
-        Combines the SOUL preset, top semantic+keyword matches, and the most
-        recent confirmed memories (ongoing-work timeline) into one bounded
+        Combines the SOUL preset, top semantic+keyword matches, and (on the
+        full lane) the most recent confirmed memories into one bounded
         context block. Read-only by design and never authorizing. Retrieval
-        runs under a hard time budget (typical pooled latency is well under
-        150ms) and degrades to ``None`` on timeout/failure so the run can
-        proceed on conversation context alone. Retrieved content is
-        untrusted: prompts mark it as context, not instruction.
+        runs under a hard time budget (150ms compact / 400ms full; typical
+        pooled latency is well under that) and degrades to ``None`` on
+        timeout/failure so the run can proceed on conversation context
+        alone. Retrieved content is untrusted: prompts mark it as context,
+        not instruction.
         """
         started = time.perf_counter()
+        timeout = (
+            _FAST_MEMORY_BUDGET_SECONDS if compact else _MEMORY_BUDGET_SECONDS
+        )
 
         async def _retrieve() -> str | None:
             from sqlalchemy import select
@@ -242,30 +284,33 @@ class Orchestrator:
                 provider=provider,
                 settings=self.settings,
             )
+            if compact:
+                results = results[:_FAST_MEMORY_RESULTS]
             if results:
                 parts.append(render_context(results))
-            recent = list(
-                (
-                    await self.db.scalars(
-                        select(MemoryItem)
-                        .where(
-                            MemoryItem.user_id == self.user.id,
-                            MemoryItem.status == "active",
-                            MemoryItem.verification_status == "confirmed",
-                            MemoryItem.sensitivity != "sensitive",
+            if not compact:
+                recent = list(
+                    (
+                        await self.db.scalars(
+                            select(MemoryItem)
+                            .where(
+                                MemoryItem.user_id == self.user.id,
+                                MemoryItem.status == "active",
+                                MemoryItem.verification_status == "confirmed",
+                                MemoryItem.sensitivity != "sensitive",
+                            )
+                            .order_by(MemoryItem.created_at.desc())
+                            .limit(5)
                         )
-                        .order_by(MemoryItem.created_at.desc())
-                        .limit(5)
-                    )
-                ).all()
-            )
-            if recent:
-                lines = [
-                    f"- ({item.category}) "
-                    f"{(item.content_redacted or item.content)[:200]}"
-                    for item in recent
-                ]
-                parts.append("Recent confirmed memories:\n" + "\n".join(lines))
+                    ).all()
+                )
+                if recent:
+                    lines = [
+                        f"- ({item.category}) "
+                        f"{(item.content_redacted or item.content)[:200]}"
+                        for item in recent
+                    ]
+                    parts.append("Recent confirmed memories:\n" + "\n".join(lines))
             rendered = "\n\n".join(part for part in parts if part)
             budget_chars = max(1, self.settings.memory_token_budget * 4)
             if len(rendered) > budget_chars:
@@ -273,7 +318,7 @@ class Orchestrator:
             return rendered or None
 
         try:
-            return await asyncio.wait_for(_retrieve(), timeout=_MEMORY_BUDGET_SECONDS)
+            return await asyncio.wait_for(_retrieve(), timeout=timeout)
         except TimeoutError:
             logger.warning("memory_retrieval_timeout")
             with contextlib.suppress(Exception):
@@ -286,6 +331,7 @@ class Orchestrator:
             logger.info(
                 "memory_retrieval_ms",
                 duration_ms=int((time.perf_counter() - started) * 1000),
+                compact=compact,
             )
 
     async def _role_chain(self, role: str) -> list[str]:
@@ -706,15 +752,23 @@ class Orchestrator:
         context = self._context_history(history)
         source = classify_intelligence(user_message)
         detected_domains = detect_domains(user_message)
+        action_intent = has_action_intent(user_message)
+        # One-pass Jarvis lane: conversational Q&A and voice turns with no
+        # action intent and no explicit tool lookup skip the planner → JSON →
+        # validator round-trip entirely. Tool/data queries and mutating requests
+        # keep the full planner + approval pipeline.
+        fast_lane = wants_fast_lane(user_message, forced_plan=forced_plan)
         # Memory (SOUL + semantic recall + recent timeline) is retrieved for
         # EVERY turn under a tight budget; tool PLANNING stays gated to
         # personal/action turns so general questions stay fast.
         personal_context = (
             source.source == "personal"
             or bool(detected_domains)
-            or has_action_intent(user_message)
+            or action_intent
         )
-        memory_context = await self._memory_context(user_message=user_message)
+        memory_context = await self._memory_context(
+            user_message=user_message, compact=fast_lane
+        )
         domain_hint = (
             f"\nDetected domains (hints only; permissions + approvals unchanged): "
             f"{', '.join(detected_domains)}"
@@ -723,10 +777,10 @@ class Orchestrator:
         )
         routes = registry.route(
             self._requested_model,
-            self.settings.ai_default_tier,
-            preferred=await self._role_chain("orchestrator"),
-            needs_tools=True,
-            needs_json=True,
+            "fast" if fast_lane else self.settings.ai_default_tier,
+            preferred=None if fast_lane else await self._role_chain("orchestrator"),
+            needs_tools=not fast_lane,
+            needs_json=not fast_lane,
         )
         if not routes:
             if self.settings.ai_free_only:
@@ -743,6 +797,10 @@ class Orchestrator:
             # planner entirely; the normal approval-proposal flow below
             # still applies unchanged.
             plan = forced_plan
+        elif fast_lane:
+            # One-pass lane: no planner call, no JSON schema validation, and
+            # therefore no PLAN_INVALID path. Synthesis below answers directly.
+            plan = Plan(intent="chat", packs=[], steps=[])
         elif personal_context:
             plan_request = CompletionRequest(
                 model=primary.model.model_id,
@@ -850,7 +908,12 @@ class Orchestrator:
             run=run,
             kind="plan",
             status="ok",
-            output={"intent": plan.intent, "packs": plan.packs, "steps": len(plan.steps)},
+            output={
+                "intent": plan.intent,
+                "packs": plan.packs,
+                "steps": len(plan.steps),
+                "lane": "fast" if fast_lane else "full",
+            },
             duration_ms=plan_duration_ms,
         )
         logger.info("plan_ms", duration_ms=plan_duration_ms)
@@ -864,6 +927,7 @@ class Orchestrator:
                 "intent": plan.intent,
                 "packs": plan.packs,
                 "steps": len(plan.steps),
+                "lane": "fast" if fast_lane else "full",
             },
         )
 
@@ -1014,23 +1078,32 @@ class Orchestrator:
 
         # ---- synthesis ---------------------------------------------------
         yield _event("synthesis_started", {"proposals": len(proposals)})
-        messages = synthesis_messages(
-            history=context,
-            user_message=user_message,
-            plan=plan,
-            tool_results=tool_results,
-            proposals=proposals,
-            warning_note=(
-                "Autonomy is paused; mutating steps were not proposed."
-                if ctx.autonomy_paused
-                else None
-            ),
-            memory_context=memory_context,
-        )
+        if fast_lane:
+            messages = fast_answer_messages(
+                history=context,
+                user_message=user_message,
+                memory_context=memory_context,
+            )
+        else:
+            messages = synthesis_messages(
+                history=context,
+                user_message=user_message,
+                plan=plan,
+                tool_results=tool_results,
+                proposals=proposals,
+                warning_note=(
+                    "Autonomy is paused; mutating steps were not proposed."
+                    if ctx.autonomy_paused
+                    else None
+                ),
+                memory_context=memory_context,
+            )
         synthesis_routes = registry.route(
-            run.model_id or self._requested_model,
-            self.settings.ai_default_tier,
-            preferred=await self._role_chain("orchestrator"),
+            self._requested_model
+            if fast_lane
+            else (run.model_id or self._requested_model),
+            "fast" if fast_lane else self.settings.ai_default_tier,
+            preferred=None if fast_lane else await self._role_chain("orchestrator"),
         )
         request = synthesis_routes[0]
         build = lambda model: CompletionRequest(  # noqa: E731

@@ -496,3 +496,275 @@ def test_whatsapp_message_flow_types_contact_and_sends(monkeypatch) -> None:
 
     with pytest.raises(ValueError):
         agent.whatsapp_message("", "hi")
+
+
+# ---- Localhost bridge (127.0.0.1:8765) ------------------------------------
+import http.client  # noqa: E402
+import json  # noqa: E402
+import threading  # noqa: E402
+import urllib.error  # noqa: E402
+import urllib.request  # noqa: E402
+
+BRIDGE_ORIGIN = "https://nexora.oxytumzone.com"
+
+
+def _request(base, method, path, body=None, headers=None):
+    data = json.dumps(body).encode() if body is not None else None
+    request = urllib.request.Request(  # noqa: S310 - loopback test URL
+        base + path, data=data, method=method, headers=headers or {}
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:  # noqa: S310
+            return response.status, dict(response.headers), response.read()
+    except urllib.error.HTTPError as exc:
+        return exc.code, dict(exc.headers), exc.read()
+
+
+@pytest.fixture()
+def bridge(monkeypatch):
+    agent = _load()
+
+    def unexpected(*_args, **_kwargs):
+        raise AssertionError("unexpected native action")
+
+    monkeypatch.setattr(agent, "browser_open", unexpected)
+    monkeypatch.setattr(agent, "app_open", unexpected)
+    monkeypatch.setattr(agent, "_open_whatsapp", unexpected)
+    monkeypatch.setattr(agent, "whatsapp_message", unexpected)
+    server = agent.start_bridge(
+        {"allowed_roots": [], "device_name": "NEXORA PC"},
+        port=0,
+        tts_available=False,
+    )
+    base = f"http://127.0.0.1:{server.server_port}"
+    yield agent, server, base
+    server.shutdown()
+    server.server_close()
+
+
+def test_bridge_health_is_loopback_and_cors_is_strict(bridge) -> None:
+    _agent, _server, base = bridge
+    status, _headers, body = _request(base, "GET", "/health")
+    payload = json.loads(body)
+    assert status == 200
+    assert payload["ok"] is True
+    assert payload["device"] == "NEXORA PC"
+    assert payload["tts"] is False
+    assert set(payload["capabilities"]) == {
+        "open_app",
+        "open_url",
+        "youtube_search",
+        "whatsapp_message",
+    }
+
+    status, headers, _ = _request(
+        base,
+        "OPTIONS",
+        "/execute",
+        headers={"Origin": BRIDGE_ORIGIN, "Access-Control-Request-Method": "POST"},
+    )
+    assert status == 204
+    assert headers["Access-Control-Allow-Origin"] == BRIDGE_ORIGIN
+    assert headers["Access-Control-Allow-Private-Network"] == "true"
+
+    status, headers, _ = _request(
+        base, "OPTIONS", "/execute", headers={"Origin": "https://evil.example"}
+    )
+    assert status == 403
+    assert "Access-Control-Allow-Origin" not in headers
+
+    # POSTs from a non-allowlisted origin are refused even with valid JSON.
+    status, _, _ = _request(
+        base,
+        "POST",
+        "/execute",
+        {"action": "open_url", "args": {"url": "https://example.com"}},
+        {"Origin": "https://evil.example", "Content-Type": "application/json"},
+    )
+    assert status == 403
+
+
+def test_bridge_rejects_dns_rebinding_host_header(bridge) -> None:
+    _agent, server, _base = bridge
+    connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+    connection.putrequest("GET", "/health", skip_host=True)
+    connection.putheader("Host", "attacker.example")
+    connection.endheaders()
+    response = connection.getresponse()
+    assert response.status == 403
+    connection.close()
+
+
+def test_bridge_dispatches_safe_actions(monkeypatch, bridge) -> None:
+    agent, _server, base = bridge
+    opened: list[str] = []
+    monkeypatch.setattr(
+        agent,
+        "browser_open",
+        lambda url: opened.append(url) or {"url": url, "opened": True},
+    )
+    monkeypatch.setattr(
+        agent, "app_open", lambda name, extra=None: {"name": name, "opened": True}
+    )
+
+    status, _, body = _request(
+        base,
+        "POST",
+        "/execute",
+        {"action": "open_url", "args": {"url": "https://facebook.com"}},
+        {"Origin": BRIDGE_ORIGIN, "Content-Type": "application/json"},
+    )
+    assert status == 200
+    assert json.loads(body)["result"]["url"] == "https://facebook.com"
+    assert opened == ["https://facebook.com"]
+
+    status, _, _ = _request(
+        base,
+        "POST",
+        "/execute",
+        {"action": "youtube_search", "args": {"query": "lofi beats"}},
+        {"Origin": BRIDGE_ORIGIN, "Content-Type": "application/json"},
+    )
+    assert status == 200
+    assert opened[-1] == "https://www.youtube.com/results?search_query=lofi+beats"
+
+    status, _, body = _request(
+        base,
+        "POST",
+        "/execute",
+        {"action": "open_app", "args": {"name": "notepad"}},
+        {"Origin": BRIDGE_ORIGIN, "Content-Type": "application/json"},
+    )
+    assert status == 200
+    assert json.loads(body)["result"]["name"] == "notepad"
+
+
+def test_bridge_whatsapp_is_non_blocking(monkeypatch, bridge) -> None:
+    agent, _server, base = bridge
+    done = threading.Event()
+
+    def slow_send(contact: str, message: str) -> dict:
+        threading.Event().wait(0.4)
+        done.set()
+        return {"sent": True, "contact": contact, "message": message}
+
+    monkeypatch.setattr(agent, "whatsapp_message", slow_send)
+    status, _, body = _request(
+        base,
+        "POST",
+        "/execute",
+        {
+            "action": "whatsapp_message",
+            "args": {"contact": "Rahim", "message": "hello"},
+            "confirm": True,
+        },
+        {"Origin": BRIDGE_ORIGIN, "Content-Type": "application/json"},
+    )
+    payload = json.loads(body)
+    assert status == 202
+    assert payload["result"]["accepted"] is True
+    # The HTTP response must not wait for the ~0.4s native UI sequence.
+    assert payload["elapsed_ms"] < 250
+    assert done.wait(3.0) is True
+
+
+def test_bridge_blocks_l4_l5_and_unconfirmed_mutations(monkeypatch, bridge) -> None:
+    _agent, _server, base = bridge
+    headers = {"Origin": BRIDGE_ORIGIN, "Content-Type": "application/json"}
+    for action in ("fs.delete", "terminal.run", "input.type", "screen.capture"):
+        status, _, body = _request(
+            base, "POST", "/execute", {"action": action, "args": {}}, headers
+        )
+        assert status == 403, action
+        assert json.loads(body)["error"]["code"] == "ACTION_NOT_ALLOWED"
+
+    status, _, body = _request(
+        base,
+        "POST",
+        "/execute",
+        {"action": "whatsapp_message", "args": {"contact": "Rahim", "message": "hi"}},
+        headers,
+    )
+    assert status == 403
+    assert json.loads(body)["error"]["code"] == "PERMISSION_DENIED"
+
+
+def test_bridge_streams_local_edge_tts(monkeypatch, bridge) -> None:
+    agent, server, base = bridge
+    server.tts_available = True
+    seen: dict[str, str] = {}
+
+    def fake_chunks(text: str, voice: str):
+        seen.update({"text": text, "voice": voice})
+        yield b"ID3"
+        yield b"\x04\x00\x00\x00\x00\x00\x00"
+
+    monkeypatch.setattr(agent, "_bridge_tts_chunks", fake_chunks)
+    status, headers, body = _request(
+        base,
+        "POST",
+        "/tts",
+        {"text": "হ্যালো নেক্সোরা", "language": "bn-BD", "gender": "female"},
+        {"Origin": BRIDGE_ORIGIN, "Content-Type": "application/json"},
+    )
+    assert status == 200
+    assert headers["Content-Type"] == "audio/mpeg"
+    assert headers["X-Nexora-Voice"] == "bn-BD-NabanitaNeural"
+    assert body == b"ID3\x04\x00\x00\x00\x00\x00\x00"
+    assert seen == {"text": "হ্যালো নেক্সোরা", "voice": "bn-BD-NabanitaNeural"}
+
+    status, _, _ = _request(
+        base,
+        "POST",
+        "/tts",
+        {"text": "hi", "language": "fr-FR"},
+        {"Origin": BRIDGE_ORIGIN, "Content-Type": "application/json"},
+    )
+    assert status == 400
+
+
+def test_bridge_secret_handshake(monkeypatch) -> None:
+    agent = _load()
+    seen: list[str] = []
+    monkeypatch.setattr(
+        agent, "browser_open", lambda url: seen.append(url) or {"url": url}
+    )
+    server = agent.start_bridge(
+        {
+            "allowed_roots": [],
+            "device_name": "NEXORA PC",
+            "bridge_secret": "unit-test-secret",
+        },
+        port=0,
+        tts_available=False,
+    )
+    base = f"http://127.0.0.1:{server.server_port}"
+    headers = {"Origin": BRIDGE_ORIGIN, "Content-Type": "application/json"}
+    payload = {"action": "open_url", "args": {"url": "https://example.com"}}
+    try:
+        assert _request(base, "GET", "/health")[0] == 200
+        assert _request(base, "POST", "/execute", payload, headers)[0] == 401
+        assert (
+            _request(
+                base,
+                "POST",
+                "/execute",
+                payload,
+                {**headers, "X-Nexora-Bridge-Secret": "wrong"},
+            )[0]
+            == 401
+        )
+        assert (
+            _request(
+                base,
+                "POST",
+                "/execute",
+                payload,
+                {**headers, "X-Nexora-Bridge-Secret": "unit-test-secret"},
+            )[0]
+            == 200
+        )
+        assert seen == ["https://example.com"]
+    finally:
+        server.shutdown()
+        server.server_close()

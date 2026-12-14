@@ -13,6 +13,11 @@ import { Button } from "@/components/ui/button";
 import { API_URL, ApiRequestError, apiFetch } from "@/lib/api";
 import { getCsrfToken, mutate } from "@/lib/client";
 import {
+  executeLocalAction,
+  parseLocalCommand,
+  probeLocalBridge,
+} from "@/lib/local-bridge";
+import {
   JARVIS_CONTEXT_MODES,
   JARVIS_NODE_ORDER,
   JARVIS_TABS,
@@ -314,6 +319,41 @@ export function JarvisHud({
     let activeConversationId = conversationAtStart;
 
     try {
+      // Desktop fast lane: the paired agent executes safe PC commands on this
+      // machine in milliseconds. The crisp confirmation lands as a normal
+      // assistant reply so the voice loop speaks it and resumes listening.
+      const localCommand = parseLocalCommand(text);
+      if (localCommand) {
+        const bridge = await probeLocalBridge(300);
+        if (bridge?.ok) {
+          const local = await executeLocalAction(localCommand.action);
+          if (local.ok) {
+            setMessages((prev) =>
+              prev.map((message) =>
+                message.id === assistantId
+                  ? {
+                      ...message,
+                      content: localCommand.confirmation,
+                      pending: false,
+                      model_id: "local-bridge",
+                    }
+                  : message,
+              ),
+            );
+            setLastReply(localCommand.confirmation);
+            setNotice(
+              `Executed locally on ${bridge.device} in ${local.ms}ms — no cloud round-trip.`,
+            );
+            appendLog(
+              "system",
+              `LOCAL BRIDGE: ${localCommand.label} (${local.ms}ms)`,
+            );
+            return;
+          }
+          setNotice("Local PC bridge refused that action — using cloud routing.");
+        }
+      }
+
       const csrf = await getCsrfToken();
       const response = await fetch(`${API_URL}/api/v1/chat/stream`, {
         method: "POST",

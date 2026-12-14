@@ -113,7 +113,11 @@ test("streaming sentence splitter releases complete sentences only", async () =>
   assert.match(source, /normalizeForEcho/);
   // Auto engine prefers instant browser recognition/synthesis.
   assert.match(source, /engineRef\.current === "auto" && getRecognitionCtor\(\)/);
-  assert.match(source, /engineRef\.current === "server" && serverTtsRef\.current/);
+  // Local-first natural TTS: the paired bridge speaks before cloud TTS.
+  assert.match(source, /probeLocalBridge/);
+  assert.match(source, /fetchLocalSpeech/);
+  assert.match(source, /localBridgeRef\.current\?\.tts/);
+  assert.match(source, /const naturalFirst =/);
 });
 
 test("voice controls server-render without browser globals", async () => {

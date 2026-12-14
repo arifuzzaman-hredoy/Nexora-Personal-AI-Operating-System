@@ -2,9 +2,16 @@
 """NEXORA Windows Local Agent (Mission 15).
 
 A lightweight, capability-limited executor that runs on the owner's Windows
-machine. It never listens on a port: it makes outbound HTTPS requests to the
-NEXORA API, claims one authorized task at a time, re-validates it locally,
-executes it with native Windows facilities and reports a structured result.
+machine. It makes outbound HTTPS requests to the NEXORA API, claims one
+authorized task at a time, re-validates it locally, executes it with native
+Windows facilities and reports a structured result.
+
+It also hosts a loopback-only bridge (default 127.0.0.1:8765) so the owner's
+desktop browser can run four safe actions (open_app, open_url,
+youtube_search, whatsapp_message) and Edge Neural TTS directly, with no
+Vercel/Render/Neon round-trip. The bridge enforces a strict Origin allowlist,
+loopback Host validation, an optional shared secret, and refuses every
+filesystem/terminal/raw-input capability.
 
 Security posture (mirrors the server-side catalogue):
 * Paired device token only (stored in agent_config.json, never committed).
@@ -23,9 +30,11 @@ Run:  python nexora_agent.py --config agent_config.json --once
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import platform
+import queue
 import shlex
 import shutil
 import subprocess
@@ -36,10 +45,36 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import UTC, datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-AGENT_VERSION = "1.0.0"
+AGENT_VERSION = "1.1.0"
+
+# Localhost bridge: lets the NEXORA web app (desktop) execute safe PC actions
+# and Edge Neural TTS directly on this machine instead of paying the
+# Browser -> Vercel -> Render -> Neon -> PC round-trip. Bound to loopback
+# only, strict Origin allowlist, optional shared secret, and a hard action
+# allowlist that excludes every filesystem/terminal/input capability.
+BRIDGE_HOST = "127.0.0.1"
+BRIDGE_PORT = 8765
+BRIDGE_ALLOWED_ORIGINS = frozenset(
+    {"https://nexora.oxytumzone.com", "http://localhost:3000"}
+)
+BRIDGE_ACTIONS = frozenset(
+    {"open_app", "open_url", "youtube_search", "whatsapp_message"}
+)
+BRIDGE_MAX_BODY = 64 * 1024
+BRIDGE_TTS_VOICES: dict[str, dict[str, str]] = {
+    "bn-BD": {
+        "female": "bn-BD-NabanitaNeural",
+        "male": "bn-BD-PradeepNeural",
+    },
+    "en-US": {
+        "female": "en-US-AriaNeural",
+        "male": "en-US-GuyNeural",
+    },
+}
 
 # ---------------------------------------------------------------------------
 # Capability catalogue (mirrors apps/api/app/modules/computer/agent_policy.py)
@@ -1764,6 +1799,406 @@ def execute(capability: str, args: dict[str, Any], config: dict[str, Any]) -> di
 
 
 # ---------------------------------------------------------------------------
+# Localhost agent bridge (127.0.0.1:8765)
+#
+# This is the sub-second path for the owner's own desktop browser. It only
+# exposes four safe actions plus local Edge Neural TTS. Filesystem, terminal,
+# raw input and destructive capabilities are never reachable here; those keep
+# using the cloud task queue with its L4/L5 approvals.
+# ---------------------------------------------------------------------------
+
+_BRIDGE_EXECUTE_LOCK = threading.Lock()
+
+
+def _edge_tts_available() -> bool:
+    try:
+        return importlib.util.find_spec("edge_tts") is not None
+    except Exception:
+        return False
+
+
+def _bridge_run_later(label: str, fn: Any, *args: Any, **kwargs: Any) -> None:
+    """Run a slower native action (WhatsApp focus/type/send) off the request.
+
+    The HTTP response returns in <50ms; the action logs its own outcome. The
+    lock serialises UI-driving actions so two voice turns can never interleave
+    keystrokes in the same window.
+    """
+
+    def runner() -> None:
+        with _BRIDGE_EXECUTE_LOCK:
+            try:
+                result = fn(*args, **kwargs)
+                print(
+                    f"[{now_iso()}] bridge {label} done: "
+                    f"{clip(json.dumps(result, default=str), 300)}"
+                )
+            except Exception as exc:  # reported locally, never crashes the agent
+                print(f"[{now_iso()}] bridge {label} failed: {type(exc).__name__}: {exc}")
+
+    threading.Thread(target=runner, daemon=True, name=f"nexora-bridge-{label}").start()
+
+
+def _bridge_execute_action(
+    action: str,
+    args: dict[str, Any],
+    config: dict[str, Any],
+    *,
+    confirm: bool,
+) -> dict[str, Any]:
+    if action not in BRIDGE_ACTIONS:
+        raise PermissionError(f"Bridge action not allowed: {action}")
+    if action == "open_url":
+        return browser_open(str(args.get("url") or ""))
+    if action == "youtube_search":
+        return browser_open(youtube_search_url(str(args.get("query") or "")))
+    if action == "open_app":
+        name = str(args.get("name") or "")
+        if name.strip().lower() == "whatsapp":
+            # The desktop/Store/protocol chain can take a second; never block
+            # the voice turn on it.
+            _bridge_run_later("open_whatsapp", _open_whatsapp)
+            return {"accepted": True, "mode": "async", "opened": "whatsapp"}
+        return app_open(name, args.get("extra"))
+    # whatsapp_message: a mutating L2-style action. Require the explicit
+    # confirm flag the web client sends only after the owner's own command.
+    if not confirm:
+        raise PermissionError("WhatsApp messages require explicit confirmation")
+    contact = str(args.get("contact") or "").strip()
+    message = " ".join(str(args.get("message") or "").split())
+    if not contact or len(contact) > 80:
+        raise ValueError("contact must be 1..80 characters")
+    if not message or len(message) > 2000:
+        raise ValueError("message must be 1..2000 characters")
+    _bridge_run_later("whatsapp_message", whatsapp_message, contact, message)
+    return {"accepted": True, "mode": "async", "contact": contact}
+
+
+def _bridge_tts_chunks(text: str, voice: str) -> Any:
+    """Yield MP3 chunks from edge-tts as soon as they arrive.
+
+    edge-tts is async; a tiny producer thread bridges its event loop into a
+    bounded queue so the HTTP handler can stream the first audio chunk with
+    sub-second time-to-first-byte (zero Vercel/Render hop). One retry is made
+    only when the provider failed before emitting any audio.
+    """
+    import edge_tts  # imported lazily so the agent still starts without it
+
+    chunks: "queue.Queue[Any]" = queue.Queue(maxsize=32)
+
+    def producer() -> None:
+        import asyncio
+
+        emitted = False
+
+        async def run() -> None:
+            nonlocal emitted
+            budget = min(30.0, max(12.0, 8.0 + len(text) / 150.0))
+            async with asyncio.timeout(budget):
+                communicate = edge_tts.Communicate(text, voice, receive_timeout=20)
+                async for chunk in communicate.stream():
+                    if chunk.get("type") == "audio" and chunk.get("data"):
+                        emitted = True
+                        chunks.put(chunk["data"])
+
+        try:
+            for attempt in range(2):
+                try:
+                    asyncio.run(run())
+                    return
+                except Exception as exc:
+                    if emitted or attempt == 1:
+                        chunks.put(exc)
+                        return
+                    time.sleep(0.2)
+        finally:
+            chunks.put(None)
+
+    threading.Thread(target=producer, daemon=True, name="nexora-bridge-tts").start()
+    while True:
+        item = chunks.get(timeout=45)
+        if item is None:
+            return
+        if isinstance(item, Exception):
+            raise item
+        yield item
+
+
+class NexoraBridgeServer(ThreadingHTTPServer):
+    """Thread-safe loopback HTTP server carrying one paired agent's config."""
+
+    daemon_threads = True
+    # Never share the port: a second process must not be able to hijack the
+    # owner's bridge silently (SO_REUSEADDR on Windows permits that).
+    allow_reuse_address = False
+
+    def __init__(
+        self,
+        address: tuple[str, int],
+        *,
+        config: dict[str, Any],
+        device: str,
+        bridge_secret: str | None,
+        tts_available: bool,
+    ) -> None:
+        super().__init__(address, _BridgeHandler)
+        self.config = config
+        self.device = device
+        self.bridge_secret = bridge_secret
+        self.tts_available = tts_available
+        self.started_at = time.time()
+        self.thread: threading.Thread | None = None
+
+    def health(self) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "device": self.device,
+            "version": AGENT_VERSION,
+            "tts": self.tts_available,
+            "capabilities": sorted(BRIDGE_ACTIONS),
+            "uptime_s": round(time.time() - self.started_at, 3),
+        }
+
+
+class _BridgeHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "NexoraBridge/1.1"
+
+    @property
+    def bridge(self) -> NexoraBridgeServer:
+        return self.server  # type: ignore[return-value]
+
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        return  # keep the agent log free of per-request noise
+
+    # ---- security helpers -------------------------------------------------
+    def _origin(self) -> str:
+        return (self.headers.get("Origin") or "").strip()
+
+    def _host_ok(self) -> bool:
+        host = (self.headers.get("Host") or "").strip().lower()
+        port = self.bridge.server_port
+        # Anti-DNS-rebinding: only the loopback names this server actually
+        # listens on are accepted, never an attacker-controlled hostname.
+        return host in (f"127.0.0.1:{port}", f"localhost:{port}")
+
+    def _cors(self, origin: str) -> None:
+        if origin in BRIDGE_ALLOWED_ORIGINS:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header(
+                "Access-Control-Allow-Headers",
+                "Content-Type, X-Nexora-Bridge-Secret",
+            )
+            self.send_header("Access-Control-Max-Age", "600")
+            # Chrome Private Network Access preflight from an HTTPS page to
+            # loopback; without this header the fetch is blocked.
+            self.send_header("Access-Control-Allow-Private-Network", "true")
+            self.send_header("Vary", "Origin")
+
+    def _secret_ok(self) -> bool:
+        expected = self.bridge.bridge_secret
+        if not expected:
+            return True
+        return self.headers.get("X-Nexora-Bridge-Secret") == expected
+
+    def _json(self, status: int, payload: dict[str, Any]) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self._cors(self._origin())
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _error(self, status: int, code: str, message: str) -> None:
+        self._json(status, {"ok": False, "error": {"code": code, "message": message}})
+
+    # ---- HTTP verbs -------------------------------------------------------
+    def do_OPTIONS(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
+        if not self._host_ok():
+            self._error(403, "HOST_NOT_ALLOWED", "Invalid Host header")
+            return
+        if self._origin() not in BRIDGE_ALLOWED_ORIGINS:
+            self._error(403, "ORIGIN_NOT_ALLOWED", "Origin is not allowed")
+            return
+        self.send_response(204)
+        self._cors(self._origin())
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_GET(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
+        if not self._host_ok():
+            self._error(403, "HOST_NOT_ALLOWED", "Invalid Host header")
+            return
+        if self.path.split("?", 1)[0] == "/health":
+            self._json(200, self.bridge.health())
+            return
+        self._error(404, "NOT_FOUND", "Unknown bridge endpoint")
+
+    def do_POST(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
+        if not self._host_ok():
+            self._error(403, "HOST_NOT_ALLOWED", "Invalid Host header")
+            return
+        origin = self._origin()
+        if origin not in BRIDGE_ALLOWED_ORIGINS:
+            self._error(403, "ORIGIN_NOT_ALLOWED", "Origin is not allowed")
+            return
+        if not self._secret_ok():
+            self._error(401, "BAD_SECRET", "Bridge secret missing or invalid")
+            return
+        path = self.path.split("?", 1)[0]
+        if path not in ("/execute", "/tts"):
+            self._error(404, "NOT_FOUND", "Unknown bridge endpoint")
+            return
+        content_type = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if content_type != "application/json":
+            self._error(415, "UNSUPPORTED_MEDIA_TYPE", "Content-Type must be application/json")
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0:
+            self._error(411, "LENGTH_REQUIRED", "A JSON body is required")
+            return
+        if length > BRIDGE_MAX_BODY:
+            self._error(413, "BODY_TOO_LARGE", "Request body is too large")
+            return
+        try:
+            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            self._error(400, "BAD_JSON", "Malformed JSON body")
+            return
+        if not isinstance(payload, dict):
+            self._error(400, "BAD_JSON", "JSON body must be an object")
+            return
+        if path == "/execute":
+            self._handle_execute(payload)
+        else:
+            self._handle_tts(payload)
+
+    # ---- endpoints --------------------------------------------------------
+    def _handle_execute(self, payload: dict[str, Any]) -> None:
+        action = payload.get("action")
+        if not isinstance(action, str) or action not in BRIDGE_ACTIONS:
+            self._error(403, "ACTION_NOT_ALLOWED", "This bridge action is not allowed")
+            return
+        raw_args = payload.get("args")
+        args: dict[str, Any] = raw_args if isinstance(raw_args, dict) else {}
+        confirm = payload.get("confirm") is True
+        started = time.perf_counter()
+        try:
+            result = _bridge_execute_action(
+                action, args, self.bridge.config, confirm=confirm
+            )
+        except PermissionError as exc:
+            self._error(403, "PERMISSION_DENIED", str(exc))
+            return
+        except ValueError as exc:
+            self._error(400, "INVALID_ARGUMENTS", str(exc))
+            return
+        except Exception as exc:
+            self._error(502, "EXECUTION_FAILED", f"{type(exc).__name__}: {exc}")
+            return
+        elapsed = int((time.perf_counter() - started) * 1000)
+        status = 202 if result.get("accepted") else 200
+        self._json(
+            status,
+            {
+                "ok": True,
+                "device": self.bridge.device,
+                "action": action,
+                "result": result,
+                "elapsed_ms": elapsed,
+            },
+        )
+
+    def _handle_tts(self, payload: dict[str, Any]) -> None:
+        if not self.bridge.tts_available:
+            self._error(
+                503,
+                "TTS_UNAVAILABLE",
+                "edge-tts is not installed for this agent's Python",
+            )
+            return
+        text = str(payload.get("text") or "").strip()
+        if not text or len(text) > 4000:
+            self._error(400, "INVALID_TEXT", "text must be 1..4000 characters")
+            return
+        language = str(payload.get("language") or "en-US")
+        if language not in BRIDGE_TTS_VOICES:
+            self._error(400, "INVALID_LANGUAGE", "language must be bn-BD or en-US")
+            return
+        gender = str(payload.get("gender") or "female")
+        if gender not in ("female", "male"):
+            self._error(400, "INVALID_GENDER", "gender must be female or male")
+            return
+        voice = BRIDGE_TTS_VOICES[language][gender]
+        iterator = _bridge_tts_chunks(text, voice)
+        try:
+            first = next(iterator)
+        except StopIteration:
+            self._error(503, "TTS_UNAVAILABLE", "Edge TTS returned no audio")
+            return
+        except Exception as exc:
+            self._error(502, "TTS_FAILED", f"{type(exc).__name__}: {exc}")
+            return
+        # First audio chunk exists: stream immediately (chunked MP3).
+        try:
+            self.send_response(200)
+            self._cors(self._origin())
+            self.send_header("Content-Type", "audio/mpeg")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Nexora-Voice", voice)
+            self.end_headers()
+            chunk = first
+            while chunk is not None:
+                self.wfile.write(f"{len(chunk):X}\r\n".encode("ascii"))
+                self.wfile.write(chunk)
+                self.wfile.write(b"\r\n")
+                self.wfile.flush()
+                chunk = next(iterator, None)
+            self.wfile.write(b"0\r\n\r\n")
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            return
+        except Exception:
+            # Headers are already sent; closing the connection is the only
+            # honest signal left. The browser falls back to the cloud voice.
+            return
+
+
+def start_bridge(
+    config: dict[str, Any],
+    *,
+    host: str = BRIDGE_HOST,
+    port: int | None = None,
+    tts_available: bool | None = None,
+) -> NexoraBridgeServer:
+    """Start the loopback bridge in a daemon thread (port 0 = ephemeral)."""
+    bridge_port = BRIDGE_PORT if port is None else port
+    server = NexoraBridgeServer(
+        (host, bridge_port),
+        config=config,
+        device=str(config.get("device_name") or "NEXORA PC"),
+        bridge_secret=(str(config["bridge_secret"]) if config.get("bridge_secret") else None),
+        tts_available=_edge_tts_available() if tts_available is None else tts_available,
+    )
+    server.thread = threading.Thread(
+        target=server.serve_forever, daemon=True, name="nexora-bridge"
+    )
+    server.thread.start()
+    print(
+        f"[{now_iso()}] local bridge on http://{host}:{server.server_port} "
+        f"(tts={'on' if server.tts_available else 'off'})"
+    )
+    return server
+
+
+# ---------------------------------------------------------------------------
 # Cloud link
 # ---------------------------------------------------------------------------
 
@@ -1961,6 +2396,19 @@ def main() -> int:
     print(f"[{now_iso()}] NEXORA agent {AGENT_VERSION} -> {client.base}")
     heartbeat = HeartbeatThread(client)
     heartbeat.start()
+    bridge_server: NexoraBridgeServer | None = None
+    if not args.once and config.get("bridge_enabled", True):
+        try:
+            bridge_server = start_bridge(
+                config,
+                port=int(config.get("bridge_port") or BRIDGE_PORT),
+            )
+        except OSError as exc:
+            print(
+                f"[{now_iso()}] local bridge could not start on "
+                f"127.0.0.1:{config.get('bridge_port') or BRIDGE_PORT}: {exc}; "
+                "cloud PC control stays available."
+            )
     iterations = 0
     # Fast polling: idle 0.4s, burst 0.2s for a few cycles right after a task
     # so back-to-back queued commands execute almost instantly.
@@ -1997,6 +2445,12 @@ def main() -> int:
                 return 0
     finally:
         heartbeat.stop()
+        if bridge_server is not None:
+            try:
+                bridge_server.shutdown()
+                bridge_server.server_close()
+            except Exception:
+                pass
         try:
             browser_stop(config)
         except Exception:
