@@ -2171,6 +2171,21 @@ class _BridgeHandler(BaseHTTPRequestHandler):
             return
 
 
+def _warm_bridge_tts(voice: str) -> None:
+    """Synthesise one tiny phrase so DNS/TLS/library cost is paid at startup.
+
+    edge-tts opens a fresh websocket per request (~2.7s cold vs ~1s warm);
+    burning that at bridge start makes the owner's first spoken reply feel
+    immediate. The audio is discarded, and any failure is ignored because the
+    web client falls back to cloud TTS.
+    """
+    try:
+        for _chunk in _bridge_tts_chunks("Hi.", voice):
+            pass
+    except Exception:
+        pass
+
+
 def start_bridge(
     config: dict[str, Any],
     *,
@@ -2195,6 +2210,16 @@ def start_bridge(
         f"[{now_iso()}] local bridge on http://{host}:{server.server_port} "
         f"(tts={'on' if server.tts_available else 'off'})"
     )
+    if server.tts_available:
+        # A warm edge-tts socket turns the owner's first reply from a ~2.7s
+        # silence into ~1s of streaming. Audio is discarded; failures are
+        # silent because the web client falls back to cloud TTS anyway.
+        threading.Thread(
+            target=_warm_bridge_tts,
+            args=(BRIDGE_TTS_VOICES["en-US"]["female"],),
+            daemon=True,
+            name="nexora-bridge-tts-warm",
+        ).start()
     return server
 
 
