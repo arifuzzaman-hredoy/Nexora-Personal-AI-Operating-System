@@ -80,10 +80,13 @@ if (Test-Http $ApiPing 2) {
         }
         if ($wslReady) {
             $WslRepo = (& wsl.exe wslpath -a $RepoRoot).Trim()
+            # Start-Process joins ArgumentList with spaces, so the WSL path
+            # (which contains spaces) must carry its own quotes.
+            $WslApi = '"{0}/apps/api"' -f $WslRepo
             Write-Host "[1/3] starting API (WSL Ubuntu venv) ..."
             $null = Start-Detached "wsl.exe" @(
                 "-d", "Ubuntu",
-                "--cd", "$WslRepo/apps/api",
+                "--cd", $WslApi,
                 "--", ".venv/bin/python", "-m", "uvicorn",
                 "app.main:app", "--host", "127.0.0.1", "--port", "8000"
             ) $RepoRoot
