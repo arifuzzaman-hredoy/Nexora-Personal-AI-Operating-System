@@ -117,15 +117,49 @@ APP_ALLOWLIST = {
     "edge": "msedge", "microsoft edge": "msedge", "firefox": "firefox",
     "code": "code", "vs code": "code", "vscode": "code", "visual studio code": "code",
     "notepad": "notepad", "whatsapp": "whatsapp", "explorer": "explorer",
-    "file explorer": "explorer", "terminal": "wt", "windows terminal": "wt",
+    "file explorer": "explorer", "file manager": "explorer",
+    "this pc": "explorer", "my computer": "explorer",
+    "terminal": "wt", "windows terminal": "wt",
     "docker desktop": "docker desktop", "powershell": "powershell",
-    "tiktok": "tiktok",
+    "tiktok": "tiktok", "facebook": "facebook", "instagram": "instagram",
+    "telegram": "telegram", "discord": "discord",
+    "twitter": "twitter", "x": "twitter",
     # Step 5+: one-step voice targets (handled specially in app_open when the
     # launcher target is not a plain executable name).
     "youtube": "youtube", "spotify": "spotify",
     "calculator": "calc", "calc": "calc",
     # Friendly aliases for the owner's phrasing ("open my text editor").
     "editor": "notepad", "text editor": "notepad", "my editor": "notepad",
+}
+
+# Canonical app -> web version URL. Used when the owner explicitly asks for
+# the web/browser version (target="web") and as the fallback when no desktop
+# app is installed for a desktop-first request.
+APP_WEB_URLS = {
+    "whatsapp": "https://web.whatsapp.com",
+    "facebook": "https://facebook.com",
+    "youtube": "https://www.youtube.com",
+    "spotify": "https://open.spotify.com",
+    "telegram": "https://web.telegram.org",
+    "discord": "https://discord.com/channels/@me",
+    "instagram": "https://www.instagram.com",
+    "tiktok": "https://www.tiktok.com",
+    "twitter": "https://x.com",
+}
+
+# Canonical apps whose DESKTOP-FIRST launch goes through installed-app
+# discovery (known exe paths -> Start Menu shortcut/PWA -> Store UWP app)
+# before any web fallback. Tokens are fixed allowlist constants, never raw
+# user text, so they are safe to interpolate into the discovery lookups.
+_DESKTOP_DISCOVERY_TOKENS = {
+    "facebook": ("facebook",),
+    "spotify": ("spotify",),
+    "telegram": ("telegram",),
+    "discord": ("discord",),
+    "instagram": ("instagram",),
+    "tiktok": ("tiktok",),
+    "twitter": ("twitter",),
+    "youtube": ("youtube",),
 }
 
 # Fully-qualified argv allowlist. Matching is exact (no extra arguments) and
@@ -295,7 +329,8 @@ def _open_whatsapp() -> dict[str, Any]:
     try:
         family = powershell_json(
             "$p = Get-AppxPackage *WhatsApp* -ErrorAction SilentlyContinue "
-            "| Select-Object -First 1 -ExpandProperty PackageFamilyName; if ($p) { $p }"
+            "| Select-Object -First 1 -ExpandProperty PackageFamilyName; "
+            "$result = if ($p) { $p }; $result"
         )
     except Exception:  # noqa: S110 - fall through to the next strategy
         family = None
@@ -319,31 +354,193 @@ def youtube_search_url(query: str) -> str:
     return "https://www.youtube.com/results?search_query=" + urllib.parse.quote_plus(cleaned)
 
 
-def app_open(name: str, extra: str | None = None) -> dict[str, Any]:
+# ---------------------------------------------------------------------------
+# Desktop-first app discovery (installed exe -> Start Menu shortcut/PWA ->
+# Microsoft Store UWP). Allowlisted canonical apps only; every probe is
+# fail-soft so a missing PowerShell/Appx surface simply falls to the web URL.
+# Positive and negative results are cached for the process lifetime.
+# ---------------------------------------------------------------------------
+
+_DISCOVERY_CACHE: dict[str, dict[str, Any] | None] = {}
+
+
+def _known_exe_candidates(canonical: str) -> list[Path]:
+    local = os.environ.get("LOCALAPPDATA")
+    roaming = os.environ.get("APPDATA")
+    program_files = os.environ.get("ProgramFiles") or r"C:\Program Files"
+    relatives: dict[str, list[tuple[str, str]]] = {
+        "telegram": [
+            ("LOCALAPPDATA", r"Telegram Desktop\Telegram.exe"),
+            ("ProgramFiles", r"Telegram Desktop\Telegram.exe"),
+        ],
+        "spotify": [
+            ("APPDATA", r"Spotify\Spotify.exe"),
+            ("ProgramFiles", r"Spotify\Spotify.exe"),
+        ],
+        "whatsapp": [("LOCALAPPDATA", r"WhatsApp\WhatsApp.exe")],
+    }
+    env_dirs = {
+        "LOCALAPPDATA": local,
+        "APPDATA": roaming,
+        "ProgramFiles": program_files,
+    }
+    paths: list[Path] = []
+    for env_name, relative in relatives.get(canonical, []):
+        base = env_dirs.get(env_name)
+        if base:
+            paths.append(Path(base) / relative)
+    if canonical == "discord" and local:
+        # Per-user install: %LOCALAPPDATA%\Discord\app-<ver>\Discord.exe
+        paths.extend(
+            sorted(Path(local, "Discord").glob(r"app-*\Discord.exe"), reverse=True)
+        )
+    return paths
+
+
+def _find_start_menu_shortcut(token: str) -> Path | None:
+    roots: list[Path] = []
+    roaming = os.environ.get("APPDATA")
+    if roaming:
+        roots.append(Path(roaming) / r"Microsoft\Windows\Start Menu\Programs")
+    program_data = os.environ.get("ProgramData")
+    if program_data:
+        roots.append(Path(program_data) / r"Microsoft\Windows\Start Menu\Programs")
+    for root in roots:
+        if not root.is_dir():
+            continue
+        try:
+            matches = [
+                path
+                for path in root.rglob("*.lnk")
+                if token in path.name.lower()
+            ]
+        except OSError:
+            continue
+        if matches:
+            return sorted(matches, key=lambda p: len(str(p)))[0]
+    return None
+
+
+def _find_uwp_app(token: str) -> dict[str, Any] | None:
+    script = (
+        f"$p = Get-AppxPackage *{token}* -ErrorAction SilentlyContinue "
+        "| Select-Object -First 1; "
+        "$result = $null; "
+        "if ($p) { $m = $p | Get-AppxPackageManifest -ErrorAction SilentlyContinue; "
+        "$id = $null; "
+        "if ($m -and $m.Package.Applications.Application) "
+        "{ $id = @($m.Package.Applications.Application)[0].Id }; "
+        "$result = [pscustomobject]@{ Family = $p.PackageFamilyName; AppId = $id } }; "
+        "$result"
+    )
+    try:
+        data = powershell_json(script)
+    except Exception:  # noqa: S110 - discovery is best-effort
+        return None
+    if isinstance(data, dict) and data.get("Family"):
+        return {
+            "mode": "uwp_appsfolder",
+            "family": str(data["Family"]),
+            "app_id": str(data.get("AppId") or "App"),
+        }
+    return None
+
+
+def discover_desktop_app(canonical: str) -> dict[str, Any] | None:
+    """Find an installed desktop app for an allowlisted canonical name."""
+    key = (canonical or "").strip().lower()
+    if key in _DISCOVERY_CACHE:
+        return _DISCOVERY_CACHE[key]
+    found: dict[str, Any] | None = None
+    for exe in _known_exe_candidates(key):
+        try:
+            if exe.is_file():
+                found = {"mode": "desktop_exe", "path": str(exe)}
+                break
+        except OSError:
+            continue
+    if found is None:
+        for token in _DESKTOP_DISCOVERY_TOKENS.get(key, (key,)):
+            shortcut = _find_start_menu_shortcut(token)
+            if shortcut is not None:
+                found = {"mode": "desktop_shortcut", "path": str(shortcut)}
+                break
+    if found is None:
+        for token in _DESKTOP_DISCOVERY_TOKENS.get(key, (key,)):
+            found = _find_uwp_app(token)
+            if found is not None:
+                break
+    _DISCOVERY_CACHE[key] = found
+    return found
+
+
+def _launch_discovered(found: dict[str, Any]) -> None:
+    mode = found.get("mode")
+    if mode == "desktop_exe":
+        spawn_detached([str(found["path"])])
+    elif mode == "desktop_shortcut":
+        os.startfile(str(found["path"]))
+    elif mode == "uwp_appsfolder":
+        os.startfile(f"shell:AppsFolder\\{found['family']}!{found.get('app_id') or 'App'}")
+
+
+def app_open(name: str, extra: str | None = None, target: str = "desktop") -> dict[str, Any]:
+    """Open an allowlisted app desktop-first, or its web version on request.
+
+    ``target="desktop"`` (default): launch the installed Windows app first
+    (exe / Start Menu shortcut / Store UWP discovery) and fall back to the
+    web URL only when no desktop app is installed.
+    ``target="web"``: skip the desktop app and open the web version directly
+    (apps without a web version still launch their desktop app).
+    """
     key = (name or "").strip().lower()
     if key not in APP_ALLOWLIST:
         raise PermissionError(f"Application not allowlisted: {name}")
-    target = APP_ALLOWLIST[key]
-    if target == "youtube":
-        url = extra if extra and extra.startswith(("http://", "https://")) else "https://www.youtube.com/"
+    canonical = APP_ALLOWLIST[key]
+    requested = "web" if str(target or "").strip().lower() == "web" else "desktop"
+    extra_url = extra if extra and extra.startswith(("http://", "https://")) else None
+    web_url = extra_url or APP_WEB_URLS.get(canonical)
+    if requested == "web" and canonical not in {"chrome", "msedge", "firefox"} and web_url:
+        os.startfile(web_url)
+        return {"opened": canonical, "mode": "web", "url": web_url, "target": "web"}
+    if canonical == "youtube":
+        found = discover_desktop_app(canonical)
+        if found is not None and not extra_url:
+            _launch_discovered(found)
+            return {"opened": "youtube", "mode": found["mode"], "target": requested}
+        url = extra_url or "https://www.youtube.com/"
         os.startfile(url)
-        return {"opened": "youtube", "url": url, "mode": "browser"}
-    if target == "whatsapp":
+        return {"opened": "youtube", "url": url, "mode": "browser", "target": requested}
+    if canonical == "whatsapp":
         if extra and extra.startswith("draft:"):
             payload = extra[len("draft:"):]
             try:
                 os.startfile(f"whatsapp://send?text={urllib.parse.quote(payload)}")
                 return {"opened": "whatsapp", "mode": "draft_prefilled", "draft_chars": len(payload)}
             except OSError:
-                web_url = "https://web.whatsapp.com/send?text=" + urllib.parse.quote(payload)
-                os.startfile(web_url)
-                return {"opened": "whatsapp", "mode": "draft_web_fallback", "url": web_url}
-        return _open_whatsapp()
-    if target in {"chrome", "msedge", "firefox"} and extra and extra.startswith("http"):
-        spawn_detached(["cmd", "/c", "start", "", extra])
-        return {"opened": target, "url": extra}
-    spawn_detached(["cmd", "/c", "start", "", target])
-    return {"opened": target}
+                draft_web_url = "https://web.whatsapp.com/send?text=" + urllib.parse.quote(payload)
+                os.startfile(draft_web_url)
+                return {"opened": "whatsapp", "mode": "draft_web_fallback", "url": draft_web_url}
+        opened = _open_whatsapp()
+        return {**opened, "target": requested}
+    if canonical in _DESKTOP_DISCOVERY_TOKENS:
+        found = discover_desktop_app(canonical)
+        if found is not None:
+            _launch_discovered(found)
+            return {"opened": canonical, "mode": found["mode"], "target": requested}
+        if web_url:
+            os.startfile(web_url)
+            return {
+                "opened": canonical,
+                "mode": "web_fallback",
+                "url": web_url,
+                "target": requested,
+            }
+    if canonical in {"chrome", "msedge", "firefox"} and extra_url:
+        spawn_detached(["cmd", "/c", "start", "", extra_url])
+        return {"opened": canonical, "url": extra_url, "target": requested}
+    spawn_detached(["cmd", "/c", "start", "", canonical])
+    return {"opened": canonical, "target": requested}
 
 
 def whatsapp_message(contact: str, message: str) -> dict[str, Any]:
@@ -1675,7 +1872,7 @@ def execute(capability: str, args: dict[str, Any], config: dict[str, Any]) -> di
     if capability == "system.info":
         return system_info()
     if capability == "app.open":
-        return app_open(a.get("name", ""), a.get("extra"))
+        return app_open(a.get("name", ""), a.get("extra"), a.get("target") or "desktop")
     if capability == "app.list":
         return app_list()
     if capability == "app.close":
@@ -1854,12 +2051,19 @@ def _bridge_execute_action(
         return browser_open(youtube_search_url(str(args.get("query") or "")))
     if action == "open_app":
         name = str(args.get("name") or "")
-        if name.strip().lower() == "whatsapp":
-            # The desktop/Store/protocol chain can take a second; never block
-            # the voice turn on it.
-            _bridge_run_later("open_whatsapp", _open_whatsapp)
-            return {"accepted": True, "mode": "async", "opened": "whatsapp"}
-        return app_open(name, args.get("extra"))
+        target = str(args.get("target") or "desktop").strip().lower()
+        if target not in {"desktop", "web"}:
+            raise ValueError("target must be 'desktop' or 'web'")
+        canonical = APP_ALLOWLIST.get(name.strip().lower())
+        if target == "desktop" and canonical in (
+            {"whatsapp"} | (set(_DESKTOP_DISCOVERY_TOKENS) - {"youtube"})
+        ):
+            # Discovery (exe/shortcut/UWP probes) can take a second; never
+            # block the voice turn on it — the web client gets its instant
+            # confirmation and the app still launches on this machine.
+            _bridge_run_later("open_app", app_open, name, args.get("extra"), target)
+            return {"accepted": True, "mode": "async", "opened": canonical, "target": target}
+        return app_open(name, args.get("extra"), target)
     # whatsapp_message: a mutating L2-style action. Require the explicit
     # confirm flag the web client sends only after the owner's own command.
     if not confirm:

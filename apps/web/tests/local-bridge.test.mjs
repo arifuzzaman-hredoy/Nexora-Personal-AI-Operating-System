@@ -16,29 +16,82 @@ test("local bridge parser: opens Windows apps deterministically", () => {
   assert.deepEqual(parseLocalCommand("open notepad")?.action, {
     type: "open_app",
     name: "notepad",
+    target: "desktop",
   });
   assert.deepEqual(parseLocalCommand("notepad kholo")?.action, {
     type: "open_app",
     name: "notepad",
+    target: "desktop",
   });
   assert.deepEqual(parseLocalCommand("WhatsApp open koro")?.action, {
     type: "open_app",
     name: "whatsapp",
+    target: "desktop",
   });
 });
 
-test("local bridge parser: opens sites and domains", () => {
+test("local bridge parser: desktop-first apps and explicit domains", () => {
+  // Bare app names are desktop-first (installed app, web only as fallback).
   assert.deepEqual(parseLocalCommand("facebook open koro")?.action, {
-    type: "open_url",
-    url: "https://facebook.com",
+    type: "open_app",
+    name: "facebook",
+    target: "desktop",
+  });
+  assert.deepEqual(parseLocalCommand("ইউটিউব খোলো")?.action, {
+    type: "open_app",
+    name: "youtube",
+    target: "desktop",
   });
   assert.deepEqual(parseLocalCommand("open github.com")?.action, {
     type: "open_url",
     url: "https://github.com",
   });
-  assert.deepEqual(parseLocalCommand("ইউটিউব খোলো")?.action, {
+});
+
+test("local bridge parser: explicit web intent skips the desktop app", () => {
+  assert.deepEqual(parseLocalCommand("WhatsApp web open koro")?.action, {
+    type: "open_url",
+    url: "https://web.whatsapp.com",
+  });
+  assert.deepEqual(parseLocalCommand("Facebook web-e open koro")?.action, {
+    type: "open_url",
+    url: "https://facebook.com",
+  });
+  assert.deepEqual(parseLocalCommand("open youtube in chrome")?.action, {
     type: "open_url",
     url: "https://www.youtube.com",
+  });
+  assert.deepEqual(parseLocalCommand("ইউটিউব ব্রাউজারে খোলো")?.action, {
+    type: "open_url",
+    url: "https://www.youtube.com",
+  });
+});
+
+test("local bridge parser: typos and natural Bangla dispatch desktop-first", () => {
+  assert.deepEqual(parseLocalCommand("file manager oprn")?.action, {
+    type: "open_app",
+    name: "explorer",
+    target: "desktop",
+  });
+  assert.deepEqual(parseLocalCommand("oprn telegram")?.action, {
+    type: "open_app",
+    name: "telegram",
+    target: "desktop",
+  });
+  assert.deepEqual(parseLocalCommand("টেলিগ্রাম ডেস্কটপ খুলে দাও")?.action, {
+    type: "open_app",
+    name: "telegram",
+    target: "desktop",
+  });
+  assert.deepEqual(parseLocalCommand("একটু ডিসকর্ড খুলে দাও")?.action, {
+    type: "open_app",
+    name: "discord",
+    target: "desktop",
+  });
+  assert.deepEqual(parseLocalCommand("ফাইল ম্যানেজার চালু করো")?.action, {
+    type: "open_app",
+    name: "explorer",
+    target: "desktop",
   });
 });
 
@@ -66,42 +119,52 @@ test("local bridge parser: alias variants normalize before matching", () => {
   assert.deepEqual(parseLocalCommand("open my what's app")?.action, {
     type: "open_app",
     name: "whatsapp",
+    target: "desktop",
   });
   assert.deepEqual(parseLocalCommand("what's app open koro")?.action, {
     type: "open_app",
     name: "whatsapp",
+    target: "desktop",
   });
   assert.deepEqual(parseLocalCommand("whats app open koro")?.action, {
     type: "open_app",
     name: "whatsapp",
+    target: "desktop",
   });
   assert.deepEqual(parseLocalCommand("whats app")?.action, {
     type: "open_app",
     name: "whatsapp",
+    target: "desktop",
   });
   assert.deepEqual(parseLocalCommand("you tube")?.action, {
-    type: "open_url",
-    url: "https://www.youtube.com",
+    type: "open_app",
+    name: "youtube",
+    target: "desktop",
   });
   assert.deepEqual(parseLocalCommand("open you tube")?.action, {
-    type: "open_url",
-    url: "https://www.youtube.com",
+    type: "open_app",
+    name: "youtube",
+    target: "desktop",
   });
   assert.deepEqual(parseLocalCommand("open face book")?.action, {
-    type: "open_url",
-    url: "https://facebook.com",
+    type: "open_app",
+    name: "facebook",
+    target: "desktop",
   });
   assert.deepEqual(parseLocalCommand("হোয়াটসঅ্যাপ খোলো")?.action, {
     type: "open_app",
     name: "whatsapp",
+    target: "desktop",
   });
   assert.deepEqual(parseLocalCommand("ইউটিউব খোলো")?.action, {
-    type: "open_url",
-    url: "https://www.youtube.com",
+    type: "open_app",
+    name: "youtube",
+    target: "desktop",
   });
   assert.deepEqual(parseLocalCommand("ফেসবুক খোলো")?.action, {
-    type: "open_url",
-    url: "https://facebook.com",
+    type: "open_app",
+    name: "facebook",
+    target: "desktop",
   });
 });
 

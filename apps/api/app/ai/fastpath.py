@@ -47,7 +47,15 @@ _APP_ALIASES: dict[str, str] = {
     "code": "vscode",
     "explorer": "explorer",
     "file explorer": "explorer",
+    "file manager": "explorer",
+    "this pc": "explorer",
+    "my computer": "explorer",
     "terminal": "terminal",
+    "telegram": "telegram",
+    "discord": "discord",
+    "instagram": "instagram",
+    "twitter": "twitter",
+    "gmail": "gmail",
     # Bangla may be typed/spoken with or without the English name.
     "হোয়াটসঅ্যাপ": "whatsapp",
     "হোয়াটসঅ্যাপে": "whatsapp",
@@ -64,7 +72,14 @@ _APP_ALIASES: dict[str, str] = {
     "ক্রোম": "chrome",
     "টার্মিনাল": "terminal",
     "এক্সপ্লোরার": "explorer",
+    "ফাইল ম্যানেজার": "explorer",
     "স্পটিফাই": "spotify",
+    "টেলিগ্রাম": "telegram",
+    "টেলিগ্রামে": "telegram",
+    "ডিসকর্ড": "discord",
+    "ডিসকর্ডে": "discord",
+    "ইনস্টাগ্রাম": "instagram",
+    "ইনস্টাগ্রামে": "instagram",
 }
 
 _SITE_URLS: dict[str, str] = {
@@ -76,13 +91,56 @@ _SITE_URLS: dict[str, str] = {
     "tiktok": "https://www.tiktok.com",
 }
 
-_OPEN_VERBS = (
-    r"(?:open|khulo|kholo|khol|koro|kor|chalao|launch|start|chalu\s+kor|"
-    r"খোলো|খুলো|খুলে\s+দাও|চালাও|চালু\s+করো|ওপেন\s+করো|ওপেন\s+কর)"
+# Desktop-first apps: a bare app request launches the installed Windows/Store
+# app (agent-side discovery) and only falls back to _WEB_URLS when no desktop
+# app exists. An explicit web/browser request goes straight to _WEB_URLS.
+_DESKTOP_FIRST_APPS: frozenset[str] = frozenset(
+    {
+        "whatsapp",
+        "facebook",
+        "youtube",
+        "spotify",
+        "telegram",
+        "discord",
+        "instagram",
+        "tiktok",
+        "twitter",
+    }
 )
-_FILLER = r"(?:\s+(?:now|my|please|the|a|an|আমার|আমাকে|একটা|প্লিজ|দয়া\s+করে))*"
+
+_WEB_URLS: dict[str, str] = {
+    "whatsapp": "https://web.whatsapp.com",
+    "facebook": "https://facebook.com",
+    "youtube": "https://www.youtube.com",
+    "spotify": "https://open.spotify.com",
+    "telegram": "https://web.telegram.org",
+    "discord": "https://discord.com/channels/@me",
+    "instagram": "https://www.instagram.com",
+    "tiktok": "https://www.tiktok.com",
+    "twitter": "https://x.com",
+    "google": "https://www.google.com",
+    "github": "https://github.com",
+    "gmail": "https://mail.google.com",
+}
+
+# Explicit web/browser intent: "WhatsApp web", "Facebook web-e open koro",
+# "open YouTube in chrome", "ইউটিউব ব্রাউজারে খোলো".
+_WEB_TARGET_RE = re.compile(
+    r"\b(?:web|website|browser)\b|"
+    r"\bin\s+(?:chrome|edge|firefox)\b|"
+    r"\b(?:chrome|edge|firefox)\s*(?:e|এ|তে)(?![\w])|"
+    r"ওয়েবে|ব্রাউজারে|ওয়েবসাইটে"
+)
+
+_OPEN_VERBS = (
+    r"(?:open|oprn|opan|opn|khulo|kholo|khol|koro|kor|chalao|launch|start|run|chalu\s+kor|"
+    r"খোলো|খুলো|খুলে\s+দাও|চালাও|চালু\s+করো|চালু\s+করে\s+দাও|চালিয়ে\s+দাও|"
+    r"স্টার্ট\s+করো|ওপেন\s+করো|ওপেন\s+কর)"
+)
+_FILLER = r"(?:\s+(?:now|my|please|the|a|an|আমার|আমাকে|একটা|একটু|প্লিজ|দয়া\s+করে))*"
 _YOUTUBE_FILLER = {
     "youtube",
+    "web",
     "ইউটিউব",
     "ইউটিউবে",
     "open",
@@ -143,6 +201,9 @@ _ALIAS_FOLDS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"ফেস[\s-]*বুকে?", re.IGNORECASE), "facebook"),
     (re.compile(r"\binsta\s*gram\b", re.IGNORECASE), "instagram"),
     (re.compile(r"গুগলে?", re.IGNORECASE), "google"),
+    (re.compile(r"টেলি[\s-]*গ্রামে?", re.IGNORECASE), "telegram"),
+    (re.compile(r"ডিস[\s-]*কর্ডে?", re.IGNORECASE), "discord"),
+    (re.compile(r"ইনস্টা[\s-]*গ্রামে?", re.IGNORECASE), "instagram"),
 )
 
 _INFORMATIONAL_RE = re.compile(
@@ -153,7 +214,7 @@ _INFORMATIONAL_RE = re.compile(
 
 _NEGATED_RE = re.compile(
     r"\b(?:not|never|don't|dont|do\s+not)\b[^.]{0,40}"
-    r"\b(?:open|khulo|kholo|chalao|launch|start|search|play)\b"
+    r"\b(?:open|oprn|opan|opn|khulo|kholo|chalao|launch|start|run|search|play)\b"
 )
 _NEGATED_SUFFIX_RE = re.compile(
     r"\b(?:open|khulo|kholo|chalao|launch|start|search|play)\b"
@@ -172,16 +233,19 @@ _PC_APP_HINT_RE = re.compile(
     r"\b(?:app|apps|application|browser|computer|pc|desktop|laptop|website|site|url|"
     r"tab|window|screen|whatsapp|facebook|youtube|spotify|instagram|tiktok|google|"
     r"github|gmail|chrome|edge|firefox|notepad|calculator|terminal|powershell|"
-    r"explorer|zoom|telegram|discord|slack|netflix|linkedin|twitter)\b"
+    r"explorer|file\s+manager|this\s+pc|my\s+computer|"
+    r"zoom|telegram|discord|slack|netflix|linkedin|twitter)\b|"
+    r"(?:অ্যাপ|ব্রাউজার|ফাইল\s*ম্যানেজার|ডেস্কটপ)"
 )
 _PC_ACTION_HINT_RE = re.compile(
-    r"\b(?:open|launch|start|run|play|search|send|message|text|download|visit|"
+    r"\b(?:open|oprn|opan|opn|launch|start|run|play|search|send|message|text|download|visit|"
     r"browse|chalao|bajao|khulo|kholo|koro|kor|chalu)\b|"
-    r"(?:পাঠাও|পাঠিয়ে\s+দাও|মেসেজ|লিখে\s+দাও|খোলো|খুলো|চালাও|বাজাও|খোঁজো|খুঁজো|করো)"
+    r"(?:পাঠাও|পাঠিয়ে\s+দাও|মেসেজ|লিখে\s+দাও|খোলো|খুলো|খুলে\s+দাও|চালাও|চালু|স্টার্ট|বাজাও|খোঁজো|খুঁজো|করো)"
 )
 _PC_URL_RE = re.compile(r"(?:https?://|www\.)\S+|[\w-]+\.(?:com|org|io|net|dev)\b")
 _BANGLA_OPEN_RE = re.compile(
-    r"(?:খোলো|খুলো|খুলে\s+দাও|চালাও|চালু\s+করো|ওপেন\s+করো|ওপেন\s+কর|বাজাও|খোঁজো|খুঁজো)"
+    r"(?:খোলো|খুলো|খুলে\s+দাও|চালাও|চালু\s+করো|চালু\s+করে\s+দাও|চালিয়ে\s+দাও|"
+    r"স্টার্ট\s+করো|ওপেন\s+করো|ওপেন\s+কর|বাজাও|খোঁজো|খুঁজো)"
 )
 _PC_REQUEST_PREFIX = (
     r"(?:please|kindly|now|ok|okay|hey|nexora|jarvis|can\s+you|could\s+you|"
@@ -219,6 +283,11 @@ def _is_negated(cleaned: str) -> bool:
         or _BANGLA_NEGATED_RE.search(cleaned)
         or _BANGLA_NEGATED_PREFIX_RE.search(cleaned)
     )
+
+
+def _wants_web_target(cleaned: str) -> bool:
+    """True only for an explicit web/browser phrasing (desktop is the default)."""
+    return bool(_WEB_TARGET_RE.search(cleaned))
 
 
 def _youtube_query(original: str) -> str:
@@ -329,9 +398,18 @@ def _detect_youtube(original: str, folded: str) -> FastPathAction | None:
                 kind="tool",
                 intent="youtube_search",
             )
+    if _wants_web_target(folded):
+        return FastPathAction(
+            tool="computer.open_url",
+            args={"url": _WEB_URLS["youtube"]},
+            kind="tool",
+            intent="open_youtube_web",
+        )
+    # Desktop-first: the agent tries an installed YouTube/desktop app (PWA
+    # shortcut/UWP) and falls back to the website only when none exists.
     return FastPathAction(
-        tool="computer.open_url",
-        args={"url": _SITE_URLS["youtube"]},
+        tool="computer.open_app",
+        args={"name": "youtube", "target": "desktop"},
         kind="tool",
         intent="open_youtube",
     )
@@ -354,18 +432,39 @@ def _detect_open_site(cleaned: str) -> FastPathAction | None:
 
 def _detect_open_app(cleaned: str) -> FastPathAction | None:
     alias_pattern = "|".join(sorted((re.escape(a) for a in _APP_ALIASES), key=len, reverse=True))
+    # Optional "desktop/app" suffix between alias and verb ("telegram desktop
+    # khule dao") keeps flexible Bangla/Banglish word order working.
+    suffix = r"(?:\s+(?:desktop|app|web(?:-?e)?|ডেস্কটপ|অ্যাপটা?))?"
     match = (
         re.search(
             rf"(?<![\w]){_OPEN_VERBS}{_FILLER}\s+({alias_pattern})(?![\w])",
             cleaned,
         )
-        or re.search(rf"(?<![\w])({alias_pattern})\s+{_OPEN_VERBS}(?![\w])", cleaned)
+        or re.search(
+            rf"(?<![\w])({alias_pattern}){suffix}\s+{_OPEN_VERBS}(?![\w])", cleaned
+        )
         or re.match(rf"^({alias_pattern})$", cleaned)
     )
     if not match:
         return None
     spoken = match.group(1)
     canonical = _APP_ALIASES[spoken]
+    # Explicit web/browser phrasing skips the desktop app entirely.
+    if _wants_web_target(cleaned) and canonical in _WEB_URLS:
+        return FastPathAction(
+            tool="computer.open_url",
+            args={"url": _WEB_URLS[canonical]},
+            kind="tool",
+            intent=f"open_{canonical}_web",
+        )
+    # Desktop-first for app-like targets; pure websites stay browser opens.
+    if canonical in _DESKTOP_FIRST_APPS:
+        return FastPathAction(
+            tool="computer.open_app",
+            args={"name": canonical, "target": "desktop"},
+            kind="tool",
+            intent=f"open_{canonical.replace(' ', '_')}",
+        )
     if canonical in _SITE_URLS:
         return FastPathAction(
             tool="computer.open_url",
@@ -375,7 +474,7 @@ def _detect_open_app(cleaned: str) -> FastPathAction | None:
         )
     return FastPathAction(
         tool="computer.open_app",
-        args={"name": canonical},
+        args={"name": canonical, "target": "desktop"},
         kind="tool",
         intent=f"open_{canonical.replace(' ', '_')}",
     )

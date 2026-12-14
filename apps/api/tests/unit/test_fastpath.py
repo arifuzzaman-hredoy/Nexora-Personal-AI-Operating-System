@@ -9,14 +9,16 @@ from app.ai.fastpath import detect_fast_path, has_pc_action_intent
 @pytest.mark.parametrize(
     ("message", "tool", "args"),
     [
-        ("open WhatsApp", "computer.open_app", {"name": "whatsapp"}),
-        ("WhatsApp open koro", "computer.open_app", {"name": "whatsapp"}),
-        ("open chrome", "computer.open_app", {"name": "chrome"}),
-        ("calculator kholo", "computer.open_app", {"name": "calculator"}),
-        ("Facebook open koro", "computer.open_url", {"url": "https://facebook.com"}),
-        ("ok now open my Facebook", "computer.open_url", {"url": "https://facebook.com"}),
-        ("open facebook", "computer.open_url", {"url": "https://facebook.com"}),
-        ("youtube open koro", "computer.open_url", {"url": "https://www.youtube.com"}),
+        ("open WhatsApp", "computer.open_app", {"name": "whatsapp", "target": "desktop"}),
+        ("WhatsApp open koro", "computer.open_app", {"name": "whatsapp", "target": "desktop"}),
+        ("open chrome", "computer.open_app", {"name": "chrome", "target": "desktop"}),
+        ("calculator kholo", "computer.open_app", {"name": "calculator", "target": "desktop"}),
+        # Desktop-first: bare app names launch the installed app; the web
+        # version is only the agent-side fallback when none is installed.
+        ("Facebook open koro", "computer.open_app", {"name": "facebook", "target": "desktop"}),
+        ("ok now open my Facebook", "computer.open_app", {"name": "facebook", "target": "desktop"}),
+        ("open facebook", "computer.open_app", {"name": "facebook", "target": "desktop"}),
+        ("youtube open koro", "computer.open_app", {"name": "youtube", "target": "desktop"}),
         (
             "YouTube open kore Arijit Singh er gan search koro",
             "computer.youtube_search",
@@ -82,19 +84,19 @@ def test_fastpath_ignores_general_chat() -> None:
 @pytest.mark.parametrize(
     ("message", "tool", "args"),
     [
-        ("open my what's app", "computer.open_app", {"name": "whatsapp"}),
-        ("what's app open koro", "computer.open_app", {"name": "whatsapp"}),
-        ("whats app open koro", "computer.open_app", {"name": "whatsapp"}),
-        ("whats app", "computer.open_app", {"name": "whatsapp"}),
-        ("you tube", "computer.open_url", {"url": "https://www.youtube.com"}),
-        ("open you tube", "computer.open_url", {"url": "https://www.youtube.com"}),
-        ("face book", "computer.open_url", {"url": "https://facebook.com"}),
-        ("open face book", "computer.open_url", {"url": "https://facebook.com"}),
-        ("হোয়াটসঅ্যাপ", "computer.open_app", {"name": "whatsapp"}),
-        ("হোয়াটসঅ্যাপ খোলো", "computer.open_app", {"name": "whatsapp"}),
-        ("ইউটিউব", "computer.open_url", {"url": "https://www.youtube.com"}),
-        ("ফেসবুক", "computer.open_url", {"url": "https://facebook.com"}),
-        ("ওপেন করো ফেসবুক", "computer.open_url", {"url": "https://facebook.com"}),
+        ("open my what's app", "computer.open_app", {"name": "whatsapp", "target": "desktop"}),
+        ("what's app open koro", "computer.open_app", {"name": "whatsapp", "target": "desktop"}),
+        ("whats app open koro", "computer.open_app", {"name": "whatsapp", "target": "desktop"}),
+        ("whats app", "computer.open_app", {"name": "whatsapp", "target": "desktop"}),
+        ("you tube", "computer.open_app", {"name": "youtube", "target": "desktop"}),
+        ("open you tube", "computer.open_app", {"name": "youtube", "target": "desktop"}),
+        ("face book", "computer.open_app", {"name": "facebook", "target": "desktop"}),
+        ("open face book", "computer.open_app", {"name": "facebook", "target": "desktop"}),
+        ("হোয়াটসঅ্যাপ", "computer.open_app", {"name": "whatsapp", "target": "desktop"}),
+        ("হোয়াটসঅ্যাপ খোলো", "computer.open_app", {"name": "whatsapp", "target": "desktop"}),
+        ("ইউটিউব", "computer.open_app", {"name": "youtube", "target": "desktop"}),
+        ("ফেসবুক", "computer.open_app", {"name": "facebook", "target": "desktop"}),
+        ("ওপেন করো ফেসবুক", "computer.open_app", {"name": "facebook", "target": "desktop"}),
     ],
 )
 def test_fastpath_alias_variants_dispatch(message: str, tool: str, args: dict) -> None:
@@ -121,10 +123,66 @@ def test_fastpath_bangla_whatsapp_message() -> None:
         "youtube e gan chalao",
         "হোয়াটসঅ্যাপে মেসেজ দাও",
         "https://example.com/dashboard",
+        # Natural/freeform Bangla+Banglish PC requests (planner lane, never
+        # the tool-less fast lane) — no rigid phrasing required.
+        "আমার ফাইলগুলো দেখার অ্যাপটা চালু করো",
+        "একটু টেলিগ্রাম ডেস্কটপ খুলে দাও",
+        "file manager oprn koro",
     ],
 )
 def test_has_pc_action_intent_detects_pc_actions(message: str) -> None:
     assert has_pc_action_intent(message) is True, message
+
+
+@pytest.mark.parametrize(
+    ("message", "tool", "args"),
+    [
+        # Explicit web/browser intent skips the desktop app entirely.
+        ("WhatsApp web open koro", "computer.open_url", {"url": "https://web.whatsapp.com"}),
+        (
+            "Facebook web-e open koro",
+            "computer.open_url",
+            {"url": "https://facebook.com"},
+        ),
+        (
+            "open youtube in chrome",
+            "computer.open_url",
+            {"url": "https://www.youtube.com"},
+        ),
+        (
+            "ইউটিউব ব্রাউজারে খোলো",
+            "computer.open_url",
+            {"url": "https://www.youtube.com"},
+        ),
+        # Common typos and flexible word order still dispatch (desktop-first).
+        ("file manager oprn", "computer.open_app", {"name": "explorer", "target": "desktop"}),
+        ("oprn telegram", "computer.open_app", {"name": "telegram", "target": "desktop"}),
+        ("this pc khulo", "computer.open_app", {"name": "explorer", "target": "desktop"}),
+        # Natural Bangla desktop requests.
+        (
+            "টেলিগ্রাম ডেস্কটপ খুলে দাও",
+            "computer.open_app",
+            {"name": "telegram", "target": "desktop"},
+        ),
+        (
+            "একটু ডিসকর্ড খুলে দাও",
+            "computer.open_app",
+            {"name": "discord", "target": "desktop"},
+        ),
+        (
+            "ফাইল ম্যানেজার চালু করো",
+            "computer.open_app",
+            {"name": "explorer", "target": "desktop"},
+        ),
+    ],
+)
+def test_fastpath_web_override_typos_and_natural_bangla(
+    message: str, tool: str, args: dict
+) -> None:
+    action = detect_fast_path(message)
+    assert action is not None, message
+    assert action.tool == tool
+    assert action.args == args
 
 
 @pytest.mark.parametrize(

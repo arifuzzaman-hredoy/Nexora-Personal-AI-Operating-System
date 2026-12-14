@@ -461,6 +461,68 @@ def test_whatsapp_launch_chain_uwp_then_web(monkeypatch) -> None:
     assert opened[-1].startswith("https://web.whatsapp.com")
 
 
+def test_app_open_desktop_first_discovery_then_web_fallback(monkeypatch) -> None:
+    agent = _load()
+    opened: list[str] = []
+    launched: list[dict] = []
+    monkeypatch.setattr(agent.os, "startfile", lambda p: opened.append(str(p)), raising=False)
+
+    # No desktop app installed -> web fallback (never a fake desktop claim).
+    monkeypatch.setattr(agent, "discover_desktop_app", lambda _name: None)
+    out = agent.app_open("facebook")
+    assert out["mode"] == "web_fallback"
+    assert out["target"] == "desktop"
+    assert opened[-1] == "https://facebook.com"
+
+    # Installed desktop app -> discovered launch wins over the web.
+    monkeypatch.setattr(
+        agent,
+        "discover_desktop_app",
+        lambda _name: {"mode": "desktop_shortcut", "path": "C:/Fake/Facebook.lnk"},
+    )
+    monkeypatch.setattr(agent, "_launch_discovered", lambda found: launched.append(found))
+    opened.clear()
+    out = agent.app_open("facebook")
+    assert out["mode"] == "desktop_shortcut"
+    assert launched and launched[-1]["mode"] == "desktop_shortcut"
+    assert opened == []
+
+
+def test_app_open_web_target_skips_desktop_discovery(monkeypatch) -> None:
+    agent = _load()
+    opened: list[str] = []
+
+    def _boom(_name):
+        raise AssertionError("web target must not probe for desktop apps")
+
+    monkeypatch.setattr(agent.os, "startfile", lambda p: opened.append(str(p)), raising=False)
+    monkeypatch.setattr(agent, "discover_desktop_app", _boom)
+    out = agent.app_open("whatsapp", target="web")
+    assert out["mode"] == "web"
+    assert opened[-1] == "https://web.whatsapp.com"
+
+
+def test_bridge_open_app_passes_target(monkeypatch, bridge) -> None:
+    agent, _server, base = bridge
+    seen: dict[str, str] = {}
+
+    def fake_open(name, extra=None, target="desktop"):
+        seen["name"] = name
+        seen["target"] = target
+        return {"name": name, "opened": True}
+
+    monkeypatch.setattr(agent, "app_open", fake_open)
+    status, _, _body = _request(
+        base,
+        "POST",
+        "/execute",
+        {"action": "open_app", "args": {"name": "telegram", "target": "web"}},
+        {"Origin": BRIDGE_ORIGIN, "Content-Type": "application/json"},
+    )
+    assert status == 200
+    assert seen == {"name": "telegram", "target": "web"}
+
+
 def test_execute_browser_open_youtube_query(monkeypatch) -> None:
     agent = _load()
     seen: dict[str, str] = {}
@@ -604,7 +666,9 @@ def test_bridge_dispatches_safe_actions(monkeypatch, bridge) -> None:
         lambda url: opened.append(url) or {"url": url, "opened": True},
     )
     monkeypatch.setattr(
-        agent, "app_open", lambda name, extra=None: {"name": name, "opened": True}
+        agent,
+        "app_open",
+        lambda name, extra=None, target="desktop": {"name": name, "opened": True},
     )
 
     status, _, body = _request(

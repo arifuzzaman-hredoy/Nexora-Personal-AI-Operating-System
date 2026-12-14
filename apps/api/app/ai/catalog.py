@@ -213,21 +213,6 @@ MODEL_CATALOG: dict[str, list[dict[str, Any]]] = {
             "quota_note": "Live-verified 2026-12 at $0 (tool + JSON supported).",
         },
         {
-            "model_id": "meta/muse-ember-1.1:free",
-            "display_name": "Muse Ember 1.1 (OpenRouter free)",
-            "context_window": 200_000,
-            "max_output": 16_384,
-            "tier": "reasoning",
-            "supports_tools": True,
-            "supports_vision": False,
-            "supports_json": True,
-            "supports_reasoning": True,
-            "billing": "free_tier",
-            "hosting": "hosted",
-            "is_enabled": False,
-            "quota_note": "Live-verified $0; reasoning tokens only on short prompts.",
-        },
-        {
             "model_id": "nvidia/nemotron-3.5-super-vl:free",
             "display_name": "Nemotron 3.5 Super VL (OpenRouter free)",
             "context_window": 256_000,
@@ -394,8 +379,22 @@ async def sync_catalog(db: AsyncSession, provider_name: str) -> int:
     """Insert missing catalogue models for a provider. Returns rows created.
 
     Existing rows are left untouched so operator edits (prices, enablement)
-    survive a restart.
+    survive a restart — except removed-for-cause models (see
+    ``REMOVED_MODEL_IDS``), which are always disabled so a stale enabled row
+    can never be routed again.
     """
+    from app.ai.providers.registry import REMOVED_MODEL_IDS
+
+    stale = (
+        await db.scalars(
+            select(AIModel).where(
+                AIModel.provider_name == provider_name,
+                AIModel.model_id.in_(sorted(REMOVED_MODEL_IDS)),
+            )
+        )
+    ).all()
+    for row in stale:
+        row.is_enabled = False
     entries = MODEL_CATALOG.get(provider_name, [])
     if not entries:
         return 0

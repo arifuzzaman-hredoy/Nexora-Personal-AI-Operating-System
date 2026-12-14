@@ -26,7 +26,7 @@ export type BridgeHealth = {
 };
 
 export type LocalCommandAction =
-  | { type: "open_app"; name: string }
+  | { type: "open_app"; name: string; target?: "desktop" | "web" }
   | { type: "open_url"; url: string }
   | { type: "youtube_search"; query: string }
   | { type: "whatsapp_message"; contact: string; message: string; confirm: true };
@@ -46,8 +46,8 @@ type BridgeExecution = {
   error: string | null;
 };
 
-const OPEN_VERBS = String.raw`(?:open|khulo|kholo|khol|koro|kor|chalao|launch|start|chalu\s+kor|খোলো|খুলো|খুলে\s+দাও|চালাও|চালু\s+করো|ওপেন\s+করো|ওপেন\s+কর)`;
-const FILLER = String.raw`(?:\s+(?:now|my|please|the|a|an|আমার|আমাকে|একটা|প্লিজ|দয়া\s+করে))*`;
+const OPEN_VERBS = String.raw`(?:open|oprn|opan|opn|khulo|kholo|khol|koro|kor|chalao|launch|start|run|chalu\s+kor|খোলো|খুলো|খুলে\s+দাও|চালাও|চালু\s+করো|চালু\s+করে\s+দাও|চালিয়ে\s+দাও|স্টার্ট\s+করো|ওপেন\s+করো|ওপেন\s+কর)`;
+const FILLER = String.raw`(?:\s+(?:now|my|please|the|a|an|আমার|আমাকে|একটা|একটু|প্লিজ|দয়া\s+করে))*`;
 
 const SITE_URLS: Record<string, string> = {
   facebook: "https://facebook.com",
@@ -68,7 +68,52 @@ const SITE_URLS: Record<string, string> = {
   x: "https://x.com",
   chatgpt: "https://chatgpt.com",
   linkedin: "https://www.linkedin.com",
+  telegram: "https://web.telegram.org",
+  "টেলিগ্রাম": "https://web.telegram.org",
+  discord: "https://discord.com/channels/@me",
+  "ডিসকর্ড": "https://discord.com/channels/@me",
+  "ইনস্টাগ্রাম": "https://www.instagram.com",
 };
+
+/** Desktop-first apps: bare requests launch the installed app (agent-side
+ * discovery) and only fall back to the web URL when none is installed. */
+const DESKTOP_FIRST_APPS = new Set([
+  "whatsapp",
+  "facebook",
+  "youtube",
+  "spotify",
+  "telegram",
+  "discord",
+  "instagram",
+  "tiktok",
+  "twitter",
+]);
+
+/** Explicit-web URLs per canonical app (web.whatsapp.com etc.). */
+const WEB_URLS: Record<string, string> = {
+  whatsapp: "https://web.whatsapp.com",
+  facebook: "https://facebook.com",
+  youtube: "https://www.youtube.com",
+  spotify: "https://open.spotify.com",
+  telegram: "https://web.telegram.org",
+  discord: "https://discord.com/channels/@me",
+  instagram: "https://www.instagram.com",
+  tiktok: "https://www.tiktok.com",
+  twitter: "https://x.com",
+  google: "https://www.google.com",
+  github: "https://github.com",
+  gmail: "https://mail.google.com",
+};
+
+/** True only for explicit web/browser phrasing (desktop is the default). */
+function wantsWebTarget(cleaned: string): boolean {
+  return (
+    /\b(?:web|website|browser)\b/u.test(cleaned) ||
+    /\bin\s+(?:chrome|edge|firefox)\b/u.test(cleaned) ||
+    /\b(?:chrome|edge|firefox)\s*(?:e|এ|তে)(?![\p{L}\p{N}_])/u.test(cleaned) ||
+    /ওয়েবে|ব্রাউজারে|ওয়েবসাইটে/u.test(cleaned)
+  );
+}
 
 const APP_ALIASES: Record<string, string> = {
   chrome: "chrome",
@@ -85,7 +130,11 @@ const APP_ALIASES: Record<string, string> = {
   "নোটপ্যাড": "notepad",
   explorer: "explorer",
   "file explorer": "explorer",
+  "file manager": "explorer",
+  "this pc": "explorer",
+  "my computer": "explorer",
   "এক্সপ্লোরার": "explorer",
+  "ফাইল ম্যানেজার": "explorer",
   terminal: "terminal",
   "windows terminal": "terminal",
   "টার্মিনাল": "terminal",
@@ -100,6 +149,17 @@ const APP_ALIASES: Record<string, string> = {
   "হোয়াটসঅ্যাপে": "whatsapp",
   "হোয়াটসএপ": "whatsapp",
   "হোয়াটসএপে": "whatsapp",
+  telegram: "telegram",
+  "টেলিগ্রাম": "telegram",
+  "টেলিগ্রামে": "telegram",
+  discord: "discord",
+  "ডিসকর্ড": "discord",
+  "ডিসকর্ডে": "discord",
+  instagram: "instagram",
+  "ইনস্টাগ্রাম": "instagram",
+  "ইনস্টাগ্রামে": "instagram",
+  twitter: "twitter",
+  tiktok: "tiktok",
   youtube: "youtube",
   "ইউটিউব": "youtube",
   "ইউটিউবে": "youtube",
@@ -113,6 +173,7 @@ const APP_ALIASES: Record<string, string> = {
 
 const YOUTUBE_FILLER = new Set([
   "youtube",
+  "web",
   "ইউটিউব",
   "open",
   "kore",
@@ -188,6 +249,9 @@ function foldAliases(input: string): string {
     .replace(/ফেস[\s-]*বুকে?/giu, "facebook")
     .replace(/insta\s*gram/giu, "instagram")
     .replace(/গুগলে?/giu, "google")
+    .replace(/টেলি[\s-]*গ্রামে?/giu, "telegram")
+    .replace(/ডিস[\s-]*কর্ডে?/giu, "discord")
+    .replace(/ইনস্টা[\s-]*গ্রামে?/giu, "instagram")
     .replace(/\s+/gu, " ")
     .trim();
 }
@@ -333,8 +397,16 @@ function parseYouTube(original: string, cleaned: string): LocalCommand | null {
       };
     }
   }
+  if (wantsWebTarget(cleaned)) {
+    return {
+      action: { type: "open_url", url: WEB_URLS.youtube as string },
+      confirmation: isBangla(original) ? "YouTube খুলছি।" : "Opening YouTube on your PC.",
+      label: "Open YouTube (web)",
+    };
+  }
+  // Desktop-first: agent tries an installed YouTube app/PWA, else the site.
   return {
-    action: { type: "open_url", url: SITE_URLS.youtube as string },
+    action: { type: "open_app", name: "youtube", target: "desktop" },
     confirmation: isBangla(original) ? "YouTube খুলছি।" : "Opening YouTube on your PC.",
     label: "Open YouTube",
   };
@@ -358,6 +430,9 @@ function parseOpen(original: string, cleaned: string): LocalCommand | null {
     .sort((a, b) => b.length - a.length)
     .map((alias) => alias.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
     .join("|");
+  // Optional "desktop/app" suffix between alias and verb ("telegram desktop
+  // khule dao") keeps flexible Bangla/Banglish word order working.
+  const aliasSuffix = String.raw`(?:\s+(?:desktop|app|web(?:-?e)?|ডেস্কটপ|অ্যাপটা?))?`;
   const match =
     cleaned.match(
       new RegExp(
@@ -366,12 +441,35 @@ function parseOpen(original: string, cleaned: string): LocalCommand | null {
       ),
     ) ??
     cleaned.match(
-      new RegExp(`\\b(${aliases})\\s+(?:${OPEN_VERBS})(?=\\s|$)`, "u"),
+      new RegExp(`(?:^|\\s)(${aliases})${aliasSuffix}\\s+(?:${OPEN_VERBS})(?=\\s|$)`, "u"),
     ) ??
     cleaned.match(new RegExp(`^(${aliases})$`, "u"));
   if (!match?.[1]) return null;
   const spoken = match[1];
-  const site = SITE_URLS[spoken];
+  const canonical =
+    APP_ALIASES[spoken] ??
+    (spoken === "fb" ? "facebook" : spoken === "x" ? "twitter" : spoken);
+  // Explicit web/browser phrasing skips the desktop app entirely.
+  if (wantsWebTarget(cleaned) && WEB_URLS[canonical]) {
+    return {
+      action: { type: "open_url", url: WEB_URLS[canonical] as string },
+      confirmation: isBangla(original)
+        ? `${spoken} খুলছি।`
+        : `Opening ${spoken} on your PC.`,
+      label: `Open ${spoken} (web)`,
+    };
+  }
+  // Desktop-first for app-like targets; pure websites stay browser opens.
+  if (DESKTOP_FIRST_APPS.has(canonical)) {
+    return {
+      action: { type: "open_app", name: canonical, target: "desktop" },
+      confirmation: isBangla(original)
+        ? `${spoken} খুলছি।`
+        : `Opening ${spoken} on your PC.`,
+      label: `Open ${spoken}`,
+    };
+  }
+  const site = SITE_URLS[spoken] ?? SITE_URLS[canonical];
   if (site) {
     return {
       action: { type: "open_url", url: site },
@@ -384,7 +482,7 @@ function parseOpen(original: string, cleaned: string): LocalCommand | null {
   const app = APP_ALIASES[spoken];
   if (!app) return null;
   return {
-    action: { type: "open_app", name: app },
+    action: { type: "open_app", name: app, target: "desktop" },
     confirmation: isBangla(original)
       ? `${spoken} খুলছি।`
       : `Opening ${spoken} on your PC.`,
@@ -490,7 +588,7 @@ export async function probeLocalBridge(
 function actionArgs(action: LocalCommandAction): Record<string, unknown> {
   switch (action.type) {
     case "open_app":
-      return { name: action.name };
+      return { name: action.name, target: action.target ?? "desktop" };
     case "open_url":
       return { url: action.url };
     case "youtube_search":

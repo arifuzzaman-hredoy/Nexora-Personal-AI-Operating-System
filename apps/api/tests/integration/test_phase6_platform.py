@@ -166,9 +166,11 @@ def test_registry_prioritizes_strong_free_models() -> None:
     assert chained[0] == "groq:openai/gpt-oss-20b"
 
 
-def test_registry_excludes_broken_muse_from_tool_routes() -> None:
+def test_registry_excludes_removed_muse_from_all_routes() -> None:
     """Muse Ember hallucinated confirmations and broke planner JSON live:
-    it must never serve a tool-calling route when an alternative exists."""
+    it is removed outright — never routed for tools OR plain chat, even when
+    a stale enabled row exists. Gemini free tier outranks weaker fallbacks
+    so rate limits fail over to Google AI Studio, not to removed slugs."""
     from app.ai.providers.fake import FakeProvider
     from app.ai.providers.registry import ProviderRegistry, Route
 
@@ -180,16 +182,32 @@ def test_registry_excludes_broken_muse_from_tool_routes() -> None:
         "groq", "llama-3.3-70b-versatile", billing="free_tier", verified=True,
         supports_tools=True, supports_json=True,
     )
+    gemini = _model(
+        "google_ai_studio", "gemini-2.5-flash", billing="free_tier", verified=True,
+        supports_tools=True, supports_json=True,
+    )
+    scout = _model(
+        "groq", "meta-llama/llama-4-scout-17b-16e-instruct", billing="free_tier",
+        verified=True, supports_tools=True, supports_json=True,
+    )
     registry = ProviderRegistry(
-        [Route(provider=FakeProvider(), model=muse), Route(provider=FakeProvider(), model=groq)],
+        [
+            Route(provider=FakeProvider(), model=muse),
+            Route(provider=FakeProvider(), model=scout),
+            Route(provider=FakeProvider(), model=gemini),
+            Route(provider=FakeProvider(), model=groq),
+        ],
         free_only=True,
     )
     tool_names = [r.model.qualified_name for r in registry.route(needs_tools=True, needs_json=True)]
     assert "openrouter:meta/muse-ember-1.1:free" not in tool_names
     assert tool_names[0] == "groq:llama-3.3-70b-versatile"
-    # Plain chat (no tools) may still use it as a last-resort route.
     chat_names = [r.model.qualified_name for r in registry.route()]
-    assert chat_names[-1] == "openrouter:meta/muse-ember-1.1:free"
+    assert "openrouter:meta/muse-ember-1.1:free" not in chat_names
+    # Gemini is the first failover after the strongest Groq model.
+    assert chat_names.index("google_ai_studio:gemini-2.5-flash") < chat_names.index(
+        "groq:meta-llama/llama-4-scout-17b-16e-instruct"
+    )
 
 
 def test_registry_load_excludes_fake_provider_in_production() -> None:

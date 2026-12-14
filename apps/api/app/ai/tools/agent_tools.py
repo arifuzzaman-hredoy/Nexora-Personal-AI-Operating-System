@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import urllib.parse
 from datetime import timedelta
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
@@ -47,6 +47,10 @@ class SystemInfoArgs(_Base):
 
 class OpenAppArgs(_Base):
     name: str = Field(min_length=1, max_length=60)
+    # Desktop-first by default: the Local Agent launches the installed
+    # Windows/Store app and only falls back to the web version when no
+    # desktop app exists. "web" is for explicit browser/website requests.
+    target: Literal["desktop", "web"] = "desktop"
 
 
 class AgentTaskArgs(_Base):
@@ -230,7 +234,9 @@ async def system_info(ctx: ToolContext, args: SystemInfoArgs) -> dict[str, Any]:
 
 
 async def open_app(ctx: ToolContext, args: OpenAppArgs) -> dict[str, Any]:
-    return await _enqueue(ctx, "app.open", {"name": args.name}, wait=True)
+    return await _enqueue(
+        ctx, "app.open", {"name": args.name, "target": args.target}, wait=True
+    )
 
 
 async def open_url(ctx: ToolContext, args: OpenUrlArgs) -> dict[str, Any]:
@@ -319,9 +325,13 @@ AGENT_TOOLS: list[tuple[str, str, str, Level, type[BaseModel], Any, bool]] = [
         "computer.open_app",
         "computer",
         "Open an application on the owner's Windows computer in ONE step (Chrome, "
-        "Edge, Firefox, VS Code, Notepad, WhatsApp, Explorer, Terminal, Docker "
-        "Desktop, PowerShell, TikTok, YouTube, Spotify, Calculator). Use this for "
-        "EVERY 'open <app>' request instead of computer.agent_task; for YouTube "
+        "Edge, Firefox, VS Code, Notepad, WhatsApp, Facebook, Telegram, Discord, "
+        "Spotify, Instagram, Explorer/File Manager, Terminal, Docker "
+        "Desktop, PowerShell, Calculator). DESKTOP-FIRST: target='desktop' (default) "
+        "launches the installed Windows/Store app and only falls back to the web "
+        "version when no desktop app exists; use target='web' ONLY when the user "
+        "explicitly says web/browser/website/'in chrome'. Use this for EVERY "
+        "'open <app>' request instead of computer.agent_task; for YouTube "
         "searches use computer.youtube_search instead.",
         1,
         OpenAppArgs,

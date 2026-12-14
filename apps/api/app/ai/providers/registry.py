@@ -100,23 +100,29 @@ def _free_only_allows(model: AIModel, *, free_only: bool) -> bool:
 # rate-limited or unavailable.
 _MODEL_PRIORITY: dict[str, int] = {
     "llama-3.3-70b-versatile": 0,
-    "meta-llama/llama-4-scout-17b-16e-instruct": 1,
-    "gemini-2.5-flash": 2,
-    "gemini-2.0-flash": 3,
+    # Gemini free tier is prioritized right after the strongest Groq chat
+    # model so a Groq rate limit fails over to Google AI Studio instead of
+    # burning down to weak OpenRouter free slugs.
+    "gemini-2.5-flash": 1,
+    "gemini-2.0-flash": 2,
+    "meta-llama/llama-4-scout-17b-16e-instruct": 3,
     "qwen/qwen3.8-27b": 4,
     "gemini-2.5-flash-lite": 5,
-    "nvidia/nemotron-3.5-super-vl:free": 6,
-    "openai/gpt-oss-120b": 7,
-    "recursive/flint-v1.1:free": 8,
-    "openai/gpt-oss-20b": 9,
-    # Muse Ember was observed live burning 2k-4.3k slow reasoning tokens
-    # while hallucinating confirmations and failing planner JSON
-    # (PLAN_INVALID). It is demoted to last resort and excluded below
-    # whenever tool-calling matters and an alternative exists.
-    "meta/muse-ember-1.1:free": 90,
+    "llama-3.3-70b": 6,
+    "qwen-3-32b": 7,
+    "nvidia/nemotron-3.5-super-vl:free": 8,
+    "openai/gpt-oss-120b": 9,
+    "recursive/flint-v1.1:free": 10,
+    "openai/gpt-oss-20b": 11,
 }
 
-_BROKEN_FOR_TOOLS = {"meta/muse-ember-1.1:free"}
+# Removed for cause (observed live): Muse Ember burned 2k-4.3k slow reasoning
+# tokens while hallucinating "Opening..." confirmations and failing planner
+# JSON. It must never be routed again — not for tools, not for chat — even if
+# a stale enabled row still exists in the models table.
+REMOVED_MODEL_IDS = frozenset({"meta/muse-ember-1.1:free"})
+
+_BROKEN_FOR_TOOLS = REMOVED_MODEL_IDS
 
 
 def _model_priority(model: AIModel) -> int:
@@ -149,6 +155,8 @@ class ProviderRegistry:
         )
         routes: list[Route] = []
         for model in model_rows:
+            if model.model_id in REMOVED_MODEL_IDS:
+                continue
             row = provider_rows.get(model.provider_name)
             if row is None or not row.is_enabled:
                 continue
@@ -239,7 +247,8 @@ class ProviderRegistry:
         candidates = [
             route
             for route in self._routes
-            if _free_only_allows(route.model, free_only=self.free_only)
+            if route.model.model_id not in REMOVED_MODEL_IDS
+            and _free_only_allows(route.model, free_only=self.free_only)
         ]
 
         def capable(route: Route) -> bool:

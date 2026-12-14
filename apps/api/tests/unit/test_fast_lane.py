@@ -73,6 +73,7 @@ def test_fast_answer_prompt_is_direct_and_carries_soul_memory() -> None:
     system = messages[0]["content"]
     assert "Never return JSON" in system
     assert "planner" not in system.lower()
+    assert "Opening" in system and "never say" in system.lower()
     assert "NEXORA PC Bridge" in system
     assert "Never claim to be server-only" in system
     assert "SOUL: personality=warm" in system
