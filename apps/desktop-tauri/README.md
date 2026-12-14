@@ -19,14 +19,26 @@ A thin, secure desktop shell around the **central** NEXORA web backend.
 
 ## Build (Windows)
 
-Prerequisites: Rust (cargo), Microsoft C++ Build Tools, WebView2 runtime (preinstalled on Windows 11).
+Prerequisites: Rust (cargo), Microsoft C++ Build Tools, WebView2 runtime (preinstalled on Windows 11), Node 22, Python 3 (for the agent sidecar).
 
 ```powershell
-cd apps/desktop-tauri/src-tauri
-cargo check            # type/compile check (downloads crates on first run)
-cargo tauri build      # requires the Tauri CLI: cargo install tauri-cli --locked
+# 1. Build the Local Agent sidecar (PyInstaller --onefile --noconsole).
+#    Produces apps/local-agent/dist/nexora-agent.exe, a dist/windows/ copy,
+#    and the Tauri sidecar at src-tauri/binaries/nexora-agent-<triple>.exe.
+pwsh -File apps/local-agent/build_exe.ps1
+
+# 2. Build the shell + NSIS installer (Tauri CLI via npm).
+cd apps/desktop-tauri
+npm ci
+npm run build
 ```
 
-Status: scaffold committed in Phase 6. A verified `.exe`/NSIS installer is recorded in `docs/PHASE6_DESKTOP_APPLICATION.md` only after a successful local build on this machine (no claimed binary without evidence).
+Outputs:
 
-> Resource note: first `cargo check/build` downloads several hundred MB of crates and compiles Tauri — run it while the machine is otherwise idle, expect 10–30 minutes cold.
+- `src-tauri/target/release/bundle/nsis/NEXORA_0.1.0_x64-setup.exe` — installer (also embeds `nexora-agent.exe`).
+- `src-tauri/target/release/nexora-desktop.exe` — standalone shell (copy as `NEXORA.exe`).
+- Convenience copies land in repo-root `dist/windows/`.
+
+On launch the shell best-effort starts the bundled `nexora-agent.exe` sitting next to it (with a paired `agent_config.json` beside it, or under `%LOCALAPPDATA%\NEXORA`) so the loopback bridge on `127.0.0.1:8765` is up; the agent enforces its own single-instance lock. The CSP in `tauri.conf.json` allows the bridge origin for PC actions/local TTS (`connect-src`/`media-src`) and `blob:`/`data:` media/images for TTS playback and camera/screen-share captures. Microphone/camera work through WebView2's standard permission prompt (consent-gated by Windows and by the web app's Permissions-Policy); the shell grants no filesystem/shell capabilities to web content.
+
+Status: verified locally and via the manual `windows-exe.yml` GitHub Actions workflow, which uploads `NEXORA_*_x64-setup.exe`, `NEXORA.exe` and `nexora-agent.exe` as the `nexora-windows-exe` artifact.

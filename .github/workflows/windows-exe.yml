@@ -1,0 +1,69 @@
+name: Windows EXE (manual/tag build)
+
+# Manual-only packaging workflow: builds the NEXORA Windows NSIS installer
+# (Tauri v2 shell + bundled nexora-agent.exe sidecar) and the standalone
+# agent executable, then uploads them as workflow artifacts. Unsigned
+# sideload builds for the owner — it never runs on push/PR, never signs a
+# release, and publishes nothing. Trigger it from the Actions tab
+# ("Run workflow") or by pushing a v* tag.
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows-exe:
+    name: Build NEXORA setup.exe + nexora-agent.exe
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/desktop-tauri/package-lock.json
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Rust (MSVC)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Install Tauri CLI (npm)
+        working-directory: apps/desktop-tauri
+        run: npm ci
+
+      - name: Build nexora-agent.exe (PyInstaller sidecar)
+        shell: pwsh
+        run: ./apps/local-agent/build_exe.ps1
+
+      - name: Build NEXORA NSIS installer
+        working-directory: apps/desktop-tauri
+        run: npm run build
+
+      - name: Collect Windows artifacts
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist/windows | Out-Null
+          Copy-Item apps/local-agent/dist/nexora-agent.exe dist/windows/ -Force
+          Copy-Item apps/desktop-tauri/src-tauri/target/release/bundle/nsis/NEXORA_*_x64-setup.exe dist/windows/ -Force
+          Copy-Item apps/desktop-tauri/src-tauri/target/release/nexora-desktop.exe dist/windows/NEXORA.exe -Force
+          Get-ChildItem dist/windows | Select-Object Name, Length
+
+      - name: Upload Windows EXE artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: nexora-windows-exe
+          path: dist/windows
+          if-no-files-found: error

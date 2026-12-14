@@ -28,6 +28,24 @@ inbound port is opened.
    log file, `--interval` to change the idle poll interval. Only one instance
    can run per install (OS lock file `agent.lock`); a second exits with code 3.
 
+## Standalone `nexora-agent.exe` (optional)
+
+Package the agent as a single background executable (no Python install needed
+on the target machine; Edge TTS included):
+
+```powershell
+pwsh -File .\build_exe.ps1
+# -> dist\nexora-agent.exe (+ repo dist\windows\ copy and the Tauri sidecar)
+```
+
+The exe still reads its paired `agent_config.json` from the folder it runs in
+(when frozen, the default config path is next to the `.exe`; pass `--config`
+to override). Nothing secret is baked into the binary. The NEXORA desktop
+shell (`apps/desktop-tauri`) bundles this exe as its sidecar and starts it on
+launch; `install_autostart.ps1 -Enable` prefers the exe (same folder, agent
+`dist\`, or repo `dist\windows\`) over `pythonw`, falling back to `pythonw`
+when no exe has been built.
+
 ## Localhost bridge (`127.0.0.1:8765`)
 
 The paired agent hosts a thread-safe loopback server so the owner's desktop

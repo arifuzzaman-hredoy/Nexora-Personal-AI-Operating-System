@@ -2391,8 +2391,14 @@ def redirect_output(log_path: Path) -> None:
 
 
 def main() -> int:
+    # Frozen (PyInstaller --onefile): __file__ lives in the temp extraction
+    # dir, so the paired config is expected next to the .exe itself.
+    if getattr(sys, "frozen", False):
+        default_config = str(Path(sys.executable).with_name("agent_config.json"))
+    else:
+        default_config = str(Path(__file__).with_name("agent_config.json"))
     parser = argparse.ArgumentParser(description="NEXORA Windows Local Agent")
-    parser.add_argument("--config", default=str(Path(__file__).with_name("agent_config.json")))
+    parser.add_argument("--config", default=default_config)
     parser.add_argument("--once", action="store_true", help="poll once and exit")
     parser.add_argument("--interval", type=float, default=0.4, help="idle poll interval seconds")
     parser.add_argument("--max-iterations", type=int, default=0, help="0 = unlimited")

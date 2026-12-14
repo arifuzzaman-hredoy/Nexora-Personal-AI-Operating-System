@@ -1,0 +1,14 @@
+{
+  "name": "nexora-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "NEXORA Windows desktop shell (Tauri v2, NSIS installer) with the Local Agent sidecar.",
+  "scripts": {
+    "tauri": "tauri",
+    "build": "tauri build",
+    "build:agent": "pwsh -NoProfile -File ../local-agent/build_exe.ps1"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.0.0"
+  }
+}

@@ -22,6 +22,36 @@ $startupDir = [Environment]::GetFolderPath("Startup")
 $shortcutPath = Join-Path $startupDir "NEXORA Local Agent.lnk"
 $logPath = Join-Path $env:LOCALAPPDATA "NEXORA\agent.log"
 
+function Resolve-AgentLauncher {
+    # Prefer the standalone PyInstaller executable when it has been built
+    # (next to this script, the agent dist folder, or the repo dist/windows
+    # copy); fall back to pythonw running the script.
+    $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
+    $candidates = @(
+        (Join-Path $PSScriptRoot "nexora-agent.exe"),
+        (Join-Path $PSScriptRoot "dist\nexora-agent.exe"),
+        (Join-Path $repoRoot "dist\windows\nexora-agent.exe")
+    )
+    foreach ($candidate in $candidates) {
+        if (Test-Path $candidate) {
+            return @{
+                Kind    = "exe"
+                Target  = $candidate
+                Args    = "--config `"$configPath`" --log `"$logPath`""
+                Display = $candidate
+            }
+        }
+    }
+    $pythonw = (Get-Command pythonw.exe -ErrorAction SilentlyContinue).Source
+    if (-not $pythonw) { $pythonw = (Get-Command python.exe -ErrorAction SilentlyContinue).Source }
+    return @{
+        Kind    = "pythonw"
+        Target  = $pythonw
+        Args    = "`"$agentScript`" --config `"$configPath`" --log `"$logPath`""
+        Display = "$pythonw nexora_agent.py"
+    }
+}
+
 function Show-Status {
     $exists = Test-Path $shortcutPath
     Write-Output "autostart: $(if ($exists) { 'ENABLED' } else { 'DISABLED' })"
@@ -29,9 +59,11 @@ function Show-Status {
     Write-Output "agent:      $agentScript"
     Write-Output "config:     $configPath $(if (Test-Path $configPath) { '(present)' } else { '(MISSING - pair the agent first)' })"
     Write-Output "log:        $logPath"
-    Write-Output "note:       pythonw has no console; output is appended to the log above."
-    $running = Get-CimInstance Win32_Process -Filter "Name = 'pythonw.exe' OR Name = 'python.exe'" -ErrorAction SilentlyContinue |
-        Where-Object { $_.CommandLine -like "*nexora_agent.py*" }
+    $launcher = Resolve-AgentLauncher
+    Write-Output "launcher:   $($launcher.Kind) -> $($launcher.Display)"
+    Write-Output "note:       the exe/pythonw runs with no console; output is appended to the log above."
+    $running = Get-CimInstance Win32_Process -Filter "Name = 'pythonw.exe' OR Name = 'python.exe' OR Name = 'nexora-agent.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -like "*nexora_agent.py*" -or $_.Name -eq "nexora-agent.exe" }
     Write-Output "running:    $(if ($running) { 'YES (' + @($running).Count + ' process)' } else { 'no' })"
 }
 
@@ -40,17 +72,18 @@ if ($Enable) {
     if (-not (Test-Path $configPath)) {
         throw "agent_config.json is missing. Pair the agent in NEXORA web first (see README)."
     }
-    $pythonw = (Get-Command pythonw.exe -ErrorAction SilentlyContinue).Source
-    if (-not $pythonw) { throw "pythonw.exe not found in PATH. Install Python for Windows first." }
+    $launcher = Resolve-AgentLauncher
+    if (-not $launcher.Target) { throw "No nexora-agent.exe or pythonw.exe found. Build the exe (build_exe.ps1) or install Python for Windows first." }
     $shell = New-Object -ComObject WScript.Shell
     $shortcut = $shell.CreateShortcut($shortcutPath)
-    # Visible, inspectable command line: pythonw agent --config ... --log ...
-    $shortcut.TargetPath = $pythonw
-    $shortcut.Arguments = "`"$agentScript`" --config `"$configPath`" --log `"$logPath`""
+    # Visible, inspectable command line: nexora-agent.exe --config ... --log ...
+    # (or pythonw nexora_agent.py --config ... --log ... as the fallback).
+    $shortcut.TargetPath = $launcher.Target
+    $shortcut.Arguments = $launcher.Args
     $shortcut.WorkingDirectory = $PSScriptRoot
     $shortcut.Description = "NEXORA Windows Local Agent (visible in Task Manager; disable with -Disable)"
     $shortcut.Save()
-    Write-Output "Autostart ENABLED for the current user."
+    Write-Output "Autostart ENABLED for the current user (launcher: $($launcher.Kind))."
     Show-Status
     exit 0
 }

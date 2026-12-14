@@ -12,7 +12,7 @@
   "app": {
     "withGlobalTauri": false,
     "security": {
-      "csp": "default-src 'self' https://nexora.oxytumzone.com http://localhost:3000 http://127.0.0.1:3000; img-src 'self' data: https://nexora.oxytumzone.com http://localhost:3000; style-src 'self' 'unsafe-inline'; script-src 'self' https://nexora.oxytumzone.com 'unsafe-inline' 'unsafe-eval'"
+      "csp": "default-src 'self' https://nexora.oxytumzone.com http://localhost:3000 http://127.0.0.1:3000; script-src 'self' https://nexora.oxytumzone.com 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; font-src 'self' data: https://nexora.oxytumzone.com; img-src 'self' data: blob: https://nexora.oxytumzone.com http://localhost:3000 http://127.0.0.1:8765; media-src 'self' blob: data: https://nexora.oxytumzone.com http://localhost:3000 http://127.0.0.1:8765; connect-src 'self' blob: https://nexora.oxytumzone.com http://localhost:3000 http://127.0.0.1:3000 http://127.0.0.1:8765; worker-src 'self' blob:"
     },
     "windows": [
       {
@@ -24,15 +24,17 @@
         "minHeight": 600,
         "resizable": true,
         "fullscreen": false,
-        "url": "https://nexora.oxytumzone.com"
+        "url": "https://nexora.oxytumzone.com/jarvis"
       }
     ]
   },
   "bundle": {
     "active": true,
     "targets": ["nsis"],
+    "icon": ["icons/icon.ico", "icons/icon.png"],
+    "externalBin": ["binaries/nexora-agent"],
     "category": "Utility",
     "shortDescription": "NEXORA Personal AI Operating System",
-    "longDescription": "Secure desktop shell for the central NEXORA backend (web app). All data, memory and permissions live server-side; this shell holds no user data and exposes no filesystem/shell capabilities."
+    "longDescription": "Secure desktop shell for the central NEXORA backend (web app) with the paired NEXORA Local Agent sidecar (loopback PC bridge + local Edge TTS on 127.0.0.1:8765). All data, memory and permissions live server-side; this shell holds no user data and exposes no filesystem/shell capabilities to the web content."
   }
 }
