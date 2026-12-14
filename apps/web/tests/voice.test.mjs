@@ -209,6 +209,22 @@ test("single-playback mutex: one shared element, generation claims, no overlap",
   assert.match(source, /"Escape"/);
 });
 
+test("global hotkey toggles voice from any app; blur never pauses listening", () => {
+  const source = read("components/chat/voice-controls.tsx");
+  // Tauri global-shortcut event is listened for and toggles listening.
+  assert.match(source, /nexora:toggle-voice/);
+  assert.match(source, /@tauri-apps\/api\/event/);
+  assert.match(source, /toggleListeningRef\.current\(\)/);
+  // The mini HUD pill surfaces when the hotkey fires.
+  assert.match(source, /hudVisible/);
+  // VOICE / AGENT stays active when the window loses focus: no blur or
+  // visibilitychange handlers may pause/stop recognition (cooldown + echo
+  // filters still apply while speaking).
+  assert.doesNotMatch(source, /addEventListener\(\s*["']blur["']/);
+  assert.doesNotMatch(source, /addEventListener\(\s*["']visibilitychange["']/);
+  assert.doesNotMatch(source, /document\.hidden/);
+});
+
 test("voice controls server-render without browser globals", async () => {
   const { VoiceControls } = await jiti.import("../components/chat/voice-controls.tsx");
   const html = renderToStaticMarkup(

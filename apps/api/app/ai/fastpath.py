@@ -296,16 +296,100 @@ def _youtube_query(original: str) -> str:
     return " ".join(kept).strip()
 
 
+_WA_MSG_NOUNS = r"(?:message|msg|sms|masses|massage)"
+_WA_SEND_VERBS = r"(?:send|give|tell|write|pathao|dao|পাঠাও|পাঠিয়ে\s+দাও)"
+
+
+def _clean_wa_contact(raw: str) -> str:
+    contact = (raw or "").strip(" ,.!?")
+    previous: str | None = None
+    while previous != contact:
+        previous = contact
+        contact = re.sub(
+            r"^(open|kore|koro|kor|e|te|ke)\s+", "", contact, flags=re.IGNORECASE
+        ).strip(" ,.!?")
+    contact = re.sub(
+        r"\s+(?:on\s+whatsapp|koro|kor|dao|pathao|chalu\s+koro|send)\s*$",
+        "",
+        contact,
+        flags=re.IGNORECASE,
+    ).strip(" ,.!?")
+    return contact
+
+
+def _clean_wa_message(raw: str) -> str:
+    message = (raw or "").strip(" ,.!?")
+    message = re.sub(
+        r"\s+(?:dao|pathao|send|পাঠাও|পাঠিয়ে\s+দাও)\s*$",
+        "",
+        message,
+        flags=re.IGNORECASE,
+    ).strip(" ,.!?")
+    # STT often renders the word "message" as masses/msg/sms after the real
+    # text ("give hello masses to mahi") — drop that trailing token only.
+    message = re.sub(
+        r"\s+(?:masses|massage|msg|sms)\s*$", "", message, flags=re.IGNORECASE
+    ).strip(" ,.!?")
+    return message
+
+
+def _wa_message_action(contact: str, message: str) -> FastPathAction | None:
+    if (
+        contact
+        and message
+        and len(contact) <= 80
+        and len(message) <= 2000
+        and contact.lower() not in _YOUTUBE_FILLER
+    ):
+        return FastPathAction(
+            tool="computer.whatsapp_message",
+            args={"contact": contact, "message": message},
+            kind="proposal",
+            intent="whatsapp_message",
+        )
+    return None
+
+
+def _detect_whatsapp_call(folded: str) -> FastPathAction | None:
+    """Compound call actions must win over plain open_app("whatsapp")."""
+    if "whatsapp" not in folded or not re.search(r"\bcall\b|\bphon", folded, re.IGNORECASE):
+        return None
+    mode = "video" if "video" in folded.lower() else "voice"
+    patterns = [
+        # "whatsapp call <contact>" / "call <contact> on whatsapp"
+        r"\b(?:video\s+)?call\s+(.+?)\s*$",
+        # "whatsapp e <contact> ke call koro"
+        r"whatsapp\b.*?\b(.+?)\s+ke\s+(?:video\s+)?call"
+        r"(?:\s+(?:koro|kor|dao|chalu\s+koro))?\s*$",
+    ]
+    for pattern in patterns:
+        match = re.search(pattern, folded, flags=re.IGNORECASE)
+        if not match:
+            continue
+        contact = _clean_wa_contact(match.group(1))
+        if contact and len(contact) <= 80 and contact.lower() not in _YOUTUBE_FILLER:
+            return FastPathAction(
+                tool="computer.whatsapp_call",
+                args={"contact": contact, "mode": mode},
+                kind="proposal",
+                intent="whatsapp_call",
+            )
+    return None
+
+
 def _detect_whatsapp_message(folded: str) -> FastPathAction | None:
-    # English: "send <message> to <contact> on whatsapp"
+    # Compound actions are matched FIRST (before any plain open_app path in
+    # detect_fast_path), so "open my WhatsApp and give hi message mahi
+    # Bhaiya" sends the message instead of merely opening WhatsApp.
+    # English: "send/give <message> to <contact> on whatsapp"
     match = re.search(
-        r"send\s+(.+?)\s+to\s+(.+?)(?:\s+on\s+whatsapp)?\s*$",
+        r"(?:send|give|tell|write)\s+(.+?)\s+to\s+(.+?)(?:\s+on\s+whatsapp)?\s*$",
         folded,
         flags=re.IGNORECASE,
     )
     if match and "whatsapp" in folded:
-        message = match.group(1).strip()
-        contact: str = match.group(2).strip()
+        message = _clean_wa_message(match.group(1))
+        contact: str = _clean_wa_contact(match.group(2))
         if contact and message and len(contact) <= 80 and len(message) <= 2000:
             return FastPathAction(
                 tool="computer.whatsapp_message",
@@ -313,6 +397,20 @@ def _detect_whatsapp_message(folded: str) -> FastPathAction | None:
                 kind="proposal",
                 intent="whatsapp_message",
             )
+    # Compound: "open my WhatsApp and give hi message mahi Bhaiya" (also STT
+    # variants msg/sms/masses): <verb> <message> <noun> <contact>.
+    match = re.search(
+        rf"whatsapp\b\s*(?:and\s+)?{_WA_SEND_VERBS}\s+(.+?)\s+{_WA_MSG_NOUNS}"
+        rf"\s+(?:to\s+)?(.+?)\s*$",
+        folded,
+        flags=re.IGNORECASE,
+    )
+    if match:
+        action = _wa_message_action(
+            _clean_wa_contact(match.group(2)), _clean_wa_message(match.group(1))
+        )
+        if action is not None:
+            return action
     # Banglish/Bangla: "whatsapp e <contact> ke <message> dao/pathao"
     match = re.search(
         r"whatsapp\b.*?\b([A-Za-z\u0980-\u09FF][\w\u0980-\u09FF .-]{0,60}?)"
@@ -371,6 +469,120 @@ def _detect_whatsapp_message(folded: str) -> FastPathAction | None:
                 args={"contact": contact, "message": message},
                 kind="proposal",
                 intent="whatsapp_message",
+            )
+    # Generic noun form: "whatsapp <message> message <contact>" (STT variants
+    # msg/sms/masses included via _WA_MSG_NOUNS). Runs last so the ke-forms
+    # above keep priority.
+    match = re.search(
+        rf"whatsapp\b\s*(?:and\s+)?(.+?)\s+{_WA_MSG_NOUNS}\s+(?:to\s+)?(.+?)\s*$",
+        folded,
+        flags=re.IGNORECASE,
+    )
+    if match:
+        action = _wa_message_action(
+            _clean_wa_contact(match.group(2)), _clean_wa_message(match.group(1))
+        )
+        if action is not None:
+            return action
+    return None
+
+
+def _detect_in_app_action(folded: str) -> FastPathAction | None:
+    """Foreground-app commands: media, scroll, click, type, tab keys.
+
+    These target whatever Windows app is currently in front (the agent
+    resolves the foreground window at execution time). Anchored, short
+    voice phrasings only — prose and questions never match here (the
+    informational/negation guards already ran in detect_fast_path).
+    """
+    text = folded.strip()
+    # Media transport on the foreground app / system media session.
+    if re.search(r"\bvolume\s+up\b", text) or re.fullmatch(r"(?:volume\s+)?louder", text):
+        return FastPathAction(
+            tool="computer.media_control", args={"action": "volume_up"},
+            kind="tool", intent="media_volume_up",
+        )
+    if re.search(r"\bvolume\s+down\b", text) or re.fullmatch(r"(?:volume\s+)?quieter|softer", text):
+        return FastPathAction(
+            tool="computer.media_control", args={"action": "volume_down"},
+            kind="tool", intent="media_volume_down",
+        )
+    mute_re = r"(?:please\s+)?(?:mute|unmute|silent)(?:\s+(?:the\s+)?(?:sound|audio))?"
+    if re.fullmatch(mute_re, text):
+        return FastPathAction(
+            tool="computer.media_control", args={"action": "mute"},
+            kind="tool", intent="media_mute",
+        )
+    if re.search(r"\b(?:next|skip)\s+(?:song|track|video)\b", text) or text in {
+        "next", "skip this", "next song", "next track",
+    }:
+        return FastPathAction(
+            tool="computer.media_control", args={"action": "next"},
+            kind="tool", intent="media_next",
+        )
+    if re.search(r"\bprevious\s+(?:song|track|video)\b", text) or text in {
+        "previous", "previous song", "previous track",
+    }:
+        return FastPathAction(
+            tool="computer.media_control", args={"action": "previous"},
+            kind="tool", intent="media_previous",
+        )
+    if re.fullmatch(
+        r"(?:please\s+)?(?:pause|play|resume|stop\s+the\s+(?:video|music|song))"
+        r"(?:\s+(?:the\s+)?(?:video|music|song|audio|youtube))?",
+        text,
+    ):
+        return FastPathAction(
+            tool="computer.media_control", args={"action": "play_pause"},
+            kind="tool", intent="media_play_pause",
+        )
+    # Scrolling the foreground app.
+    if re.fullmatch(r"(?:please\s+)?scroll(?:\s+(?:down|up|please))?\s*", text) or (
+        "scroll down" in text or "scroll up" in text
+    ):
+        down = "scroll up" not in text
+        return FastPathAction(
+            tool="computer.scroll", args={"dy": -600 if down else 600},
+            kind="tool", intent="scroll_down" if down else "scroll_up",
+        )
+    # Tab/window keys on the foreground app.
+    if re.search(r"\bclose\s+(?:this\s+)?tab\b", text) or text in {"close tab", "close this tab"}:
+        return FastPathAction(
+            tool="computer.press_keys", args={"keys": "^w"},
+            kind="tool", intent="close_tab",
+        )
+    if text in {"new tab", "open new tab", "open a new tab"}:
+        return FastPathAction(
+            tool="computer.press_keys", args={"keys": "^t"},
+            kind="tool", intent="new_tab",
+        )
+    # Click a labelled control in the foreground window (UI Automation).
+    match = re.match(r"(?:please\s+)?click\s+(?:on\s+)?(?:the\s+)?(.+?)\s*$", text)
+    if not match:
+        match = re.match(r"(?:please\s+)?press\s+(?:the\s+)?(.+?)\s+button\s*$", text)
+    if match:
+        label = re.sub(r"\s+(?:button|please)\s*$", "", match.group(1)).strip(" .!?")
+        if label and len(label) <= 80:
+            return FastPathAction(
+                tool="computer.ui_click", args={"label": label},
+                kind="tool", intent="ui_click",
+            )
+    # Type free text into the foreground window (approval-gated L2 tool;
+    # autonomous mode executes it directly via the orchestrator rewrite).
+    # Only the literal "type" verb: "write a poem..." is general chat and
+    # must stay on the conversational lane (the planner handles free-form
+    # "write <text> in this app" requests with foreground context).
+    match = re.match(
+        r"(?:please\s+)?type\s+(.+?)(?:\s+in\s+(?:this|the)\s+"
+        r"(?:app|window|chat|box))?\s*$",
+        text,
+    )
+    if match:
+        typed = match.group(1).strip(" .!?")
+        if typed and len(typed) <= 2000:
+            return FastPathAction(
+                tool="computer.type_foreground", args={"text": typed},
+                kind="proposal", intent="type_foreground",
             )
     return None
 
@@ -615,6 +827,10 @@ def detect_fast_path(message: str) -> FastPathAction | None:
     folded = _fold_aliases(cleaned)
     if _is_informational(folded):
         return None
+    # Compound WhatsApp actions ALWAYS win over plain open_app("whatsapp").
+    whatsapp_call = _detect_whatsapp_call(folded)
+    if whatsapp_call is not None:
+        return whatsapp_call
     whatsapp = _detect_whatsapp_message(folded)
     if whatsapp is not None:
         return whatsapp
@@ -624,6 +840,9 @@ def detect_fast_path(message: str) -> FastPathAction | None:
     site = _detect_open_site(folded)
     if site is not None:
         return site
+    in_app = _detect_in_app_action(folded)
+    if in_app is not None:
+        return in_app
     known = _detect_open_app(folded)
     if known is not None:
         return known

@@ -22,7 +22,10 @@ from app.core.authz import Level
 from app.db.base import utcnow
 from app.modules.computer.agent_policy import (
     CAPABILITIES,
+    FOREGROUND_KEY_COMBOS,
+    MEDIA_CONTROL_ACTIONS,
     is_denied_app_name,
+    is_destructive_ui_label,
     level_for,
     validate_window_target_args,
 )
@@ -116,6 +119,38 @@ class TypeIntoWindowArgs(WindowTargetArgs):
 class WhatsappMessageArgs(_Base):
     contact: str = Field(min_length=1, max_length=80)
     message: str = Field(min_length=1, max_length=2000)
+
+
+class WhatsappCallArgs(_Base):
+    contact: str = Field(min_length=1, max_length=80)
+    mode: Literal["voice", "video"] = "voice"
+
+
+class UiElementsArgs(_Base):
+    query: str | None = Field(default=None, max_length=80)
+    limit: int = Field(default=60, ge=1, le=150)
+
+
+class UiClickArgs(_Base):
+    label: str = Field(min_length=1, max_length=80)
+
+
+class TypeForegroundArgs(_Base):
+    text: str = Field(min_length=1, max_length=2000)
+
+
+class PressKeysArgs(_Base):
+    keys: str = Field(min_length=1, max_length=40)
+
+
+class ScrollArgs(_Base):
+    dy: int = Field(default=-600, ge=-5000, le=5000)
+
+
+class MediaControlArgs(_Base):
+    action: Literal[
+        "play_pause", "next", "previous", "volume_up", "volume_down", "mute"
+    ]
 
 
 async def _active_device(ctx: ToolContext) -> Device | None:
@@ -298,6 +333,68 @@ async def whatsapp_message_tool(ctx: ToolContext, args: WhatsappMessageArgs) -> 
     )
 
 
+async def whatsapp_call_tool(ctx: ToolContext, args: WhatsappCallArgs) -> dict[str, Any]:
+    # Level-2 capability: approval happens in the registry first; the agent
+    # then focuses WhatsApp, searches the contact and clicks Voice/Video call.
+    return await _enqueue(
+        ctx,
+        "whatsapp.call",
+        {"contact": args.contact.strip(), "mode": args.mode},
+        wait=False,
+    )
+
+
+async def active_window_tool(ctx: ToolContext, args: AgentStatusArgs) -> dict[str, Any]:
+    _ = args
+    return await _enqueue(ctx, "window.active", {}, wait=True)
+
+
+async def ui_elements_tool(ctx: ToolContext, args: UiElementsArgs) -> dict[str, Any]:
+    payload: dict[str, Any] = {"limit": args.limit}
+    if args.query:
+        payload["query"] = args.query.strip()
+    return await _enqueue(ctx, "ui.elements", payload, wait=True)
+
+
+async def ui_click_tool(ctx: ToolContext, args: UiClickArgs) -> dict[str, Any]:
+    label = args.label.strip()
+    if is_destructive_ui_label(label):
+        raise ToolError(
+            "UI_ACTION_BLOCKED",
+            "That control is destructive and cannot be clicked automatically.",
+        )
+    return await _enqueue(ctx, "ui.click", {"label": label}, wait=True)
+
+
+async def type_foreground_tool(ctx: ToolContext, args: TypeForegroundArgs) -> dict[str, Any]:
+    # Level-2: registry approval first; agent re-verifies the foreground
+    # window is not a protected system process before typing.
+    return await _enqueue(
+        ctx, "input.type_foreground", {"text": args.text}, wait=False
+    )
+
+
+async def press_keys_tool(ctx: ToolContext, args: PressKeysArgs) -> dict[str, Any]:
+    keys = args.keys.strip()
+    if keys not in FOREGROUND_KEY_COMBOS:
+        raise ToolError(
+            "KEYS_NOT_ALLOWED",
+            f"Key combination not allowed: {keys}. Use an allowlisted combo "
+            f"such as ^w (close tab), ^t (new tab), ^f (search), {{UP}}/{{DOWN}}.",
+        )
+    return await _enqueue(ctx, "input.press_keys", {"keys": keys}, wait=True)
+
+
+async def scroll_tool(ctx: ToolContext, args: ScrollArgs) -> dict[str, Any]:
+    return await _enqueue(ctx, "input.scroll", {"dy": args.dy}, wait=True)
+
+
+async def media_control_tool(ctx: ToolContext, args: MediaControlArgs) -> dict[str, Any]:
+    if args.action not in MEDIA_CONTROL_ACTIONS:
+        raise ToolError("MEDIA_ACTION_NOT_ALLOWED", f"Unknown media action: {args.action}")
+    return await _enqueue(ctx, "media.control", {"action": args.action}, wait=True)
+
+
 async def agent_task(ctx: ToolContext, args: AgentTaskArgs) -> dict[str, Any]:
     if args.capability not in CAPABILITIES:
         raise ToolError("UNKNOWN_CAPABILITY", f"Unknown computer capability: {args.capability}")
@@ -434,5 +531,95 @@ AGENT_TOOLS: list[tuple[str, str, str, Level, type[BaseModel], Any, bool]] = [
         TypeIntoWindowArgs,
         type_into_window,
         True,
+    ),
+    (
+        "computer.whatsapp_call",
+        "computer",
+        "Start a WhatsApp voice or video call with a named contact in ONE "
+        "step (agent focuses WhatsApp, searches the contact, clicks the "
+        "call button). Approval-gated (Level 2). Use for 'call <name> on "
+        "WhatsApp' / 'WhatsApp e <name> ke call koro' instead of opening "
+        "WhatsApp first.",
+        2,
+        WhatsappCallArgs,
+        whatsapp_call_tool,
+        True,
+    ),
+    (
+        "computer.active_window",
+        "computer",
+        "Report the Windows app/screen currently in the foreground (title, "
+        "process, hwnd). Use when the user says 'this app/screen/tab' or "
+        "asks what they are currently in. Read-only.",
+        1,
+        AgentStatusArgs,
+        active_window_tool,
+        False,
+    ),
+    (
+        "computer.ui_elements",
+        "computer",
+        "List visible clickable/labelled controls (buttons, tabs, inputs) "
+        "in the current foreground window via UI Automation, so you know "
+        "what can be clicked. Optional query filters by label. Read-only.",
+        1,
+        UiElementsArgs,
+        ui_elements_tool,
+        False,
+    ),
+    (
+        "computer.ui_click",
+        "computer",
+        "Click the visible foreground-window control with the given label "
+        "(e.g. 'Send', 'Play', a tab name) using UI Automation — no screen "
+        "coordinates. Destructive labels (delete/format/...) are blocked.",
+        1,
+        UiClickArgs,
+        ui_click_tool,
+        False,
+    ),
+    (
+        "computer.type_foreground",
+        "computer",
+        "Type text into whatever Windows app is currently in the foreground "
+        "(chat box, editor, search field). Approval-gated (Level 2). Use "
+        "for 'type <text>' voice commands; for a specific other window use "
+        "computer.type_into_window instead.",
+        2,
+        TypeForegroundArgs,
+        type_foreground_tool,
+        True,
+    ),
+    (
+        "computer.press_keys",
+        "computer",
+        "Send an allowlisted key combination to the foreground window "
+        "(^w close tab, ^t new tab, ^f search, ^a/^c/^v, {{UP}}/{{DOWN}}). "
+        "Anything outside the allowlist is refused.",
+        1,
+        PressKeysArgs,
+        press_keys_tool,
+        False,
+    ),
+    (
+        "computer.scroll",
+        "computer",
+        "Scroll the foreground window/app (negative dy scrolls down, "
+        "positive up). Use for 'scroll down/up' in any app.",
+        1,
+        ScrollArgs,
+        scroll_tool,
+        False,
+    ),
+    (
+        "computer.media_control",
+        "computer",
+        "System media transport keys: play_pause, next, previous, "
+        "volume_up, volume_down, mute. Works in browsers, YouTube, Spotify "
+        "and any media app without switching windows.",
+        1,
+        MediaControlArgs,
+        media_control_tool,
+        False,
     ),
 ]

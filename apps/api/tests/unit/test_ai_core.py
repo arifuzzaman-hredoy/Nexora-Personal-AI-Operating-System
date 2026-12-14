@@ -68,6 +68,51 @@ def test_parse_plan_extracts_json_from_prose_wrapped_fence() -> None:
     assert plan.steps[0].args["name"] == "Docker Desktop"
 
 
+def test_parse_plan_strips_think_blocks_and_prose() -> None:
+    # Reasoning-model output: <think> block + prose around the JSON object.
+    text = (
+        "<think>Let me plan: the user wants Docker open. "
+        'Maybe {"fake": true} in thinking.</think>\n'
+        "Here is the plan:\n"
+        '{"intent": "open_docker", "steps": '
+        '[{"id": "s1", "tool": "computer.open_app", '
+        '"args": {"name": "Docker Desktop"}}]}'
+    )
+    plan = parse_plan(text)
+    assert plan.intent == "open_docker"
+    assert plan.steps[0].tool == "computer.open_app"
+
+
+def test_parse_plan_strips_unclosed_think_and_thinking_tags() -> None:
+    plan = parse_plan(
+        '<thinking>still thinking about steps...</thinking>'
+        '{"intent": "chat", "steps": []}'
+    )
+    assert plan.intent == "chat"
+    # Unclosed think tail before the JSON: opening tag … JSON must survive
+    # only when the JSON follows the (unclosed) block end — here the whole
+    # tail is dropped, so an unclosed block with no JSON still rejects.
+    with pytest.raises(PlanRejected):
+        parse_plan("<think>never closed and no json at all")
+
+
+def test_format_active_window_context_sanitizes() -> None:
+    from app.ai.orchestrator import format_active_window_context
+
+    block = format_active_window_context(
+        {"title": "Mahi Bhaiya - WhatsApp", "process": "WhatsApp", "hwnd": 1234, "pid": 77}
+    )
+    assert block is not None
+    assert "process=WhatsApp" in block
+    assert "Mahi Bhaiya - WhatsApp" in block
+    assert "hwnd=1234" in block
+    # Malformed / empty payloads yield no context (never prompt injection).
+    assert format_active_window_context(None) is None
+    assert format_active_window_context("not a dict") is None
+    assert format_active_window_context({}) is None
+    assert format_active_window_context({"title": 0, "process": None}) is None
+
+
 def test_parse_plan_rejects_non_json() -> None:
     with pytest.raises(PlanRejected) as excinfo:
         parse_plan("I will just answer directly")

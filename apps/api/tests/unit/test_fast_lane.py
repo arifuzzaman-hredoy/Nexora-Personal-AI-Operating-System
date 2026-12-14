@@ -99,6 +99,55 @@ def test_autonomous_direct_open_rewrites_safe_agent_task_steps() -> None:
     )
 
 
+def test_autonomous_direct_rewrites_in_app_and_whatsapp_capabilities() -> None:
+    from app.ai.orchestrator import autonomous_direct_open
+    from app.core.authz import OperatingMode
+
+    auto = OperatingMode.AUTONOMOUS
+    assert autonomous_direct_open(
+        "computer.agent_task",
+        {"capability": "whatsapp.message", "args": {"contact": "Mahi", "message": "hi"}},
+        auto,
+    ) == ("computer.whatsapp_message", {"contact": "Mahi", "message": "hi"})
+    assert autonomous_direct_open(
+        "computer.agent_task",
+        {"capability": "whatsapp.call", "args": {"contact": "Mahi", "mode": "video"}},
+        auto,
+    ) == ("computer.whatsapp_call", {"contact": "Mahi", "mode": "video"})
+    assert autonomous_direct_open(
+        "computer.agent_task",
+        {"capability": "ui.click", "args": {"label": "Send"}},
+        auto,
+    ) == ("computer.ui_click", {"label": "Send"})
+    assert autonomous_direct_open(
+        "computer.agent_task",
+        {"capability": "media.control", "args": {"action": "play_pause"}},
+        auto,
+    ) == ("computer.media_control", {"action": "play_pause"})
+    assert autonomous_direct_open(
+        "computer.agent_task",
+        {"capability": "input.scroll", "args": {"dy": -600}},
+        auto,
+    ) == ("computer.scroll", {"dy": -600})
+    # L4/L5-style capabilities are NEVER rewritten, even in autonomous mode.
+    assert (
+        autonomous_direct_open(
+            "computer.agent_task",
+            {"capability": "fs.delete", "args": {"path": "C:/x.txt"}},
+            auto,
+        )
+        is None
+    )
+    assert (
+        autonomous_direct_open(
+            "computer.agent_task",
+            {"capability": "terminal.run", "args": {"command": "git status"}},
+            auto,
+        )
+        is None
+    )
+
+
 def test_fast_answer_prompt_is_direct_and_carries_soul_memory() -> None:
     messages = fast_answer_messages(
         history=[{"role": "user", "content": "Earlier question"}],

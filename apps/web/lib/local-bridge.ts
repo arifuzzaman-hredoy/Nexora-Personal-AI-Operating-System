@@ -7,7 +7,9 @@
  * Browser -> Vercel -> Render -> Neon -> PC and back.
  *
  * Security posture mirrors the agent:
- * - Only open_app / open_url / youtube_search / whatsapp_message exist here.
+ * - Only the allowlisted bridge actions exist here (open_app / open_url /
+ *   youtube_search / whatsapp_message / whatsapp_call / foreground UIA +
+ *   input / media). Compound WhatsApp actions always beat plain open_app.
  * - Informational and negated utterances are never treated as commands.
  * - WhatsApp sends require an explicit confirm flag (the owner's own command).
  * - On phones (or when the agent is off) every helper degrades to `null` and
@@ -29,7 +31,20 @@ export type LocalCommandAction =
   | { type: "open_app"; name: string; target?: "desktop" | "web" }
   | { type: "open_url"; url: string }
   | { type: "youtube_search"; query: string }
-  | { type: "whatsapp_message"; contact: string; message: string; confirm: true };
+  | { type: "whatsapp_message"; contact: string; message: string; confirm: true }
+  | { type: "whatsapp_call"; contact: string; mode: "voice" | "video"; confirm: true }
+  | { type: "ui_click"; label: string }
+  | { type: "type_text"; text: string; confirm: true }
+  | { type: "press_keys"; keys: string }
+  | { type: "scroll"; dy: number }
+  | { type: "media_control"; action: string };
+
+export type BridgeActiveWindow = {
+  title?: string;
+  process?: string;
+  hwnd?: number;
+  pid?: number;
+};
 
 export type LocalCommand = {
   action: LocalCommandAction;
@@ -305,15 +320,73 @@ function youtubeQuery(original: string): string {
     .trim();
 }
 
+function cleanWhatsAppContact(raw: string): string {
+  let contact = raw.replace(/^[,.\s]+|[,.\s]+$/g, "").trim();
+  let previous = "";
+  while (contact !== previous) {
+    previous = contact;
+    contact = contact
+      .replace(/^(open|kore|koro|kor|e|te|ke)\s+/iu, "")
+      .replace(/\s+(?:on\s+whatsapp|koro|kor|dao|pathao|chalu\s+koro|send)$/iu, "")
+      .trim();
+  }
+  return contact;
+}
+
 function parseWhatsApp(original: string, cleaned: string): LocalCommand | null {
+  // Calls first: "call <contact> on whatsapp", "whatsapp call <contact>",
+  // "whatsapp e <contact> ke call koro". Must beat plain open_app.
+  if (cleaned.includes("whatsapp") && /\bcall\b|\bphon/iu.test(cleaned)) {
+    const mode = /video/iu.test(cleaned) ? "video" : "voice";
+    const keCall = original.match(
+      /whatsapp\b.*?\b([\p{L}\p{N}][\p{L}\p{M}\p{N} ._-]{0,60}?)\s+(?:ke|কে)\s+(?:video\s+)?call(?:\s+(?:koro|kor|dao))?\s*$/iu,
+    );
+    const callFirst = original.match(/\b(?:video\s+)?call\s+(.+?)\s*$/iu);
+    const contact = cleanWhatsAppContact((keCall?.[1] ?? callFirst?.[1] ?? "").trim());
+    if (
+      contact &&
+      contact.length <= 80 &&
+      !YOUTUBE_FILLER.has(contact.toLowerCase())
+    ) {
+      return {
+        action: { type: "whatsapp_call", contact, mode, confirm: true },
+        confirmation: `Calling ${contact} on WhatsApp (${mode}).`,
+        label: `WhatsApp call → ${contact}`,
+      };
+    }
+  }
   // English: "send <message> to <contact> on whatsapp"
   const english = original.match(
-    /send\s+(.+?)\s+to\s+(.+?)(?:\s+on\s+whatsapp)?\s*$/iu,
+    /(?:send|give|tell|write)\s+(.+?)\s+to\s+(.+?)(?:\s+on\s+whatsapp)?\s*$/iu,
   );
   if (english && cleaned.includes("whatsapp")) {
     const message = english[1]?.trim() ?? "";
     const contact = english[2]?.trim() ?? "";
     if (contact && message && contact.length <= 80 && message.length <= 2000) {
+      return {
+        action: { type: "whatsapp_message", contact, message, confirm: true },
+        confirmation: `Sending a WhatsApp message to ${contact} now.`,
+        label: `WhatsApp → ${contact}`,
+      };
+    }
+  }
+  // Compound: "open my WhatsApp and give hi message mahi Bhaiya" — also STT
+  // variants msg/sms/masses. Must beat plain open_app("whatsapp").
+  const compound = original.match(
+    /whatsapp\b\s*(?:and\s+)?(?:send|give|tell|write|pathao|dao|পাঠাও)\s+(.+?)\s+(?:message|msg|sms|masses|massage)\s+(?:to\s+)?(.+?)\s*$/iu,
+  );
+  if (compound) {
+    const message = (compound[1] ?? "")
+      .replace(/\s+(?:dao|pathao|send|পাঠাও)$/iu, "")
+      .trim();
+    const contact = cleanWhatsAppContact(compound[2] ?? "");
+    if (
+      contact &&
+      message &&
+      contact.length <= 80 &&
+      message.length <= 2000 &&
+      !YOUTUBE_FILLER.has(contact.toLowerCase())
+    ) {
       return {
         action: { type: "whatsapp_message", contact, message, confirm: true },
         confirmation: `Sending a WhatsApp message to ${contact} now.`,
@@ -604,6 +677,104 @@ function parseOpenGeneric(original: string, cleaned: string): LocalCommand | nul
 }
 
 /**
+ * Foreground-app commands (media / scroll / click / type / tab keys).
+ * These act on whatever Windows app is currently in front; the agent
+ * resolves the foreground window at execution time. Anchored short voice
+ * phrasings only — informational/negated guards already ran.
+ */
+function parseInApp(original: string, cleaned: string): LocalCommand | null {
+  const text = cleaned;
+  const media = (action: string, label: string): LocalCommand => ({
+    action: { type: "media_control", action },
+    confirmation: label,
+    label,
+  });
+  if (/\bvolume\s+up\b/u.test(text)) return media("volume_up", "Volume up.");
+  if (/\bvolume\s+down\b/u.test(text)) return media("volume_down", "Volume down.");
+  if (/^(?:please\s+)?(?:mute|unmute|silent)(?:\s+(?:the\s+)?(?:sound|audio))?$/u.test(text)) {
+    return media("mute", "Muted.");
+  }
+  if (
+    /\b(?:next|skip)\s+(?:song|track|video)\b/u.test(text) ||
+    ["next", "skip this", "next song", "next track"].includes(text)
+  ) {
+    return media("next", "Next track.");
+  }
+  if (
+    /\bprevious\s+(?:song|track|video)\b/u.test(text) ||
+    ["previous", "previous song", "previous track"].includes(text)
+  ) {
+    return media("previous", "Previous track.");
+  }
+  if (
+    /^(?:please\s+)?(?:pause|play|resume)(?:\s+(?:the\s+)?(?:video|music|song|audio|youtube))?$/u.test(
+      text,
+    )
+  ) {
+    return media("play_pause", "Pausing/playing the media.");
+  }
+  if (/scroll down/u.test(text) || text === "scroll" || /^scroll$/u.test(text)) {
+    return {
+      action: { type: "scroll", dy: -600 },
+      confirmation: "Scrolling down.",
+      label: "Scroll down",
+    };
+  }
+  if (/scroll up/u.test(text)) {
+    return {
+      action: { type: "scroll", dy: 600 },
+      confirmation: "Scrolling up.",
+      label: "Scroll up",
+    };
+  }
+  if (/\bclose\s+(?:this\s+)?tab\b/u.test(text) || text === "close tab") {
+    return {
+      action: { type: "press_keys", keys: "^w" },
+      confirmation: "Closing this tab.",
+      label: "Close tab (^w)",
+    };
+  }
+  if (["new tab", "open new tab", "open a new tab"].includes(text)) {
+    return {
+      action: { type: "press_keys", keys: "^t" },
+      confirmation: "Opening a new tab.",
+      label: "New tab (^t)",
+    };
+  }
+  const click =
+    text.match(/^(?:please\s+)?click\s+(?:on\s+)?(?:the\s+)?(.+?)\s*$/u) ??
+    text.match(/^(?:please\s+)?press\s+(?:the\s+)?(.+?)\s+button$/u);
+  if (click?.[1]) {
+    const label = click[1]
+      .replace(/\s+(?:button|please)$/u, "")
+      .replace(/[.!?]+$/u, "")
+      .trim();
+    if (label && label.length <= 80) {
+      return {
+        action: { type: "ui_click", label },
+        confirmation: `Clicking ${label}.`,
+        label: `Click ${label}`,
+      };
+    }
+  }
+  // Only the literal "type" verb: "write a poem..." is general chat.
+  const typed = text.match(
+    /^(?:please\s+)?type\s+(.+?)(?:\s+in\s+(?:this|the)\s+(?:app|window|chat|box))?\s*$/u,
+  );
+  if (typed?.[1]) {
+    const value = typed[1].replace(/[.!?]+$/u, "").trim();
+    if (value && value.length <= 2000) {
+      return {
+        action: { type: "type_text", text: value, confirm: true },
+        confirmation: "Typing that in the current app now.",
+        label: "Type in current app",
+      };
+    }
+  }
+  return null;
+}
+
+/**
  * Parse a spoken/typed PC command into a local bridge action.
  * Returns null for informational, negated, ambiguous, or unsupported text.
  */
@@ -623,6 +794,8 @@ export function parseLocalCommand(input: string): LocalCommand | null {
   if (whatsapp) return whatsapp;
   const youtube = parseYouTube(folded, foldedClean);
   if (youtube) return youtube;
+  const inApp = parseInApp(folded, foldedClean);
+  if (inApp) return inApp;
   const known = parseOpen(folded, foldedClean);
   if (known) return known;
   return parseOpenGeneric(folded, foldedClean);
@@ -710,7 +883,61 @@ function actionArgs(action: LocalCommandAction): Record<string, unknown> {
       return { query: action.query };
     case "whatsapp_message":
       return { contact: action.contact, message: action.message };
+    case "whatsapp_call":
+      return { contact: action.contact, mode: action.mode };
+    case "ui_click":
+      return { label: action.label };
+    case "type_text":
+      return { text: action.text };
+    case "press_keys":
+      return { keys: action.keys };
+    case "scroll":
+      return { dy: action.dy };
+    case "media_control":
+      return { action: action.action };
   }
+}
+
+let contextCache: { at: number; value: BridgeActiveWindow | null } | null = null;
+
+/**
+ * Fetch the current foreground window (GET /context) so chat turns can
+ * target "this tab/app" without switching windows. Best-effort: any
+ * failure (agent off, phone, timeout) resolves to null and the turn is
+ * sent exactly as before.
+ */
+export async function fetchBridgeContext(
+  timeoutMs = 800,
+): Promise<BridgeActiveWindow | null> {
+  if (typeof window === "undefined") return null;
+  const now = Date.now();
+  if (contextCache && now - contextCache.at < 4_000) return contextCache.value;
+  let value: BridgeActiveWindow | null = null;
+  try {
+    const response = await fetchWithTimeout(
+      `${LOCAL_BRIDGE_URL}/context`,
+      { method: "GET", headers: bridgeHeaders(), mode: "cors" },
+      timeoutMs,
+    );
+    if (response.ok) {
+      const payload = (await response.json()) as {
+        active_window?: Record<string, unknown> | null;
+      } | null;
+      const win = payload?.active_window;
+      if (win && typeof win === "object") {
+        const picked: BridgeActiveWindow = {};
+        if (typeof win.title === "string" && win.title.trim()) picked.title = win.title.slice(0, 200);
+        if (typeof win.process === "string" && win.process.trim()) picked.process = win.process.slice(0, 80);
+        if (typeof win.hwnd === "number") picked.hwnd = win.hwnd;
+        if (typeof win.pid === "number") picked.pid = win.pid;
+        if (picked.title || picked.process) value = picked;
+      }
+    }
+  } catch {
+    value = null;
+  }
+  contextCache = { at: Date.now(), value };
+  return value;
 }
 
 /** Execute one safe action through the loopback bridge (never throws). */
@@ -732,7 +959,11 @@ export async function executeLocalAction(
         body: JSON.stringify({
           action: action.type,
           args: actionArgs(action),
-          ...(action.type === "whatsapp_message" ? { confirm: true } : {}),
+          ...(action.type === "whatsapp_message" ||
+          action.type === "whatsapp_call" ||
+          action.type === "type_text"
+            ? { confirm: true }
+            : {}),
         }),
       },
       timeoutMs,

@@ -1,7 +1,14 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Minimal capability: main window only. No fs/shell/http/dialog permissions — the desktop shell must never become an unrestricted computer-access path.",
+  "description": "Minimal capability: main window only. No fs/shell/http/dialog permissions — the desktop shell must never become an unrestricted computer-access path. core:event:allow-listen exists solely so the web UI can receive the global-hotkey 'nexora:toggle-voice' emission from the Rust main process.",
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "remote": {
+    "urls": [
+      "https://nexora.oxytumzone.com/*",
+      "http://localhost:3000/*",
+      "http://127.0.0.1:3000/*"
+    ]
+  },
+  "permissions": ["core:default", "core:event:allow-listen"]
 }

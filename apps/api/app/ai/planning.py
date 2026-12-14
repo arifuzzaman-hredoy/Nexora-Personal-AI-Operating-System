@@ -59,6 +59,22 @@ class Plan(BaseModel):
 
 def parse_plan(text: str) -> Plan:
     stripped = text.strip()
+    # Reasoning models (Gemini thinking variants, Qwen, ...) may wrap the
+    # answer in <think>...</think> blocks or leak an unclosed block before
+    # the JSON. Drop every think/thinking/reasoning block (and any unclosed
+    # tail starting at an opening tag) so only the real reply remains.
+    stripped = re.sub(
+        r"<(?:think|thinking|reasoning)\b[^>]*>.*?</(?:think|thinking|reasoning)\s*>",
+        "",
+        stripped,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    stripped = re.sub(
+        r"<(?:think|thinking|reasoning)\b[^>]*>.*$",
+        "",
+        stripped,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
     if stripped.startswith("```"):
         stripped = stripped.strip("`")
         if stripped.lower().startswith("json"):
@@ -186,6 +202,17 @@ def planner_messages(
         "-> computer.open_app name='explorer'; 'ektu telegram desktop khule "
         "dao' -> computer.open_app name='telegram'). Casual PC/app requests "
         "must become tool steps here, never plain chat answers.\n"
+        "- WhatsApp compounds are ONE step: 'WhatsApp e <name> ke <message> "
+        "dao' / 'give <message> message <name>' -> computer.whatsapp_message; "
+        "'call <name> on WhatsApp' / 'WhatsApp e <name> ke call koro' -> "
+        "computer.whatsapp_call (mode voice/video). Never reduce these to a "
+        "plain computer.open_app whatsapp step.\n"
+        "- Foreground-app commands ('pause', 'scroll down', 'click Send', "
+        "'close this tab', 'type <text>', 'send it again', 'now call "
+        "<name>') target the CURRENT foreground window shown in the context: "
+        "use computer.media_control, computer.scroll, computer.press_keys, "
+        "computer.ui_click, computer.ui_elements, computer.type_foreground, "
+        "computer.active_window. Consecutive commands reuse the same app.\n"
         "- If no tool is needed, return an empty steps array.\n"
         "- Do not include prose outside the JSON object.\n"
         f"Tools:\n{catalogue}\n"

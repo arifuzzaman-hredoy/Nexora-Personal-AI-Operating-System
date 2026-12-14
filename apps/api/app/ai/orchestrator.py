@@ -149,18 +149,77 @@ def wants_fast_lane(message: str, *, forced_plan: Plan | None = None) -> bool:
     return not has_action_intent(message)
 
 
-# Capabilities that are safe L1 direct opens. In autonomous mode a planner
-# step that (wrongly) routed one of these through the mutating
-# computer.agent_task tool is rewritten to the direct one-step tool instead
-# of generating a repeated text confirmation/proposal. L4/L5 capabilities
-# are never rewritten and keep the full approval pipeline.
-_DIRECT_OPEN_CAPABILITIES = {"app.open", "browser.open"}
+# Capabilities that are safe direct one-step tools. In autonomous mode a
+# planner step that (wrongly) routed one of these through the mutating
+# computer.agent_task tool is rewritten to the direct tool instead of
+# generating a repeated text confirmation/proposal. L4/L5 capabilities
+# (fs.delete, terminal.run, ...) are never rewritten and keep the full
+# approval pipeline.
+_DIRECT_OPEN_CAPABILITIES = {
+    "app.open",
+    "browser.open",
+    "whatsapp.message",
+    "whatsapp.call",
+    "ui.click",
+    "input.type_foreground",
+    "input.press_keys",
+    "input.scroll",
+    "media.control",
+}
+
+_DEICTIC_RE = re.compile(
+    r"\b(?:this|that|it|here|again|screen|tab|window|app)\b", re.IGNORECASE
+)
+
+
+def format_active_window_context(active_window: Any) -> str | None:
+    """Sanitize the bridge-reported foreground window into a prompt block.
+
+    The web client fetches ``GET 127.0.0.1:8765/context`` and forwards the
+    active window with the chat turn, so deictic commands ("close this
+    tab", "send it again", "pause", "click send") can target whatever app
+    the owner is currently using. Only bounded primitives survive; anything
+    malformed yields ``None`` (no context) rather than prompt injection.
+    """
+    if not isinstance(active_window, dict):
+        return None
+    title_raw = active_window.get("title")
+    process_raw = active_window.get("process")
+    title = (
+        " ".join(title_raw.split())[:200] if isinstance(title_raw, str) else ""
+    )
+    process = (
+        " ".join(process_raw.split())[:80] if isinstance(process_raw, str) else ""
+    )
+    if not title and not process:
+        return None
+    parts: list[str] = []
+    if process:
+        parts.append(f"process={process}")
+    if title:
+        parts.append(f"title={title!r}")
+    hwnd = active_window.get("hwnd")
+    if isinstance(hwnd, int) and not isinstance(hwnd, bool) and hwnd > 0:
+        parts.append(f"hwnd={hwnd}")
+    pid = active_window.get("pid")
+    if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0:
+        parts.append(f"pid={pid}")
+    return (
+        "Current foreground window on the owner's PC (from the local "
+        f"agent): {', '.join(parts)}. When the user refers to 'this "
+        "tab/app/screen/window', 'here', 'it', or says 'send it again', "
+        "'now call <name>', 'pause', 'scroll down', or 'click <button>', "
+        "target THIS foreground app first (computer.media_control / "
+        "computer.scroll / computer.press_keys / computer.ui_click / "
+        "computer.type_foreground / computer.ui_elements) instead of "
+        "switching windows."
+    )
 
 
 def autonomous_direct_open(
     tool: str, args: dict[str, Any], mode: Any
 ) -> tuple[str, dict[str, Any]] | None:
-    """Rewrite an agent_task app-open step to its direct tool in autonomous mode."""
+    """Rewrite an agent_task step to its direct tool in autonomous mode."""
     if mode != OperatingMode.AUTONOMOUS or tool != "computer.agent_task":
         return None
     capability = str(args.get("capability") or "")
@@ -176,6 +235,29 @@ def autonomous_direct_open(
             return ("computer.open_url", {"url": str(inner["url"])})
         if inner.get("youtube_query"):
             return ("computer.youtube_search", {"query": str(inner["youtube_query"])})
+    if capability == "whatsapp.message" and inner.get("contact") and inner.get("message"):
+        return (
+            "computer.whatsapp_message",
+            {"contact": str(inner["contact"]), "message": str(inner["message"])},
+        )
+    if capability == "whatsapp.call" and inner.get("contact"):
+        mode_value = inner.get("mode") if inner.get("mode") in {"voice", "video"} else "voice"
+        return (
+            "computer.whatsapp_call",
+            {"contact": str(inner["contact"]), "mode": mode_value},
+        )
+    if capability == "ui.click" and inner.get("label"):
+        return ("computer.ui_click", {"label": str(inner["label"])})
+    if capability == "input.type_foreground" and inner.get("text"):
+        return ("computer.type_foreground", {"text": str(inner["text"])})
+    if capability == "input.press_keys" and inner.get("keys"):
+        return ("computer.press_keys", {"keys": str(inner["keys"])})
+    if capability in {"input.scroll", "media.control"}:
+        # Arg-shape passthrough: scroll carries dy, media carries action.
+        return (
+            "computer.scroll" if capability == "input.scroll" else "computer.media_control",
+            dict(inner),
+        )
     return None
 
 
@@ -540,6 +622,7 @@ class Orchestrator:
         user_message: str,
         history: list[dict[str, str]],
         cancel: Any = None,
+        active_window: dict[str, Any] | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         # Capture the PK as a plain value up front: after a rollback the ORM
         # instance expires, and touching run attributes from error handlers
@@ -613,6 +696,7 @@ class Orchestrator:
                 history=history,
                 event=event,
                 forced_plan=forced_plan,
+                foreground_context=format_active_window_context(active_window),
             ):
                 yield item
         except RunCancelled:
@@ -782,6 +866,7 @@ class Orchestrator:
         history: list[dict[str, str]],
         event: Any,
         forced_plan: Plan | None = None,
+        foreground_context: str | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         registry = await self._registry_or_fail()
         context = self._context_history(history)
@@ -795,6 +880,10 @@ class Orchestrator:
         # and every plausible PC action keep the full planner + approval
         # pipeline.
         fast_lane = wants_fast_lane(user_message, forced_plan=forced_plan)
+        # Deictic commands ("send this again", "close this tab") need the
+        # planner + foreground context, never the tool-less fast lane.
+        if fast_lane and foreground_context and _DEICTIC_RE.search(user_message):
+            fast_lane = False
         # Memory (SOUL + semantic recall + recent timeline) is retrieved for
         # EVERY turn under a tight budget; tool PLANNING stays gated to
         # personal/action turns so general questions stay fast.
@@ -803,10 +892,17 @@ class Orchestrator:
             or bool(detected_domains)
             or action_intent
             or pc_action_intent
+            or bool(foreground_context and _DEICTIC_RE.search(user_message))
         )
         memory_context = await self._memory_context(
             user_message=user_message, compact=fast_lane
         )
+        if foreground_context:
+            memory_context = (
+                f"{memory_context}\n\n{foreground_context}"
+                if memory_context
+                else foreground_context
+            )
         domain_hint = (
             f"\nDetected domains (hints only; permissions + approvals unchanged): "
             f"{', '.join(detected_domains)}"

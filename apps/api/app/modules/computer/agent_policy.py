@@ -83,6 +83,43 @@ CAPABILITIES: dict[str, Capability] = {
         2,
         "Send a WhatsApp message to a named contact (approval required)",
     ),
+    "whatsapp.call": Capability(
+        "whatsapp.call",
+        2,
+        "Start a WhatsApp voice/video call with a named contact (approval required)",
+    ),
+    # ---- System-wide Jarvis: foreground-window inspection + in-app control -
+    "window.active": Capability(
+        "window.active",
+        1,
+        "Report the current foreground window (title, process, hwnd, pid)",
+    ),
+    "ui.elements": Capability(
+        "ui.elements",
+        1,
+        "List visible clickable UIA controls in the foreground window",
+    ),
+    "ui.click": Capability(
+        "ui.click",
+        1,
+        "Click a visible foreground-window control by its label (UI Automation)",
+    ),
+    "input.type_foreground": Capability(
+        "input.type_foreground",
+        2,
+        "Type text into the current foreground window (approval required)",
+    ),
+    "input.press_keys": Capability(
+        "input.press_keys",
+        1,
+        "Send an allowlisted key combination to the foreground window",
+    ),
+    "input.scroll": Capability("input.scroll", 1, "Scroll the foreground window"),
+    "media.control": Capability(
+        "media.control",
+        1,
+        "System media transport: play_pause/next/previous/volume_up/volume_down/mute",
+    ),
     "screen.capture": Capability(
         "screen.capture", 1, "Capture a screenshot locally (metadata only is reported)"
     ),
@@ -237,6 +274,36 @@ TERMINAL_ALLOWLIST: tuple[str, ...] = (
     "npm test",
     "npm run typecheck",
 )
+
+# Foreground key presses (input.press_keys): same allowlist the Local Agent
+# enforces. Friendly voice names map to these tokens agent-side too.
+FOREGROUND_KEY_COMBOS: frozenset[str] = frozenset(
+    {
+        "^a", "^c", "^v", "^s", "^z", "^f", "^w", "^t", "^n",
+        "{ENTER}", "{TAB}", "{ESC}", "{BACKSPACE}", "{DELETE}",
+        "{UP}", "{DOWN}", "{LEFT}", "{RIGHT}", "{HOME}", "{END}",
+        "{PGUP}", "{PGDN}", "^+s", "^+t", "^{TAB}",
+    }
+)
+
+MEDIA_CONTROL_ACTIONS: frozenset[str] = frozenset(
+    {"play_pause", "next", "previous", "volume_up", "volume_down", "mute"}
+)
+
+# UI labels that must never be auto-clicked (destructive system actions are
+# L4/L5 and stay blocked even when they appear in the foreground window).
+DESTRUCTIVE_UI_LABELS: frozenset[str] = frozenset(
+    {
+        "delete", "format", "uninstall", "shutdown", "restart",
+        "factory reset", "erase disk", "wipe",
+    }
+)
+
+
+def is_destructive_ui_label(label: str) -> bool:
+    text = " ".join(str(label or "").strip().lower().split())
+    return text in DESTRUCTIVE_UI_LABELS
+
 
 MAX_TASK_ARGS_CHARS = 20_000
 DEFAULT_TASK_TTL_HOURS = 24

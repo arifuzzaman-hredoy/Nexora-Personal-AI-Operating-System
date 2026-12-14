@@ -228,6 +228,11 @@ export function VoiceControls({
   const [localBridge, setLocalBridge] = useState<BridgeHealth | null>(null);
   const [serverSttOverride, setServerSttOverride] = useState<boolean | null>(null);
   const [serverTtsOverride, setServerTtsOverride] = useState<boolean | null>(null);
+  // Mini HUD pill (shown after the Tauri global hotkey fires): a compact
+  // always-on-top status overlay inside the webview so Jarvis can be woken
+  // and controlled from any Windows app without switching windows.
+  const [hudVisible, setHudVisible] = useState(false);
+  const toggleListeningRef = useRef<() => void>(() => undefined);
   const spokenRef = useRef<string | null>(null);
   // Streaming sentence-TTS state: raw prefix already queued, the sequential
   // playback chain, a generation counter (interrupt cancels queued items),
@@ -1625,6 +1630,44 @@ export function VoiceControls({
     startListening();
   }
 
+  // Keep the hotkey listener pointed at the freshest toggle closure.
+  useEffect(() => {
+    toggleListeningRef.current = toggleListening;
+  });
+
+  // System-wide Jarvis hotkey (desktop shell): the Tauri main process
+  // registers Ctrl+Shift+Space globally and emits "nexora:toggle-voice"
+  // WITHOUT focusing the NEXORA window, so listening toggles from any app.
+  // Loaded dynamically: in a plain browser the import simply fails and the
+  // hotkey is a no-op. NOTE: recognition deliberately does NOT pause on
+  // window blur — VOICE / AGENT stays live while the owner works in other
+  // apps (the post-speech cooldown + spoken-text echo filter still apply).
+  useEffect(() => {
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
+    void (async () => {
+      try {
+        const mod = await import("@tauri-apps/api/event");
+        const off = await mod.listen("nexora:toggle-voice", () => {
+          if (cancelled) return;
+          setHudVisible(true);
+          toggleListeningRef.current();
+        });
+        if (cancelled) {
+          off();
+        } else {
+          unlisten = off;
+        }
+      } catch {
+        // Not running inside the Tauri shell — global hotkey unavailable.
+      }
+    })();
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, []);
+
   function toggleConversationMode(): void {
     if (conversationMode) {
       stopEverything();
@@ -1709,6 +1752,39 @@ export function VoiceControls({
 
   return (
     <div className="flex min-w-0 flex-col gap-2">
+      {hudVisible ? (
+        <div
+          className="fixed left-1/2 top-3 z-50 flex -translate-x-1/2 items-center gap-2 rounded-full border border-white/20 bg-black/80 px-4 py-2 text-sm text-white shadow-2xl backdrop-blur"
+          role="status"
+          aria-label="NEXORA mini HUD"
+        >
+          <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-400" aria-hidden="true" />
+          <span className="font-medium">NEXORA</span>
+          <span className="max-w-56 truncate text-white/70">{statusHint}</span>
+          <button
+            type="button"
+            className="rounded-full bg-white/15 px-3 py-1 text-xs font-medium hover:bg-white/25"
+            onClick={toggleListening}
+          >
+            {listening || conversationMode ? "Stop listening" : "Listen"}
+          </button>
+          <button
+            type="button"
+            className="rounded-full bg-white/15 px-3 py-1 text-xs font-medium hover:bg-white/25"
+            onClick={handleStop}
+          >
+            STOP
+          </button>
+          <button
+            type="button"
+            className="rounded-full bg-white/15 px-2 py-1 text-xs hover:bg-white/25"
+            aria-label="Hide mini HUD"
+            onClick={() => setHudVisible(false)}
+          >
+            ×
+          </button>
+        </div>
+      ) : null}
       <div className="flex flex-wrap items-center gap-2">
         <Button
           type="button"

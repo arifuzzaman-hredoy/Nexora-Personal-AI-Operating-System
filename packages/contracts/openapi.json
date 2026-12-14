@@ -2489,6 +2489,18 @@
       "ChatStreamRequest": {
         "additionalProperties": false,
         "properties": {
+          "active_window": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Active Window"
+          },
           "attachments": {
             "items": {
               "additionalProperties": true,

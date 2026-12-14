@@ -26,6 +26,10 @@ class ChatStreamRequest(BaseModel):
     mode: OperatingModeLiteral | None = None
     model: str | None = Field(default=None, max_length=160)
     attachments: list[dict[str, Any]] = Field(default_factory=list, max_length=10)
+    # Foreground window reported by the owner's local PC bridge
+    # (GET 127.0.0.1:8765/context): {title, process, hwnd, pid}. Sanitized
+    # again in the orchestrator before it reaches any prompt.
+    active_window: dict[str, Any] | None = None
 
     @field_validator("message")
     @classmethod

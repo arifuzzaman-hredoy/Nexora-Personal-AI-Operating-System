@@ -209,6 +209,7 @@ async def chat_stream(
         user_message=payload.message,
         history=history,
         cancel=None,
+        active_window=payload.active_window,
     )
     return StreamingResponse(
         _sse_stream(events),

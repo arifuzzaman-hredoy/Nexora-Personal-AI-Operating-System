@@ -60,6 +60,34 @@ fn spawn_local_agent() {
 fn main() {
     spawn_local_agent();
     tauri::Builder::default()
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    use tauri::Emitter;
+                    use tauri::Manager;
+                    use tauri_plugin_global_shortcut::ShortcutState;
+                    if event.state() != ShortcutState::Pressed {
+                        return;
+                    }
+                    // System-wide Jarvis wake: tell the webview to toggle
+                    // voice listening. Deliberately NO show()/set_focus():
+                    // the owner's current app keeps the foreground and its
+                    // focus; Jarvis just starts/stops listening (the web UI
+                    // shows its mini HUD pill in response).
+                    if let Some(window) = app.get_webview_window("main") {
+                        let _ = window.emit("nexora:toggle-voice", ());
+                    }
+                })
+                .build(),
+        )
+        .setup(|app| {
+            use tauri_plugin_global_shortcut::GlobalShortcutExt;
+            // Ctrl+Shift+Space toggles Jarvis listening from ANY Windows app
+            // (WhatsApp, Chrome, YouTube, editors...). Registration failure
+            // (another app owns the combo) is non-fatal: the shell still runs.
+            let _ = app.global_shortcut().register("Ctrl+Shift+Space");
+            Ok(())
+        })
         .run(tauri::generate_context!())
         .expect("error while running the NEXORA desktop shell");
 }

@@ -8,7 +8,8 @@ Windows facilities and reports a structured result.
 
 It also hosts a loopback-only bridge (default 127.0.0.1:8765) so the owner's
 desktop browser can run four safe actions (open_app, open_url,
-youtube_search, whatsapp_message) and Edge Neural TTS directly, with no
+youtube_search, whatsapp_message, whatsapp_call, foreground-window UIA
+inspection/control) and Edge Neural TTS directly, with no
 Vercel/Render/Neon round-trip. The bridge enforces a strict Origin allowlist,
 loopback Host validation, an optional shared secret, and refuses every
 filesystem/terminal/raw-input capability.
@@ -50,7 +51,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-AGENT_VERSION = "1.1.0"
+AGENT_VERSION = "1.2.0"
 
 # Localhost bridge: lets the NEXORA web app (desktop) execute safe PC actions
 # and Edge Neural TTS directly on this machine instead of paying the
@@ -63,7 +64,11 @@ BRIDGE_ALLOWED_ORIGINS = frozenset(
     {"https://nexora.oxytumzone.com", "http://localhost:3000"}
 )
 BRIDGE_ACTIONS = frozenset(
-    {"open_app", "open_url", "youtube_search", "whatsapp_message"}
+    {
+        "open_app", "open_url", "youtube_search", "whatsapp_message",
+        "whatsapp_call", "get_active_window", "ui_elements", "ui_click",
+        "type_text", "press_keys", "scroll", "media_control",
+    }
 )
 BRIDGE_MAX_BODY = 64 * 1024
 BRIDGE_TTS_VOICES: dict[str, dict[str, str]] = {
@@ -88,6 +93,8 @@ CAPABILITIES = {
     "comm.whatsapp_draft", "terminal.run",
     "window.list", "window.focus", "window.minimize", "window.maximize",
     "window.restore", "input.type", "input.keys", "whatsapp.message", "screen.capture",
+    "whatsapp.call", "window.active", "ui.elements", "ui.click",
+    "input.type_foreground", "input.press_keys", "input.scroll", "media.control",
     "browser.session_start", "browser.session_status", "browser.session_stop",
     "browser.open_url", "browser.new_tab", "browser.list_tabs",
     "browser.switch_tab", "browser.close_tab", "browser.navigate_back",
@@ -108,7 +115,7 @@ KEY_COMBOS = {
     "^a", "^c", "^v", "^s", "^z", "^f", "^w", "^t", "^n",
     "{ENTER}", "{TAB}", "{ESC}", "{BACKSPACE}", "{DELETE}",
     "{UP}", "{DOWN}", "{LEFT}", "{RIGHT}", "{HOME}", "{END}",
-    "{PGUP}", "{PGDN}", "^+s", "^+t",
+    "{PGUP}", "{PGDN}", "^+s", "^+t", "^{TAB}",
 }
 
 MAX_TYPE_CHARS = 2000
@@ -847,20 +854,21 @@ def _app_open_dynamic(raw_name: str, requested: str) -> dict[str, Any]:
     raise PermissionError(f"Application not found on this PC: {raw_name}")
 
 
-def whatsapp_message(contact: str, message: str) -> dict[str, Any]:
-    """Send a WhatsApp message to a named contact in one clean task flow.
+def _ensure_whatsapp_focused() -> dict[str, Any]:
+    """Focus WhatsApp Desktop immediately, launching it only when needed.
 
-    Opens WhatsApp (desktop chain), focuses it, Ctrl+F searches the contact,
-    selects the first result, types the message and presses Enter to send.
-    If the desktop app cannot be focused (e.g. only the web fallback opened),
-    the task fails with a clear structured error instead of pretending.
+    Smart reuse: when a WhatsApp window is already open (the common case for
+    consecutive voice commands like "send it again" / "now call <name>") it
+    is focused in place — no slow relaunch, no losing the current chat.
     """
-    contact_clean = (contact or "").strip()
-    if not contact_clean or len(contact_clean) > 80:
-        raise ValueError("contact must be 1..80 characters")
-    message_clean = " ".join((message or "").split())
-    if not message_clean or len(message_clean) > 2000:
-        raise ValueError("message must be 1..2000 characters")
+    try:
+        for win in _visible_windows(titled_only=False):
+            haystack = f"{win.get('process') or ''} {win.get('title') or ''}".lower()
+            if "whatsapp" in haystack:
+                _focus_for_input("whatsapp")
+                return {"mode": "already_open", "reused": True}
+    except Exception:  # noqa: S110 - non-Windows / probe failure: launch below
+        pass
     opened = _open_whatsapp()
     time.sleep(2.5)
     try:
@@ -872,12 +880,37 @@ def whatsapp_message(contact: str, message: str) -> dict[str, Any]:
             "it manually, then retry. "
             f"({exc})"
         ) from exc
+    return opened
+
+
+def _whatsapp_open_chat(contact_clean: str) -> dict[str, Any]:
+    """Focus WhatsApp, Ctrl+F-search any contact, open the top result."""
+    opened = _ensure_whatsapp_focused()
     input_keys("whatsapp", "^f")
     time.sleep(0.4)
     input_type("whatsapp", contact_clean)
     time.sleep(1.2)
     input_keys("whatsapp", "{ENTER}")
     time.sleep(0.8)
+    return opened
+
+
+def whatsapp_message(contact: str, message: str) -> dict[str, Any]:
+    """Send a WhatsApp message to a named contact in one clean task flow.
+
+    Reuses an already-open WhatsApp window when present, Ctrl+F searches
+    the contact, selects the first result, types the message and presses
+    Enter to send. If the desktop app cannot be focused (e.g. only the web
+    fallback opened), the task fails with a clear structured error instead
+    of pretending.
+    """
+    contact_clean = (contact or "").strip()
+    if not contact_clean or len(contact_clean) > 80:
+        raise ValueError("contact must be 1..80 characters")
+    message_clean = " ".join((message or "").split())
+    if not message_clean or len(message_clean) > 2000:
+        raise ValueError("message must be 1..2000 characters")
+    opened = _whatsapp_open_chat(contact_clean)
     input_type("whatsapp", message_clean)
     input_keys("whatsapp", "{ENTER}")
     return {
@@ -885,6 +918,31 @@ def whatsapp_message(contact: str, message: str) -> dict[str, Any]:
         "chars": len(message_clean),
         "mode": opened.get("mode", "desktop"),
         "sent": True,
+    }
+
+
+def whatsapp_call(contact: str, mode: str = "voice") -> dict[str, Any]:
+    """Start a WhatsApp voice/video call with a named contact.
+
+    Same smart-reuse + Ctrl+F search flow as whatsapp_message, then clicks
+    the chat's Voice/Video call button via Windows UI Automation (no fixed
+    coordinates). Fails honestly when the button cannot be found.
+    """
+    contact_clean = (contact or "").strip()
+    if not contact_clean or len(contact_clean) > 80:
+        raise ValueError("contact must be 1..80 characters")
+    mode_clean = (mode or "voice").strip().lower()
+    if mode_clean not in {"voice", "video"}:
+        raise ValueError("mode must be 'voice' or 'video'")
+    opened = _whatsapp_open_chat(contact_clean)
+    clicked = _click_whatsapp_call_button(mode_clean)
+    return {
+        "contact": contact_clean,
+        "mode": mode_clean,
+        "opened_mode": opened.get("mode", "desktop"),
+        "called": True,
+        "button": clicked.get("button") or clicked.get("name"),
+        "via": clicked.get("via"),
     }
 
 
@@ -1142,7 +1200,7 @@ KEY_COMBOS = {
     "^a", "^c", "^v", "^s", "^z", "^f", "^w", "^t", "^n",
     "{ENTER}", "{TAB}", "{ESC}", "{BACKSPACE}", "{DELETE}",
     "{UP}", "{DOWN}", "{LEFT}", "{RIGHT}", "{HOME}", "{END}",
-    "{PGUP}", "{PGDN}", "^+s", "^+t",
+    "{PGUP}", "{PGDN}", "^+s", "^+t", "^{TAB}",
 }
 
 _VK_SPECIALS = {
@@ -1635,6 +1693,282 @@ def input_keys(
     events += [_key_events(mod, down=False) for mod in reversed(modifiers)]
     _send_input(events)
     return {"process": name, "hwnd": target_hwnd, "keys": keys}
+
+
+# ---------------------------------------------------------------------------
+# System-wide Jarvis: foreground-window inspection + universal in-app control
+#
+# Everything here acts on the window the OWNER currently has in front (no
+# window switching): read its UIA controls, click by label, type, press
+# allowlisted keys, scroll, or send system media keys. Protected system
+# processes are never touched, destructive UI labels are refused, and key
+# presses are limited to the same KEY_COMBOS allowlist as input.keys.
+# ---------------------------------------------------------------------------
+
+DESTRUCTIVE_UI_LABELS = {
+    "delete", "format", "uninstall", "shutdown", "restart",
+    "factory reset", "erase disk", "wipe",
+}
+
+MEDIA_CONTROL_VK = {
+    "play_pause": 0xB3,   # VK_MEDIA_PLAY_PAUSE
+    "next": 0xB0,         # VK_MEDIA_NEXT_TRACK
+    "previous": 0xB1,     # VK_MEDIA_PREV_TRACK
+    "volume_up": 0xAF,    # VK_VOLUME_UP
+    "volume_down": 0xAE,  # VK_VOLUME_DOWN
+    "mute": 0xAD,         # VK_VOLUME_MUTE
+}
+
+FOREGROUND_KEY_PRESETS = {
+    "close tab": "^w", "close this tab": "^w",
+    "new tab": "^t", "open new tab": "^t",
+    "search": "^f", "find": "^f",
+    "select all": "^a", "copy": "^c", "paste": "^v", "save": "^s", "undo": "^z",
+    "enter": "{ENTER}", "tab": "{TAB}", "escape": "{ESC}", "esc": "{ESC}",
+    "backspace": "{BACKSPACE}", "delete": "{DELETE}",
+    "up": "{UP}", "down": "{DOWN}", "left": "{LEFT}", "right": "{RIGHT}",
+    "home": "{HOME}", "end": "{END}",
+    "page up": "{PGUP}", "page down": "{PGDN}", "next tab": "^{TAB}",
+}
+
+_UI_LABEL_FORBIDDEN = set('"`$;<>|\\/[]\n\r\t')
+
+
+def validate_ui_label(label: str) -> str:
+    """Validate a UIA click label (also keeps the PowerShell embedding safe)."""
+    clean = " ".join((label or "").split())
+    if not clean or len(clean) > 80:
+        raise ValueError("label must be 1..80 characters")
+    if any(ch in _UI_LABEL_FORBIDDEN for ch in clean):
+        raise ValueError("label contains unsupported characters")
+    if clean.lower() in DESTRUCTIVE_UI_LABELS:
+        raise PermissionError(f"Refusing to click destructive control: {clean}")
+    return clean
+
+
+def normalize_foreground_keys(keys: str) -> str:
+    """Map a friendly key name or raw token to an allowlisted KEY_COMBO."""
+    raw = (keys or "").strip()
+    if raw in KEY_COMBOS:
+        return raw
+    preset = FOREGROUND_KEY_PRESETS.get(" ".join(raw.lower().split()))
+    if preset is not None:
+        return preset
+    raise PermissionError(f"Key combination not allowed: {keys}")
+
+
+def get_active_window() -> dict[str, Any]:
+    """Report the current foreground window (title/process/hwnd/pid)."""
+    _require_windows()
+    hwnd = int(_user32.GetForegroundWindow() or 0)
+    if hwnd:
+        for win in _visible_windows(limit=200, titled_only=False):
+            if win["hwnd"] == hwnd:
+                return {**win, "is_foreground": True}
+    pid = wintypes.DWORD()
+    if hwnd:
+        _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    title = ""
+    if hwnd:
+        length = _user32.GetWindowTextLengthW(hwnd)
+        if length:
+            buf = ctypes.create_unicode_buffer(length + 1)
+            _user32.GetWindowTextW(hwnd, buf, length + 1)
+            title = buf.value
+    image = _process_image_name(pid.value) if pid.value else ""
+    return {
+        "hwnd": hwnd,
+        "pid": pid.value,
+        "process": image.removesuffix(".exe"),
+        "title": title,
+        "is_foreground": True,
+    }
+
+
+def _foreground_window() -> dict[str, Any]:
+    active = get_active_window()
+    if _normalize_process_name(active.get("process")) in PROTECTED_PROCESSES:
+        raise PermissionError(
+            f"Refusing to control protected system process: {active.get('process')}"
+        )
+    return active
+
+
+def type_foreground(text: str) -> dict[str, Any]:
+    """Type into whatever window is currently in the foreground."""
+    active = _foreground_window()
+    result = input_type(active.get("process") or "", text, hwnd=int(active["hwnd"]))
+    return {**result, "window": active}
+
+
+def press_keys_foreground(keys: str) -> dict[str, Any]:
+    """Send an allowlisted key combo (or friendly name) to the foreground."""
+    token = normalize_foreground_keys(keys)
+    active = _foreground_window()
+    result = input_keys(active.get("process") or "", token, hwnd=int(active["hwnd"]))
+    return {**result, "window": active}
+
+
+def scroll_foreground(dy: int) -> dict[str, Any]:
+    """Scroll the foreground window with real mouse-wheel SendInput events."""
+    _require_windows()
+    if isinstance(dy, bool) or not isinstance(dy, int) or dy == 0 or abs(dy) > 5000:
+        raise ValueError("dy must be a nonzero integer within +/-5000")
+    active = _foreground_window()
+    remaining = dy
+    while remaining:
+        step = max(-1200, min(1200, remaining))
+        remaining -= step
+        inp = (_INPUT * 1)()
+        inp.type = 0  # INPUT_MOUSE
+        inp.mi = _MOUSEINPUT(
+            dx=0, dy=0, mouseData=step & 0xFFFF, dwFlags=0x0800, time=0, dwExtraInfo=None
+        )
+        sent = _user32.SendInput(1, inp, ctypes.sizeof(_INPUT))
+        if sent != 1:
+            raise RuntimeError("Windows rejected the scroll input")
+    return {"dy": dy, "window": active}
+
+
+def media_control(action: str) -> dict[str, Any]:
+    """Send a system media-transport key (works in any media app)."""
+    _require_windows()
+    vk = MEDIA_CONTROL_VK.get((action or "").strip().lower())
+    if vk is None:
+        raise ValueError(f"Unknown media action: {action}")
+    _send_input([_key_events(vk, down=True), _key_events(vk, down=False)])
+    return {"action": action.strip().lower(), "sent": True}
+
+
+def _uia_ps_string(label: str) -> str:
+    # Label is validated (no quotes/backticks/$/;/angle brackets); double any
+    # apostrophe for safe embedding in a PowerShell single-quoted string.
+    return "'" + label.replace("'", "''") + "'"
+
+
+def _uia_find_all(hwnd: int) -> list[dict[str, Any]]:
+    script = "\n".join(
+        [
+            "Add-Type -AssemblyName UIAutomationClient",
+            f"$root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]{int(hwnd)})",
+            "$cond = New-Object System.Windows.Automation.PropertyCondition("
+            "[System.Windows.Automation.AutomationElement]::IsOffscreenProperty, $false)",
+            "$els = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)",
+            "$out = @()",
+            "foreach ($el in $els) {",
+            "  $name = $el.Current.Name",
+            "  if (-not $name) { continue }",
+            "  $out += [pscustomobject]@{ name = $name; "
+            "type = $el.Current.ControlType.ProgrammaticName; "
+            "enabled = $el.Current.IsEnabled; "
+            "automation_id = $el.Current.AutomationId }",
+            "}",
+            "$out | ConvertTo-Json -Depth 4 -Compress",
+        ]
+    )
+    code, out, err = run_ps(script, timeout=30)
+    if code != 0:
+        raise RuntimeError(f"UI Automation failed: {clip(err, 300)}")
+    text = out.strip()
+    if not text:
+        return []
+    parsed = json.loads(text)
+    rows = parsed if isinstance(parsed, list) else [parsed]
+    return [row for row in rows if isinstance(row, dict) and row.get("name")]
+
+
+def ui_elements(query: str = "", limit: int = 60) -> dict[str, Any]:
+    """List visible labelled controls in the CURRENT foreground window."""
+    _require_windows()
+    active = _foreground_window()
+    cap = max(1, min(int(limit or 60), 150))
+    elements = _uia_find_all(int(active["hwnd"]))
+    needle = (query or "").strip().lower()
+    if needle:
+        elements = [
+            el for el in elements if needle in str(el.get("name") or "").lower()
+        ]
+    return {"window": active, "elements": elements[:cap], "count": len(elements[:cap])}
+
+
+def _uia_click(hwnd: int, label: str) -> dict[str, Any]:
+    """Click one labelled UIA element: InvokePattern first, mouse fallback."""
+    quoted = _uia_ps_string(label)
+    script = "\n".join(
+        [
+            "Add-Type -AssemblyName UIAutomationClient",
+            "Add-Type -AssemblyName System.Windows.Forms",
+            f"$root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]{int(hwnd)})",
+            "$cond = New-Object System.Windows.Automation.PropertyCondition("
+            "[System.Windows.Automation.AutomationElement]::IsOffscreenProperty, $false)",
+            "$els = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)",
+            f"$want = {quoted}",
+            "$target = $null; $fallback = $null",
+            "foreach ($el in $els) {",
+            "  $n = $el.Current.Name",
+            "  if (-not $n) { continue }",
+            "  if ($n -eq $want) { $target = $el; break }",
+            "  if (-not $fallback -and $n -like ('*' + $want + '*')) { $fallback = $el }",
+            "}",
+            "if (-not $target) { $target = $fallback }",
+            "if (-not $target) { throw ('UI element not found: ' + $want) }",
+            "$via = ''",
+            "try {",
+            "  $inv = $target.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)",
+            "  $inv.Invoke(); $via = 'invoke'",
+            "} catch {",
+            "  $r = $target.Current.BoundingRectangle",
+            "  $cx = [int]($r.X + $r.Width / 2); $cy = [int]($r.Y + $r.Height / 2)",
+            "  [System.Windows.Forms.Cursor]::Position = New-Object System.Drawing.Point($cx, $cy)",
+            "  Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; "
+            "public static class NexoraMouse { [DllImport(\"user32.dll\")] "
+            "public static extern void mouse_event(uint f, uint dx, uint dy, uint d, UIntPtr e); }'",
+            "  [NexoraMouse]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero)",
+            "  Start-Sleep -Milliseconds 60",
+            "  [NexoraMouse]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)",
+            "  $via = 'mouse'",
+            "}",
+            "[pscustomobject]@{ name = $target.Current.Name; via = $via } "
+            "| ConvertTo-Json -Depth 4 -Compress",
+        ]
+    )
+    code, out, err = run_ps(script, timeout=30)
+    if code != 0:
+        raise RuntimeError(f"UI click failed: {clip(err, 300)}")
+    text = out.strip()
+    if not text:
+        raise RuntimeError("UI click produced no result")
+    parsed = json.loads(text)
+    row = parsed if isinstance(parsed, dict) else {}
+    return {"button": row.get("name") or label, "name": row.get("name") or label,
+            "via": row.get("via") or "uia"}
+
+
+def ui_click(label: str) -> dict[str, Any]:
+    """Click a visible labelled control in the current foreground window."""
+    clean = validate_ui_label(label)
+    active = _foreground_window()
+    clicked = _uia_click(int(active["hwnd"]), clean)
+    return {**clicked, "label": clean, "window": active}
+
+
+def _click_whatsapp_call_button(mode: str) -> dict[str, Any]:
+    active = get_active_window()
+    candidates = (
+        ["Video call", "Video chat"] if mode == "video"
+        else ["Voice call", "Call", "Voice chat"]
+    )
+    last_error: Exception | None = None
+    for label in candidates:
+        try:
+            return _uia_click(int(active["hwnd"]), label)
+        except Exception as exc:  # noqa: BLE001 - try the next known label
+            last_error = exc
+    raise RuntimeError(
+        f"WhatsApp {mode} call button not found in the opened chat "
+        f"(tried: {', '.join(candidates)}). Open the chat manually and "
+        f"retry. ({last_error})"
+    )
 
 
 def screen_capture(path: str | None, allowed_roots: list[str]) -> dict[str, Any]:
@@ -2239,6 +2573,30 @@ def execute(capability: str, args: dict[str, Any], config: dict[str, Any]) -> di
         )
     if capability == "whatsapp.message":
         return whatsapp_message(a.get("contact", ""), a.get("message", ""))
+    if capability == "whatsapp.call":
+        return whatsapp_call(a.get("contact", ""), a.get("mode") or "voice")
+    if capability == "window.active":
+        return get_active_window()
+    if capability == "ui.elements":
+        try:
+            limit = int(a.get("limit") or 60)
+        except (TypeError, ValueError):
+            limit = 60
+        return ui_elements(str(a.get("query") or ""), limit)
+    if capability == "ui.click":
+        return ui_click(str(a.get("label") or ""))
+    if capability == "input.type_foreground":
+        return type_foreground(str(a.get("text") or ""))
+    if capability == "input.press_keys":
+        return press_keys_foreground(str(a.get("keys") or ""))
+    if capability == "input.scroll":
+        try:
+            dy = int(a.get("dy", -600))
+        except (TypeError, ValueError):
+            raise ValueError("dy must be an integer") from None
+        return scroll_foreground(dy)
+    if capability == "media.control":
+        return media_control(str(a.get("action") or ""))
     if capability == "screen.capture":
         return screen_capture(a.get("path"), roots)
     # ---- Mission 17: browser automation ----------------------------------
@@ -2369,6 +2727,41 @@ def _bridge_execute_action(
             _bridge_run_later("open_app", app_open, name, args.get("extra"), target)
             return {"accepted": True, "mode": "async", "opened": canonical, "target": target}
         return app_open(name, args.get("extra"), target)
+    if action == "get_active_window":
+        return get_active_window()
+    if action == "ui_elements":
+        try:
+            limit = int(args.get("limit") or 60)
+        except (TypeError, ValueError):
+            limit = 60
+        return ui_elements(str(args.get("query") or ""), limit)
+    if action == "ui_click":
+        return ui_click(str(args.get("label") or ""))
+    if action == "press_keys":
+        return press_keys_foreground(str(args.get("keys") or ""))
+    if action == "scroll":
+        try:
+            dy = int(args.get("dy", -600))
+        except (TypeError, ValueError):
+            raise ValueError("dy must be an integer") from None
+        return scroll_foreground(dy)
+    if action == "media_control":
+        return media_control(str(args.get("action") or ""))
+    if action == "type_text":
+        if not confirm:
+            raise PermissionError("Typing into the foreground app requires explicit confirmation")
+        return type_foreground(str(args.get("text") or ""))
+    if action == "whatsapp_call":
+        if not confirm:
+            raise PermissionError("WhatsApp calls require explicit confirmation")
+        contact = str(args.get("contact") or "").strip()
+        mode = str(args.get("mode") or "voice").strip().lower()
+        if not contact or len(contact) > 80:
+            raise ValueError("contact must be 1..80 characters")
+        if mode not in {"voice", "video"}:
+            raise ValueError("mode must be 'voice' or 'video'")
+        _bridge_run_later("whatsapp_call", whatsapp_call, contact, mode)
+        return {"accepted": True, "mode": "async", "contact": contact, "call_mode": mode}
     # whatsapp_message: a mutating L2-style action. Require the explicit
     # confirm flag the web client sends only after the owner's own command.
     if not confirm:
@@ -2541,8 +2934,36 @@ class _BridgeHandler(BaseHTTPRequestHandler):
         if not self._host_ok():
             self._error(403, "HOST_NOT_ALLOWED", "Invalid Host header")
             return
-        if self.path.split("?", 1)[0] == "/health":
+        path, _, query = self.path.partition("?")
+        if path == "/health":
             self._json(200, self.bridge.health())
+            return
+        if path == "/context":
+            # Foreground-window context for chat/Jarvis turns. Window titles
+            # are owner-private, so unlike /health this requires the same
+            # Origin allowlist + bridge secret as /execute.
+            if self._origin() not in BRIDGE_ALLOWED_ORIGINS:
+                self._error(403, "ORIGIN_NOT_ALLOWED", "Origin is not allowed")
+                return
+            if not self._secret_ok():
+                self._error(401, "BAD_SECRET", "Bridge secret missing or invalid")
+                return
+            params = urllib.parse.parse_qs(query)
+            payload: dict[str, Any] = {
+                "ok": True,
+                "device": self.bridge.device,
+                "active_window": None,
+            }
+            try:
+                payload["active_window"] = get_active_window()
+            except Exception:  # noqa: S110 - context is best-effort
+                pass
+            if params.get("elements", [""])[0] == "1":
+                try:
+                    payload["elements"] = ui_elements("", 40).get("elements", [])
+                except Exception:  # noqa: S110
+                    payload["elements"] = []
+            self._json(200, payload)
             return
         self._error(404, "NOT_FOUND", "Unknown bridge endpoint")
 

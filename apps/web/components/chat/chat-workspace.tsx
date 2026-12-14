@@ -11,6 +11,7 @@ import { API_URL, ApiRequestError, apiFetch } from "@/lib/api";
 import { getCsrfToken, mutate } from "@/lib/client";
 import {
   executeLocalAction,
+  fetchBridgeContext,
   parseLocalCommand,
   probeLocalBridge,
 } from "@/lib/local-bridge";
@@ -294,6 +295,10 @@ export function ChatWorkspace({
         }
       }
 
+      // Foreground-window context ("this tab/app", "send it again", ...)
+      // from the local bridge when available; null on phones/agent-off.
+      const activeWindow = await fetchBridgeContext();
+
       const csrf = await getCsrfToken();
       const response = await fetch(`${API_URL}/api/v1/chat/stream`, {
         method: "POST",
@@ -307,6 +312,7 @@ export function ChatWorkspace({
         body: JSON.stringify({
           message: text,
           ...(conversationAtStart ? { conversation_id: conversationAtStart } : {}),
+          ...(activeWindow ? { active_window: activeWindow } : {}),
         }),
       });
 

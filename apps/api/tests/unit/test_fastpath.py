@@ -231,3 +231,78 @@ def test_fastpath_generic_extraction_rejects_prose() -> None:
     assert detect_fast_path("what is Docker Desktop") is None
     assert detect_fast_path("open the pod bay doors") is None
     assert detect_fast_path("open something and read it") is None
+
+
+@pytest.mark.parametrize(
+    ("message", "contact", "text"),
+    [
+        # The reported compound command + STT variants (masses/msg/sms).
+        ("Open my WhatsApp and give hi message mahi Bhaiya", "mahi Bhaiya", "hi"),
+        ("open whatsapp and send hello msg mahi bhaiya", "mahi bhaiya", "hello"),
+        ("whatsapp dao salam sms rahim", "rahim", "salam"),
+        ("give hello masses to mahi on whatsapp", "mahi", "hello"),
+    ],
+)
+def test_fastpath_compound_whatsapp_message_beats_open(
+    message: str, contact: str, text: str
+) -> None:
+    action = detect_fast_path(message)
+    assert action is not None, message
+    assert action.tool == "computer.whatsapp_message"
+    assert action.kind == "proposal"
+    assert action.args["contact"].lower() == contact.lower()
+    assert action.args["message"] == text
+
+
+@pytest.mark.parametrize(
+    ("message", "contact", "mode"),
+    [
+        ("call mahi Bhaiya on whatsapp", "mahi Bhaiya", "voice"),
+        ("whatsapp call mahi", "mahi", "voice"),
+        ("whatsapp e mahi ke call koro", "mahi", "voice"),
+        ("whatsapp video call mahi bhaiya", "mahi bhaiya", "video"),
+        ("video call rahim on whatsapp", "rahim", "video"),
+    ],
+)
+def test_fastpath_whatsapp_call_beats_open(message: str, contact: str, mode: str) -> None:
+    action = detect_fast_path(message)
+    assert action is not None, message
+    assert action.tool == "computer.whatsapp_call"
+    assert action.kind == "proposal"
+    assert action.args["contact"].lower() == contact.lower()
+    assert action.args["mode"] == mode
+
+
+@pytest.mark.parametrize(
+    ("message", "tool", "args", "kind"),
+    [
+        ("pause", "computer.media_control", {"action": "play_pause"}, "tool"),
+        ("pause the video", "computer.media_control", {"action": "play_pause"}, "tool"),
+        ("next song", "computer.media_control", {"action": "next"}, "tool"),
+        ("previous song", "computer.media_control", {"action": "previous"}, "tool"),
+        ("volume up", "computer.media_control", {"action": "volume_up"}, "tool"),
+        ("volume down", "computer.media_control", {"action": "volume_down"}, "tool"),
+        ("mute", "computer.media_control", {"action": "mute"}, "tool"),
+        ("scroll down", "computer.scroll", {"dy": -600}, "tool"),
+        ("scroll up", "computer.scroll", {"dy": 600}, "tool"),
+        ("close this tab", "computer.press_keys", {"keys": "^w"}, "tool"),
+        ("new tab", "computer.press_keys", {"keys": "^t"}, "tool"),
+        ("click Send button", "computer.ui_click", {"label": "send"}, "tool"),
+        ("click the settings tab", "computer.ui_click", {"label": "settings tab"}, "tool"),
+        (
+            "type hello there in this app",
+            "computer.type_foreground",
+            {"text": "hello there"},
+            "proposal",
+        ),
+    ],
+)
+def test_fastpath_in_app_foreground_commands(
+    message: str, tool: str, args: dict, kind: str
+) -> None:
+    action = detect_fast_path(message)
+    assert action is not None, message
+    assert action.tool == tool
+    assert action.args == args
+    assert action.kind == kind
+    assert has_pc_action_intent(message) is True

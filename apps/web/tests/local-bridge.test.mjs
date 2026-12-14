@@ -225,6 +225,73 @@ test("local bridge parser: negated commands never dispatch", () => {
   }
 });
 
+test("local bridge parser: compound WhatsApp message beats plain open", () => {
+  const cmd = parseLocalCommand("Open my WhatsApp and give hi message mahi Bhaiya");
+  assert.equal(cmd?.action.type, "whatsapp_message");
+  assert.equal(cmd?.action.contact, "mahi Bhaiya");
+  assert.equal(cmd?.action.message, "hi");
+  assert.equal(cmd?.action.confirm, true);
+
+  const sms = parseLocalCommand("open whatsapp and send hello sms mahi bhaiya");
+  assert.equal(sms?.action.type, "whatsapp_message");
+  assert.equal(sms?.action.contact, "mahi bhaiya");
+
+  // Plain WhatsApp opens still dispatch open_app.
+  assert.deepEqual(parseLocalCommand("open whatsapp")?.action, {
+    type: "open_app",
+    name: "whatsapp",
+    target: "desktop",
+  });
+});
+
+test("local bridge parser: WhatsApp calls (voice/video)", () => {
+  const voice = parseLocalCommand("call mahi Bhaiya on whatsapp");
+  assert.equal(voice?.action.type, "whatsapp_call");
+  assert.equal(voice?.action.contact, "mahi Bhaiya");
+  assert.equal(voice?.action.mode, "voice");
+  assert.equal(voice?.action.confirm, true);
+
+  const video = parseLocalCommand("whatsapp video call mahi bhaiya");
+  assert.equal(video?.action.type, "whatsapp_call");
+  assert.equal(video?.action.mode, "video");
+
+  const banglish = parseLocalCommand("whatsapp e mahi ke call koro");
+  assert.equal(banglish?.action.type, "whatsapp_call");
+  assert.equal(banglish?.action.contact, "mahi");
+});
+
+test("local bridge parser: foreground in-app commands", () => {
+  assert.deepEqual(parseLocalCommand("pause")?.action, {
+    type: "media_control",
+    action: "play_pause",
+  });
+  assert.deepEqual(parseLocalCommand("next song")?.action, {
+    type: "media_control",
+    action: "next",
+  });
+  assert.deepEqual(parseLocalCommand("volume up")?.action, {
+    type: "media_control",
+    action: "volume_up",
+  });
+  assert.deepEqual(parseLocalCommand("scroll down")?.action, {
+    type: "scroll",
+    dy: -600,
+  });
+  assert.deepEqual(parseLocalCommand("close this tab")?.action, {
+    type: "press_keys",
+    keys: "^w",
+  });
+  assert.deepEqual(parseLocalCommand("click Send button")?.action, {
+    type: "ui_click",
+    label: "send",
+  });
+  const typed = parseLocalCommand("type hello there in this app");
+  assert.equal(typed?.action.type, "type_text");
+  assert.equal(typed?.action.text, "hello there");
+  // General chat must not be swallowed by the type/media fast paths.
+  assert.equal(parseLocalCommand("write a poem about the moon"), null);
+});
+
 test("local bridge parser: unknown or unsupported text falls through", () => {
   assert.equal(parseLocalCommand("hello there"), null);
   assert.equal(parseLocalCommand(""), null);

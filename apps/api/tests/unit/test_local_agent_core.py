@@ -648,6 +648,152 @@ def test_whatsapp_message_flow_types_contact_and_sends(monkeypatch) -> None:
         agent.whatsapp_message("", "hi")
 
 
+def test_whatsapp_call_flow_clicks_call_button(monkeypatch) -> None:
+    agent = _load()
+    calls: list[tuple[str, str]] = []
+    clicked: list[str] = []
+    monkeypatch.setattr(agent, "_open_whatsapp", lambda: {"mode": "desktop_exe"})
+    monkeypatch.setattr(agent, "_focus_for_input", lambda name, **_kw: 42)
+    monkeypatch.setattr(agent, "input_keys", lambda p, k, **_kw: calls.append(("keys", k)))
+    monkeypatch.setattr(agent, "input_type", lambda p, t, **_kw: calls.append(("type", t)))
+    monkeypatch.setattr(
+        agent,
+        "get_active_window",
+        lambda: {"hwnd": 99, "pid": 7, "process": "WhatsApp", "title": "WhatsApp"},
+    )
+
+    def fake_uia_click(hwnd, label):
+        clicked.append(label)
+        return {"button": label, "via": "invoke"}
+
+    monkeypatch.setattr(agent, "_uia_click", fake_uia_click)
+    monkeypatch.setattr(agent.time, "sleep", lambda _s: None)
+
+    out = agent.whatsapp_call("Mahi Bhaiya", "voice")
+    assert out["called"] is True
+    assert out["contact"] == "Mahi Bhaiya"
+    assert out["mode"] == "voice"
+    assert out["button"] == "Voice call"
+    assert calls == [("keys", "^f"), ("type", "Mahi Bhaiya"), ("keys", "{ENTER}")]
+
+    out = agent.whatsapp_call("Rahim", "video")
+    assert out["button"] == "Video call"
+    assert out["mode"] == "video"
+
+    with pytest.raises(ValueError):
+        agent.whatsapp_call("Rahim", "hologram")
+    with pytest.raises(ValueError):
+        agent.whatsapp_call("", "voice")
+
+
+def test_whatsapp_smart_reuse_skips_relaunch_when_already_open(monkeypatch) -> None:
+    agent = _load()
+
+    def relaunch():
+        raise AssertionError("WhatsApp must not be relaunched when already open")
+
+    monkeypatch.setattr(agent, "_open_whatsapp", relaunch)
+    monkeypatch.setattr(
+        agent,
+        "_visible_windows",
+        lambda **_kw: [
+            {"hwnd": 5, "pid": 1, "process": "WhatsApp", "title": "WhatsApp",
+             "is_foreground": False}
+        ],
+    )
+    focused: list[str] = []
+    monkeypatch.setattr(
+        agent, "_focus_for_input", lambda name, **_kw: focused.append(name) or 5
+    )
+    monkeypatch.setattr(agent, "input_keys", lambda *_a, **_kw: None)
+    monkeypatch.setattr(agent, "input_type", lambda *_a, **_kw: None)
+    monkeypatch.setattr(agent.time, "sleep", lambda _s: None)
+
+    out = agent.whatsapp_message("Rahul", "hi again")
+    assert out["sent"] is True
+    assert out["mode"] == "already_open"
+    assert focused == ["whatsapp"]
+
+
+def test_foreground_ui_validation_helpers() -> None:
+    agent = _load()
+    assert agent.validate_ui_label("Send") == "Send"
+    with pytest.raises(PermissionError):
+        agent.validate_ui_label("Delete")
+    with pytest.raises(PermissionError):
+        agent.validate_ui_label("Format")
+    with pytest.raises(ValueError):
+        agent.validate_ui_label("bad;label")
+    with pytest.raises(ValueError):
+        agent.validate_ui_label("`rm`")
+    assert agent.normalize_foreground_keys("close tab") == "^w"
+    assert agent.normalize_foreground_keys("^f") == "^f"
+    assert agent.normalize_foreground_keys("next tab") == "^{TAB}"
+    # Dangerous / unlisted combos are refused fail-closed.
+    with pytest.raises(PermissionError):
+        agent.normalize_foreground_keys("%{F4}")
+    with pytest.raises(PermissionError):
+        agent.normalize_foreground_keys("ctrl+alt+delete")
+    assert set(agent.MEDIA_CONTROL_VK) == {
+        "play_pause", "next", "previous", "volume_up", "volume_down", "mute",
+    }
+
+
+def test_execute_dispatches_foreground_capabilities(monkeypatch) -> None:
+    agent = _load()
+    seen = {}
+    monkeypatch.setattr(
+        agent, "get_active_window",
+        lambda: seen.update(active=True) or {"hwnd": 1, "process": "chrome"},
+    )
+    monkeypatch.setattr(
+        agent, "ui_elements",
+        lambda q="", limit=60: seen.update(elements=(q, limit)) or {"elements": []},
+    )
+    monkeypatch.setattr(
+        agent, "ui_click",
+        lambda label: seen.update(click=label) or {"button": label},
+    )
+    monkeypatch.setattr(
+        agent, "type_foreground",
+        lambda text: seen.update(typed=text) or {"chars": len(text)},
+    )
+    monkeypatch.setattr(
+        agent, "press_keys_foreground",
+        lambda keys: seen.update(keys=keys) or {"keys": keys},
+    )
+    monkeypatch.setattr(
+        agent, "scroll_foreground",
+        lambda dy: seen.update(scroll=dy) or {"dy": dy},
+    )
+    monkeypatch.setattr(
+        agent, "media_control",
+        lambda action: seen.update(media=action) or {"action": action},
+    )
+    monkeypatch.setattr(
+        agent, "whatsapp_call",
+        lambda contact, mode="voice": seen.update(call=(contact, mode)) or {"called": True},
+    )
+
+    agent.execute("window.active", {}, {})
+    agent.execute("ui.elements", {"query": "send", "limit": 10}, {})
+    agent.execute("ui.click", {"label": "Send"}, {})
+    agent.execute("input.type_foreground", {"text": "hello"}, {})
+    agent.execute("input.press_keys", {"keys": "^w"}, {})
+    agent.execute("input.scroll", {"dy": -600}, {})
+    agent.execute("media.control", {"action": "next"}, {})
+    agent.execute("whatsapp.call", {"contact": "Mahi", "mode": "video"}, {})
+
+    assert seen["active"] is True
+    assert seen["elements"] == ("send", 10)
+    assert seen["click"] == "Send"
+    assert seen["typed"] == "hello"
+    assert seen["keys"] == "^w"
+    assert seen["scroll"] == -600
+    assert seen["media"] == "next"
+    assert seen["call"] == ("Mahi", "video")
+
+
 # ---- Localhost bridge (127.0.0.1:8765) ------------------------------------
 import http.client  # noqa: E402
 import json  # noqa: E402
@@ -705,6 +851,14 @@ def test_bridge_health_is_loopback_and_cors_is_strict(bridge) -> None:
         "open_url",
         "youtube_search",
         "whatsapp_message",
+        "whatsapp_call",
+        "get_active_window",
+        "ui_elements",
+        "ui_click",
+        "type_text",
+        "press_keys",
+        "scroll",
+        "media_control",
     }
 
     status, headers, _ = _request(
@@ -732,6 +886,56 @@ def test_bridge_health_is_loopback_and_cors_is_strict(bridge) -> None:
         {"Origin": "https://evil.example", "Content-Type": "application/json"},
     )
     assert status == 403
+
+
+def test_bridge_context_requires_origin_and_returns_active_window(
+    bridge, monkeypatch
+) -> None:
+    agent, _server, base = bridge
+    monkeypatch.setattr(
+        agent,
+        "get_active_window",
+        lambda: {"title": "Video - Chrome", "process": "chrome", "hwnd": 42, "pid": 9},
+    )
+    # Window titles are private: unknown origins are refused.
+    status, _, _ = _request(base, "GET", "/context", headers={"Origin": "https://evil.example"})
+    assert status == 403
+
+    status, _, body = _request(base, "GET", "/context", headers={"Origin": BRIDGE_ORIGIN})
+    payload = json.loads(body)
+    assert status == 200
+    assert payload["active_window"]["process"] == "chrome"
+    assert payload["active_window"]["hwnd"] == 42
+
+
+def test_bridge_whatsapp_call_requires_confirm(bridge, monkeypatch) -> None:
+    agent, _server, base = bridge
+    called: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        agent, "whatsapp_call", lambda c, m="voice": called.append((c, m)) or {"called": True}
+    )
+    status, _, _ = _request(
+        base,
+        "POST",
+        "/execute",
+        {"action": "whatsapp_call", "args": {"contact": "Mahi", "mode": "video"}},
+        {"Origin": BRIDGE_ORIGIN, "Content-Type": "application/json"},
+    )
+    assert status == 403
+
+    status, _, body = _request(
+        base,
+        "POST",
+        "/execute",
+        {
+            "action": "whatsapp_call",
+            "args": {"contact": "Mahi", "mode": "video"},
+            "confirm": True,
+        },
+        {"Origin": BRIDGE_ORIGIN, "Content-Type": "application/json"},
+    )
+    assert status == 202
+    assert json.loads(body)["result"]["accepted"] is True
 
 
 def test_bridge_rejects_dns_rebinding_host_header(bridge) -> None:
