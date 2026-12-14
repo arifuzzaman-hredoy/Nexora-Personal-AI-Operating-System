@@ -120,6 +120,32 @@ test("streaming sentence splitter releases complete sentences only", async () =>
   assert.match(source, /const naturalFirst =/);
 });
 
+test("voice mode auto-enables spoken replies and unlocks audio", () => {
+  const source = read("components/chat/voice-controls.tsx");
+  const toggle = source.match(/function toggleConversationMode\(\)[\s\S]*?\n  \}/)?.[0] ?? "";
+  assert.match(toggle, /setSpeakEnabled\(true\)/);
+  assert.match(toggle, /unlockAudioContext\(\)/);
+  // Streaming sentence TTS must not stop just because the controls are
+  // disabled while a reply is in flight.
+  assert.doesNotMatch(source, /if \(!liveReplyText \|\| disabled\) return;/);
+  assert.match(source, /if \(!liveReplyText\) return;/);
+});
+
+test("TTS falls back local -> cloud -> browser on the same sentence", () => {
+  const source = read("components/chat/voice-controls.tsx");
+  const fetchServer = source.match(/async function fetchServerSpeech[\s\S]*?\n  \}/)?.[0] ?? "";
+  const localAt = fetchServer.indexOf("fetchLocalSpeech");
+  const cloudAt = fetchServer.indexOf("/api/v1/voice/synthesize");
+  assert.ok(localAt >= 0, "local bridge TTS is attempted");
+  assert.ok(cloudAt > localAt, "cloud TTS follows a failed local attempt");
+  // The cloud call is bounded so browser speechSynthesis can take over.
+  assert.match(fetchServer, /AbortController/);
+  assert.match(fetchServer, /12_000/);
+  // Natural Edge audio is preferred unless the browser engine is explicit.
+  assert.match(source, /engineRef\.current !== "browser"/);
+  assert.match(source, /playBrowserSpeech\(text\)/);
+});
+
 test("voice controls server-render without browser globals", async () => {
   const { VoiceControls } = await jiti.import("../components/chat/voice-controls.tsx");
   const html = renderToStaticMarkup(

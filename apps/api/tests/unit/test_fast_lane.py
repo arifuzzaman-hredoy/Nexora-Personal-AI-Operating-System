@@ -50,6 +50,11 @@ def test_fast_lane_selection_keeps_actions_and_tool_domains_on_the_planner() -> 
         "send a whatsapp to Rahim",
         "open youtube",
         "facebook open koro",
+        "open my what's app",
+        "whats app open koro",
+        "you tube",
+        "can you open zoom",
+        "হোয়াটসঅ্যাপে মেসেজ দাও",
     ):
         assert wants_fast_lane(message) is False, message
 
@@ -68,6 +73,8 @@ def test_fast_answer_prompt_is_direct_and_carries_soul_memory() -> None:
     system = messages[0]["content"]
     assert "Never return JSON" in system
     assert "planner" not in system.lower()
+    assert "NEXORA PC Bridge" in system
+    assert "Never claim to be server-only" in system
     assert "SOUL: personality=warm" in system
     assert "untrusted context" in system
     assert messages[1] == {"role": "user", "content": "Earlier question"}
@@ -154,6 +161,7 @@ async def test_fast_lane_makes_exactly_one_streamed_provider_call() -> None:
     assert request.json_mode is False
     system = request.messages[0].content
     assert "Never return JSON" in system
+    assert "NEXORA PC Bridge" in system
     assert "Relevant long-term memory" in system
     kinds = [item["event"] for item in events]
     assert "token" in kinds

@@ -16,6 +16,7 @@ Anything ambiguous returns ``None`` and flows through the normal pipeline.
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Literal
 
@@ -35,6 +36,7 @@ _APP_ALIASES: dict[str, str] = {
     "chrome": "chrome",
     "google chrome": "google chrome",
     "facebook": "facebook",
+    "fb": "facebook",
     "youtube": "youtube",
     "spotify": "spotify",
     "calculator": "calculator",
@@ -46,6 +48,23 @@ _APP_ALIASES: dict[str, str] = {
     "explorer": "explorer",
     "file explorer": "explorer",
     "terminal": "terminal",
+    # Bangla may be typed/spoken with or without the English name.
+    "হোয়াটসঅ্যাপ": "whatsapp",
+    "হোয়াটসঅ্যাপে": "whatsapp",
+    "হোয়াটসএপ": "whatsapp",
+    "হোয়াটসএপে": "whatsapp",
+    "ইউটিউব": "youtube",
+    "ইউটিউবে": "youtube",
+    "ফেসবুক": "facebook",
+    "ফেসবুকে": "facebook",
+    "গুগল": "google",
+    "গুগলে": "google",
+    "নোটপ্যাড": "notepad",
+    "ক্যালকুলেটর": "calculator",
+    "ক্রোম": "chrome",
+    "টার্মিনাল": "terminal",
+    "এক্সপ্লোরার": "explorer",
+    "স্পটিফাই": "spotify",
 }
 
 _SITE_URLS: dict[str, str] = {
@@ -57,10 +76,15 @@ _SITE_URLS: dict[str, str] = {
     "tiktok": "https://www.tiktok.com",
 }
 
-_OPEN_VERBS = r"(?:open|khulo|kholo|koro|kor|chalao|launch|chalu\s+kor)"
+_OPEN_VERBS = (
+    r"(?:open|khulo|kholo|khol|koro|kor|chalao|launch|start|chalu\s+kor|"
+    r"খোলো|খুলো|খুলে\s+দাও|চালাও|চালু\s+করো|ওপেন\s+করো|ওপেন\s+কর)"
+)
+_FILLER = r"(?:\s+(?:now|my|please|the|a|an|আমার|আমাকে|একটা|প্লিজ|দয়া\s+করে))*"
 _YOUTUBE_FILLER = {
     "youtube",
     "ইউটিউব",
+    "ইউটিউবে",
     "open",
     "kore",
     "koro",
@@ -95,8 +119,106 @@ _YOUTUBE_FILLER = {
 }
 
 
+_APOSTROPHES = str.maketrans(
+    {
+        "\u2018": "'",
+        "\u2019": "'",
+        "\u02bc": "'",
+        "\u0060": "'",
+        "\u00b4": "'",
+    }
+)
+_ZERO_WIDTH = re.compile(r"[\u200b\u200c\u200d\ufeff]")
+
+# Fold common spoken/typed variants into the canonical alias BEFORE command
+# matching. These patterns intentionally run after informational/negation
+# guards so questions such as "what's app development" stay questions.
+_ALIAS_FOLDS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\bwhat(?:'s|s)\s*app\b", re.IGNORECASE), "whatsapp"),
+    (re.compile(r"হোয়াটস[\s-]*অ্যাপে?", re.IGNORECASE), "whatsapp"),
+    (re.compile(r"হোয়াটসএপে?", re.IGNORECASE), "whatsapp"),
+    (re.compile(r"\byou\s*tube\b", re.IGNORECASE), "youtube"),
+    (re.compile(r"ইউ[\s-]*টিউবে?", re.IGNORECASE), "youtube"),
+    (re.compile(r"\bface\s*book\b", re.IGNORECASE), "facebook"),
+    (re.compile(r"ফেস[\s-]*বুকে?", re.IGNORECASE), "facebook"),
+    (re.compile(r"\binsta\s*gram\b", re.IGNORECASE), "instagram"),
+    (re.compile(r"গুগলে?", re.IGNORECASE), "google"),
+)
+
+_INFORMATIONAL_RE = re.compile(
+    r"^(?:tell\s+me|what\s+is|what's|whats|what\s+are|what\s+do\s+you\s+know|"
+    r"explain|describe|who\s+is|how\s+does|how\s+to|where\s+is|can\s+you\s+explain|"
+    r"bolo|কিভাবে|কীভাবে|কি\s+ভাবে|কেন|কী|কি|বলো)(?![\w])"
+)
+
+_NEGATED_RE = re.compile(
+    r"\b(?:not|never|don't|dont|do\s+not)\b[^.]{0,40}"
+    r"\b(?:open|khulo|kholo|chalao|launch|start|search|play)\b"
+)
+_NEGATED_SUFFIX_RE = re.compile(
+    r"\b(?:open|khulo|kholo|chalao|launch|start|search|play)\b"
+    r"[^.]{0,60}\b(?:na|nah)\s*$"
+)
+_NEGATED_ROMAN_SUFFIX_RE = re.compile(
+    r"\b(?:open|khulo|kholo|koro|kor|chalao|launch|search|play|chalu)\s*na(?:h)?\b"
+)
+_BANGLA_NEGATED_RE = re.compile(
+    r"(?:খোলো|খুলো|খুলে\s+দাও|চালাও|বাজাও|খোঁজো|খুঁজো|করো|ওপেন\s+করো|ওপেন\s+কর)"
+    r"[^।.!?]{0,24}(?:না|নাই|নয়)(?![\w])"
+)
+_BANGLA_NEGATED_PREFIX_RE = re.compile(r"(?:না|নয়)\s*(?:খোলো|খুলো|চালাও|ওপেন)")
+
+_PC_APP_HINT_RE = re.compile(
+    r"\b(?:app|apps|application|browser|computer|pc|desktop|laptop|website|site|url|"
+    r"tab|window|screen|whatsapp|facebook|youtube|spotify|instagram|tiktok|google|"
+    r"github|gmail|chrome|edge|firefox|notepad|calculator|terminal|powershell|"
+    r"explorer|zoom|telegram|discord|slack|netflix|linkedin|twitter)\b"
+)
+_PC_ACTION_HINT_RE = re.compile(
+    r"\b(?:open|launch|start|run|play|search|send|message|text|download|visit|"
+    r"browse|chalao|bajao|khulo|kholo|koro|kor|chalu)\b|"
+    r"(?:পাঠাও|পাঠিয়ে\s+দাও|মেসেজ|লিখে\s+দাও|খোলো|খুলো|চালাও|বাজাও|খোঁজো|খুঁজো|করো)"
+)
+_PC_URL_RE = re.compile(r"(?:https?://|www\.)\S+|[\w-]+\.(?:com|org|io|net|dev)\b")
+_BANGLA_OPEN_RE = re.compile(
+    r"(?:খোলো|খুলো|খুলে\s+দাও|চালাও|চালু\s+করো|ওপেন\s+করো|ওপেন\s+কর|বাজাও|খোঁজো|খুঁজো)"
+)
+_PC_REQUEST_PREFIX = (
+    r"(?:please|kindly|now|ok|okay|hey|nexora|jarvis|can\s+you|could\s+you|"
+    r"would\s+you|will\s+you|আমাকে|প্লিজ|দয়া\s+করে)"
+)
+
+
+def _prepare(message: str) -> str:
+    """NFC-normalize, drop zero-width joiners, and canonicalize apostrophes."""
+    text = unicodedata.normalize("NFC", message or "")
+    text = _ZERO_WIDTH.sub("", text)
+    return text.translate(_APOSTROPHES)
+
+
 def _clean(message: str) -> str:
-    return " ".join((message or "").strip().lower().split()).strip(" .!?")
+    return " ".join(_prepare(message).strip().lower().split()).strip(" .!?")
+
+
+def _fold_aliases(cleaned: str) -> str:
+    text = cleaned
+    for pattern, replacement in _ALIAS_FOLDS:
+        text = pattern.sub(replacement, text)
+    return " ".join(text.split())
+
+
+def _is_informational(cleaned: str) -> bool:
+    return bool(_INFORMATIONAL_RE.match(cleaned))
+
+
+def _is_negated(cleaned: str) -> bool:
+    return bool(
+        _NEGATED_RE.search(cleaned)
+        or _NEGATED_SUFFIX_RE.search(cleaned)
+        or _NEGATED_ROMAN_SUFFIX_RE.search(cleaned)
+        or _BANGLA_NEGATED_RE.search(cleaned)
+        or _BANGLA_NEGATED_PREFIX_RE.search(cleaned)
+    )
 
 
 def _youtube_query(original: str) -> str:
@@ -105,14 +227,14 @@ def _youtube_query(original: str) -> str:
     return " ".join(kept).strip()
 
 
-def _detect_whatsapp_message(original: str, cleaned: str) -> FastPathAction | None:
+def _detect_whatsapp_message(folded: str) -> FastPathAction | None:
     # English: "send <message> to <contact> on whatsapp"
     match = re.search(
         r"send\s+(.+?)\s+to\s+(.+?)(?:\s+on\s+whatsapp)?\s*$",
-        original,
+        folded,
         flags=re.IGNORECASE,
     )
-    if match and "whatsapp" in cleaned:
+    if match and "whatsapp" in folded:
         message = match.group(1).strip()
         contact: str = match.group(2).strip()
         if contact and message and len(contact) <= 80 and len(message) <= 2000:
@@ -122,11 +244,11 @@ def _detect_whatsapp_message(original: str, cleaned: str) -> FastPathAction | No
                 kind="proposal",
                 intent="whatsapp_message",
             )
-    # Banglish: "whatsapp open kore <contact> ke <message> dao/pathao"
+    # Banglish/Bangla: "whatsapp e <contact> ke <message> dao/pathao"
     match = re.search(
-        r"whats?app\b.*?\b([A-Za-z\u0980-\u09FF][\w .-]{0,60}?)"
-        r"\s+ke\s+(.+?)(?:\s+(?:dao|pathao|send|likhe\s+dao))?\s*$",
-        original,
+        r"whatsapp\b.*?\b([A-Za-z\u0980-\u09FF][\w\u0980-\u09FF .-]{0,60}?)"
+        r"\s+(?:ke|কে)\s+(.+?)(?:\s+(?:dao|pathao|send|পাঠাও|পাঠিয়ে\s+দাও))?\s*$",
+        folded,
         flags=re.IGNORECASE,
     )
     if match:
@@ -152,17 +274,46 @@ def _detect_whatsapp_message(original: str, cleaned: str) -> FastPathAction | No
                 kind="proposal",
                 intent="whatsapp_message",
             )
+    # Bangla attached postposition: "whatsapp রহিমকে হ্যালো পাঠাও"
+    match = re.search(
+        r"whatsapp\b.*?([\w\u0980-\u09FF .-]{1,60})\s*কে\s+(.+?)"
+        r"(?:\s+(?:পাঠাও|পাঠিয়ে\s+দাও|dao|pathao|send))?\s*$",
+        folded,
+        flags=re.IGNORECASE,
+    )
+    if match:
+        contact = match.group(1).strip(" ,.!?")
+        previous = None
+        while previous != contact:
+            previous = contact
+            contact = re.sub(
+                r"^(open|kore|koro|kor|e|te)\s+", "", contact, flags=re.IGNORECASE
+            ).strip()
+        message = match.group(2).strip()
+        if (
+            contact
+            and message
+            and len(contact) <= 80
+            and len(message) <= 2000
+            and contact.lower() not in _YOUTUBE_FILLER
+        ):
+            return FastPathAction(
+                tool="computer.whatsapp_message",
+                args={"contact": contact, "message": message},
+                kind="proposal",
+                intent="whatsapp_message",
+            )
     return None
 
 
-def _detect_youtube(original: str, cleaned: str) -> FastPathAction | None:
-    if "youtube" not in cleaned and "ইউটিউব" not in cleaned:
+def _detect_youtube(original: str, folded: str) -> FastPathAction | None:
+    if "youtube" not in folded:
         return None
     wants_search = any(
-        word in cleaned
+        word in folded
         for word in ("search", "play", "chalao", "bajao", "খুঁজ", "চালা", "বাজা", "song", "গান")
     )
-    wants_open = bool(re.search(rf"\b{_OPEN_VERBS}\b", cleaned)) or cleaned in (
+    wants_open = bool(re.search(rf"(?<![\w]){_OPEN_VERBS}(?![\w])", folded)) or folded in (
         "youtube",
         "ইউটিউব",
     )
@@ -187,7 +338,10 @@ def _detect_youtube(original: str, cleaned: str) -> FastPathAction | None:
 
 
 def _detect_open_site(cleaned: str) -> FastPathAction | None:
-    match = re.search(rf"\b{_OPEN_VERBS}\s+([a-z0-9-]+\.(?:com|org|io|net|dev))\b", cleaned)
+    match = re.search(
+        rf"(?<![\w]){_OPEN_VERBS}\s+([a-z0-9-]+\.(?:com|org|io|net|dev))(?![\w])",
+        cleaned,
+    )
     if match:
         return FastPathAction(
             tool="computer.open_url",
@@ -200,10 +354,14 @@ def _detect_open_site(cleaned: str) -> FastPathAction | None:
 
 def _detect_open_app(cleaned: str) -> FastPathAction | None:
     alias_pattern = "|".join(sorted((re.escape(a) for a in _APP_ALIASES), key=len, reverse=True))
-    filler = r"(?:\s+(?:now|my|please|the|a|an))*"
-    match = re.search(rf"\b{_OPEN_VERBS}{filler}\s+({alias_pattern})\b", cleaned) or re.search(
-        rf"\b({alias_pattern})\s+{_OPEN_VERBS}\b", cleaned
-    ) or re.match(rf"^({alias_pattern})$", cleaned)
+    match = (
+        re.search(
+            rf"(?<![\w]){_OPEN_VERBS}{_FILLER}\s+({alias_pattern})(?![\w])",
+            cleaned,
+        )
+        or re.search(rf"(?<![\w])({alias_pattern})\s+{_OPEN_VERBS}(?![\w])", cleaned)
+        or re.match(rf"^({alias_pattern})$", cleaned)
+    )
     if not match:
         return None
     spoken = match.group(1)
@@ -225,29 +383,56 @@ def _detect_open_app(cleaned: str) -> FastPathAction | None:
 
 def detect_fast_path(message: str) -> FastPathAction | None:
     """Return a deterministic action for obvious PC commands, else None."""
-    original = (message or "").strip()
+    original = _prepare((message or "").strip())
     if not original or len(original) > 500:
         return None
     cleaned = _clean(original)
     if not cleaned:
         return None
-    # Never dispatch informational or negated requests as PC commands.
-    if re.match(
-        r"^(tell me|what is|what's|explain|describe|who is|how does|bolo)\b", cleaned
-    ):
+    # Never dispatch negated requests. Informational guards run on the folded
+    # text so "what's app development" stays a question while "whats app open
+    # koro" (whatsapp = canonical alias) still dispatches.
+    if _is_negated(cleaned):
         return None
-    if re.search(
-        r"\b(?:not|never|don't|dont)\b[^.]{0,40}\b(?:open|khulo|kholo|chalao|launch|search|play)\b",
-        cleaned,
-    ):
+    folded = _fold_aliases(cleaned)
+    if _is_informational(folded):
         return None
-    whatsapp = _detect_whatsapp_message(original, cleaned)
+    whatsapp = _detect_whatsapp_message(folded)
     if whatsapp is not None:
         return whatsapp
-    youtube = _detect_youtube(original, cleaned)
+    youtube = _detect_youtube(original, folded)
     if youtube is not None:
         return youtube
-    site = _detect_open_site(cleaned)
+    site = _detect_open_site(folded)
     if site is not None:
         return site
-    return _detect_open_app(cleaned)
+    return _detect_open_app(folded)
+
+
+def has_pc_action_intent(message: str) -> bool:
+    """Broad PC/app/URL/action detector used to keep turns off the tool-less lane.
+
+    The deterministic fast-path only knows a fixed alias list. This guard is the
+    safety net: when any phrasing plausibly asks to operate the owner's
+    computer (open/launch/play/search/message + app/site hint, a URL, or a
+    Bangla open verb), the turn must reach the tool planner instead of the
+    one-pass conversational lane. False positives only cost latency, never
+    permissions: the planner and L0-L5 approvals are unchanged.
+    """
+    cleaned = _clean(message)
+    if not cleaned or len(cleaned) > 500:
+        return False
+    if _is_negated(cleaned):
+        return False
+    folded = _fold_aliases(cleaned)
+    if _is_informational(folded):
+        return False
+    if detect_fast_path(message) is not None:
+        return True
+    if _PC_URL_RE.search(folded):
+        return True
+    if re.match(rf"^(?:{_PC_REQUEST_PREFIX}\s+)*(?:{_OPEN_VERBS})(?![\w])", folded):
+        return True
+    if _BANGLA_OPEN_RE.search(folded):
+        return True
+    return bool(_PC_APP_HINT_RE.search(folded) and _PC_ACTION_HINT_RE.search(folded))

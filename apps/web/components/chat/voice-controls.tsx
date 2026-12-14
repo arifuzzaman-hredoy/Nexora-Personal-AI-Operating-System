@@ -725,28 +725,40 @@ export function VoiceControls({
     ) {
       const local = await fetchLocalSpeech(text, language, voiceGenderRef.current);
       if (local) return local;
-      // Do not pay a failed local attempt on every sentence; retry in 60s.
+      // A failed/timed-out local attempt falls through to cloud TTS on this
+      // same sentence. Do not pay that cost on every sentence; retry in 60s.
       localTtsBrokenUntilRef.current = Date.now() + 60_000;
     }
-    const csrf = await getCsrfToken();
-    const response = await fetch(`${API_URL}/api/v1/voice/synthesize`, {
-      method: "POST",
-      credentials: "include",
-      cache: "no-store",
-      headers: {
-        "Content-Type": "application/json",
-        "X-CSRF-Token": csrf,
-      },
-      body: JSON.stringify({
-        text: text.slice(0, 4000),
-        language,
-        gender: voiceGenderRef.current,
-      }),
-    });
-    if (!response.ok) return null;
-    const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
-    if (!contentType.includes("audio") && !contentType.includes("mpeg")) return null;
-    return await response.blob();
+    // Cloud fallback is bounded: a stalled Render/Edge call must not block the
+    // sentence forever — the caller can then use browser speechSynthesis.
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 12_000);
+    try {
+      const csrf = await getCsrfToken();
+      const response = await fetch(`${API_URL}/api/v1/voice/synthesize`, {
+        method: "POST",
+        credentials: "include",
+        cache: "no-store",
+        signal: controller.signal,
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRF-Token": csrf,
+        },
+        body: JSON.stringify({
+          text: text.slice(0, 4000),
+          language,
+          gender: voiceGenderRef.current,
+        }),
+      });
+      if (!response.ok) return null;
+      const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
+      if (!contentType.includes("audio") && !contentType.includes("mpeg")) return null;
+      return await response.blob();
+    } catch {
+      return null;
+    } finally {
+      window.clearTimeout(timer);
+    }
   }
 
   async function playBlob(blob: Blob, token: number): Promise<boolean> {
@@ -897,9 +909,13 @@ export function VoiceControls({
     if (voiceStateRef.current !== "speaking") updateVoiceState("speaking");
     startBargeInListener();
     let played = false;
+    // Natural Edge audio first (local PC bridge, then cloud) unless the owner
+    // explicitly chose the browser engine. Browser speech remains the instant
+    // fallback when natural audio is unavailable.
     const naturalFirst =
-      engineRef.current === "server" || Boolean(localBridgeRef.current?.tts);
-    if (naturalFirst && (serverTtsRef.current || localBridgeRef.current?.tts)) {
+      engineRef.current !== "browser" &&
+      (serverTtsRef.current || Boolean(localBridgeRef.current?.tts));
+    if (naturalFirst) {
       try {
         const blob = prefetched ? await prefetched : await fetchServerSpeech(text);
         if (gen === sentenceGenRef.current && token === playbackTokenRef.current && blob) {
@@ -967,7 +983,7 @@ export function VoiceControls({
   // completed sentence immediately (queued sequentially) instead of waiting
   // for the whole response — first audio in ~1.5–2s instead of 8–10s.
   useEffect(() => {
-    if (!liveReplyText || disabled) return;
+    if (!liveReplyText) return;
     if (!conversationMode && !speakEnabled) return;
     if (spokenRawRef.current && !liveReplyText.startsWith(spokenRawRef.current)) {
       spokenRawRef.current = "";
@@ -980,7 +996,7 @@ export function VoiceControls({
       enqueueSentence(sentence.raw);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [liveReplyText, speakEnabled, conversationMode, disabled]);
+  }, [liveReplyText, speakEnabled, conversationMode]);
 
   async function speakReply(raw: string): Promise<void> {
     // If sentence streaming already spoke a prefix of this reply, only the
@@ -1005,9 +1021,12 @@ export function VoiceControls({
     setLiveTranscript(text.slice(0, 180));
 
     let played = false;
+    // Same order as sentence streaming: local PC bridge -> cloud Edge ->
+    // browser speech. The browser engine keeps browser speech first.
     const naturalFirst =
-      engineRef.current === "server" || Boolean(localBridgeRef.current?.tts);
-    if (naturalFirst && (serverTtsRef.current || localBridgeRef.current?.tts)) {
+      engineRef.current !== "browser" &&
+      (serverTtsRef.current || Boolean(localBridgeRef.current?.tts));
+    if (naturalFirst) {
       try {
         const blob = await fetchServerSpeech(text);
         if (token === playbackTokenRef.current && blob) {
@@ -1521,7 +1540,10 @@ export function VoiceControls({
       return;
     }
     setVoiceError(null);
-    // Unlock audio output while the click gesture is still active.
+    // VOICE / AGENT always speaks: turn reply speech on and unlock audio
+    // output while the click gesture is still active (autoplay policy).
+    setSpeakEnabled(true);
+    spokenRef.current = null;
     unlockAudioContext();
     refreshLocalBridge(true);
     convModeRef.current = true;

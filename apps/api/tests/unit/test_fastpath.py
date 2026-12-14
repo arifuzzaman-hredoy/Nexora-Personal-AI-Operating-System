@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pytest
-from app.ai.fastpath import detect_fast_path
+from app.ai.fastpath import detect_fast_path, has_pc_action_intent
 
 
 @pytest.mark.parametrize(
@@ -68,7 +68,75 @@ def test_fastpath_ignores_general_chat() -> None:
     assert detect_fast_path("tell me something about YouTube") is None
     assert detect_fast_path("what is WhatsApp") is None
     assert detect_fast_path("Tell me about Facebook please") is None
+    assert detect_fast_path("what's app development") is None
+    assert detect_fast_path("how to open chrome") is None
+    assert detect_fast_path("কিভাবে ইউটিউব খোলো") is None
     # Negated commands must never dispatch.
     assert detect_fast_path("not open my YouTube") is None
     assert detect_fast_path("don't open Chrome") is None
     assert detect_fast_path("please do not open WhatsApp") is None
+    assert detect_fast_path("ফেসবুক খোলো না") is None
+    assert detect_fast_path("whatsapp kholona") is None
+
+
+@pytest.mark.parametrize(
+    ("message", "tool", "args"),
+    [
+        ("open my what's app", "computer.open_app", {"name": "whatsapp"}),
+        ("what's app open koro", "computer.open_app", {"name": "whatsapp"}),
+        ("whats app open koro", "computer.open_app", {"name": "whatsapp"}),
+        ("whats app", "computer.open_app", {"name": "whatsapp"}),
+        ("you tube", "computer.open_url", {"url": "https://www.youtube.com"}),
+        ("open you tube", "computer.open_url", {"url": "https://www.youtube.com"}),
+        ("face book", "computer.open_url", {"url": "https://facebook.com"}),
+        ("open face book", "computer.open_url", {"url": "https://facebook.com"}),
+        ("হোয়াটসঅ্যাপ", "computer.open_app", {"name": "whatsapp"}),
+        ("হোয়াটসঅ্যাপ খোলো", "computer.open_app", {"name": "whatsapp"}),
+        ("ইউটিউব", "computer.open_url", {"url": "https://www.youtube.com"}),
+        ("ফেসবুক", "computer.open_url", {"url": "https://facebook.com"}),
+        ("ওপেন করো ফেসবুক", "computer.open_url", {"url": "https://facebook.com"}),
+    ],
+)
+def test_fastpath_alias_variants_dispatch(message: str, tool: str, args: dict) -> None:
+    action = detect_fast_path(message)
+    assert action is not None, message
+    assert action.kind == "tool"
+    assert action.tool == tool
+    assert action.args == args
+
+
+def test_fastpath_bangla_whatsapp_message() -> None:
+    action = detect_fast_path("হোয়াটসঅ্যাপে রহিমকে হ্যালো পাঠাও")
+    assert action is not None
+    assert action.kind == "proposal"
+    assert action.tool == "computer.whatsapp_message"
+    assert action.args["message"] == "হ্যালো"
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "open zoom",
+        "can you open my spotify",
+        "youtube e gan chalao",
+        "হোয়াটসঅ্যাপে মেসেজ দাও",
+        "https://example.com/dashboard",
+    ],
+)
+def test_has_pc_action_intent_detects_pc_actions(message: str) -> None:
+    assert has_pc_action_intent(message) is True, message
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "what is the capital of France?",
+        "tell me about WhatsApp",
+        "explain how YouTube recommendations work",
+        "what's app development",
+        "how to open chrome",
+        "kemon acho?",
+    ],
+)
+def test_has_pc_action_intent_ignores_questions(message: str) -> None:
+    assert has_pc_action_intent(message) is False, message

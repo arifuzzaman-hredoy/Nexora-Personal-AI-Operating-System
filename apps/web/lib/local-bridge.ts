@@ -46,17 +46,20 @@ type BridgeExecution = {
   error: string | null;
 };
 
-const OPEN_VERBS = String.raw`(?:open|khulo|kholo|koro|kor|chalao|launch|chalu\s+kor|খোলো|খুলো|চালাও|ওপেন\s+করো)`;
-const FILLER = String.raw`(?:\s+(?:now|my|please|the|a|an|আমার|একটা|প্লিজ))*`;
+const OPEN_VERBS = String.raw`(?:open|khulo|kholo|khol|koro|kor|chalao|launch|start|chalu\s+kor|খোলো|খুলো|খুলে\s+দাও|চালাও|চালু\s+করো|ওপেন\s+করো|ওপেন\s+কর)`;
+const FILLER = String.raw`(?:\s+(?:now|my|please|the|a|an|আমার|আমাকে|একটা|প্লিজ|দয়া\s+করে))*`;
 
 const SITE_URLS: Record<string, string> = {
   facebook: "https://facebook.com",
   fb: "https://facebook.com",
   "ফেসবুক": "https://facebook.com",
+  "ফেসবুকে": "https://facebook.com",
   youtube: "https://www.youtube.com",
   "ইউটিউব": "https://www.youtube.com",
+  "ইউটিউবে": "https://www.youtube.com",
   google: "https://www.google.com",
   "গুগল": "https://www.google.com",
+  "গুগলে": "https://www.google.com",
   gmail: "https://mail.google.com",
   github: "https://github.com",
   instagram: "https://www.instagram.com",
@@ -70,6 +73,7 @@ const SITE_URLS: Record<string, string> = {
 const APP_ALIASES: Record<string, string> = {
   chrome: "chrome",
   "google chrome": "chrome",
+  "ক্রোম": "chrome",
   edge: "edge",
   "microsoft edge": "edge",
   firefox: "firefox",
@@ -81,16 +85,30 @@ const APP_ALIASES: Record<string, string> = {
   "নোটপ্যাড": "notepad",
   explorer: "explorer",
   "file explorer": "explorer",
+  "এক্সপ্লোরার": "explorer",
   terminal: "terminal",
   "windows terminal": "terminal",
+  "টার্মিনাল": "terminal",
   powershell: "powershell",
   calculator: "calculator",
   calc: "calculator",
   "ক্যালকুলেটর": "calculator",
   spotify: "spotify",
+  "স্পটিফাই": "spotify",
   whatsapp: "whatsapp",
   "হোয়াটসঅ্যাপ": "whatsapp",
   "হোয়াটসঅ্যাপে": "whatsapp",
+  "হোয়াটসএপ": "whatsapp",
+  "হোয়াটসএপে": "whatsapp",
+  youtube: "youtube",
+  "ইউটিউব": "youtube",
+  "ইউটিউবে": "youtube",
+  facebook: "facebook",
+  "ফেসবুক": "facebook",
+  "ফেসবুকে": "facebook",
+  google: "google",
+  "গুগল": "google",
+  "গুগলে": "google",
 };
 
 const YOUTUBE_FILLER = new Set([
@@ -127,6 +145,7 @@ const YOUTUBE_FILLER = new Set([
   "video",
   "videos",
   "গান",
+  "ইউটিউবে",
   "এ",
   "তে",
 ]);
@@ -137,34 +156,81 @@ function isBangla(text: string): boolean {
   return /[\u0980-\u09FF]/.test(text);
 }
 
+function normalizeText(input: string): string {
+  return input
+    .normalize("NFC")
+    .replace(/[\u200b\u200c\u200d\ufeff]/gu, "")
+    .replace(/[\u2018\u2019\u02bc`\u00b4]/gu, "'");
+}
+
 function clean(input: string): string {
-  return input.trim().toLowerCase().replace(/\s+/g, " ").replace(/[.!?]+$/u, "");
+  return normalizeText(input)
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/gu, " ")
+    .replace(/[.!?]+$/u, "");
+}
+
+/**
+ * Fold spoken/typed alias variants ("what's app", "you tube", "face book",
+ * Bangla spacing) into canonical tokens BEFORE command matching. Informational
+ * and negation guards run separately so questions are never turned into
+ * commands by this fold.
+ */
+function foldAliases(input: string): string {
+  return normalizeText(input)
+    .replace(/what(?:'s|s)\s*app/giu, "whatsapp")
+    .replace(/হোয়াটস[\s-]*অ্যাপে?/giu, "whatsapp")
+    .replace(/হোয়াটসএপে?/giu, "whatsapp")
+    .replace(/you\s*tube/giu, "youtube")
+    .replace(/ইউ[\s-]*টিউবে?/giu, "youtube")
+    .replace(/face\s*book/giu, "facebook")
+    .replace(/ফেস[\s-]*বুকে?/giu, "facebook")
+    .replace(/insta\s*gram/giu, "instagram")
+    .replace(/গুগলে?/giu, "google")
+    .replace(/\s+/gu, " ")
+    .trim();
 }
 
 /** Same safety rule as the server fast-path: never dispatch prose questions. */
 function isInformational(cleaned: string): boolean {
-  return /^(tell me|what is|what's|whats|explain|describe|who is|how does|how to|what do you know|bolo|কি|কী|কেন|কিভাবে)\b/u.test(
+  // Unicode-aware lookahead: JS `\b` is ASCII-only and fails after Bangla.
+  return /^(?:tell me|what is|what's|whats|what are|what do you know|explain|describe|who is|how does|how to|where is|can you explain|bolo|কিভাবে|কীভাবে|কি\s+ভাবে|কেন|কী|কি|বলো)(?![\p{L}\p{N}_])/u.test(
     cleaned,
   );
 }
 
-/** Negated PC requests ("don't open", "open koro na") are not commands. */
+/** Negated PC requests ("don't open", "open koro na", "খোলো না") are not commands. */
 function isNegated(cleaned: string): boolean {
   if (
-    /\b(?:not|never|don't|dont|do not)\b[^.]{0,40}\b(?:open|khulo|kholo|chalao|launch|search|play)\b/u.test(
+    /\b(?:not|never|don't|dont|do not)\b[^.]{0,40}\b(?:open|khulo|kholo|chalao|launch|start|search|play)\b/u.test(
       cleaned,
     )
   ) {
     return true;
   }
-  return (
-    /\b(?:open|khulo|kholo|chalao|launch|search|play)\b[^.]{0,60}\b(?:na|nah)\s*$/u.test(
+  if (
+    /\b(?:open|khulo|kholo|chalao|launch|start|search|play)\b[^.]{0,60}(?:na|nah)(?![\p{L}\p{N}_])/u.test(
       cleaned,
-    ) ||
-    /(?:open|khulo|kholo|chalao|launch|search|play|খোলো|খুলো|চালাও|বাজাও|খোঁজো|খুঁজো)\s*(?:না|na|nah)\b/u.test(
+    )
+  ) {
+    return true;
+  }
+  if (
+    /\b(?:open|khulo|kholo|koro|kor|chalao|launch|search|play|chalu)\s*na(?:h)?(?![\p{L}\p{N}_])/u.test(
       cleaned,
-    ) || /(?:না|নয়|na|nah)\s*(?:open|খোলো|খুলো|চালাও)/u.test(cleaned)
-  );
+    )
+  ) {
+    return true;
+  }
+  if (
+    /(?:খোলো|খুলো|খুলে\s+দাও|চালাও|বাজাও|খোঁজো|খুঁজো|করো|ওপেন\s+করো)[^।.!?]{0,24}(?:না|নাই|নয়)(?![\p{L}\p{N}_])/u.test(
+      cleaned,
+    )
+  ) {
+    return true;
+  }
+  return /(?:না|নয়)\s*(?:খোলো|খুলো|চালাও|ওপেন)/u.test(cleaned);
 }
 
 function youtubeQuery(original: string): string {
@@ -191,9 +257,9 @@ function parseWhatsApp(original: string, cleaned: string): LocalCommand | null {
       };
     }
   }
-  // Banglish: "whatsapp e <contact> ke <message> dao/pathao"
+  // Banglish/Bangla: "whatsapp e <contact> ke <message> dao/pathao"
   const banglish = original.match(
-    /whats?app\b.*?\b([A-Za-z\u0980-\u09FF][\w .-]{0,60}?)\s+(?:ke|কে)\s+(.+?)(?:\s+(?:dao|pathao|send|পাঠাও|পাঠিয়ে\s+দাও))?\s*$/iu,
+    /whatsapp\b.*?\b([\p{L}\p{N}][\p{L}\p{M}\p{N} ._-]{0,60}?)\s+(?:ke|কে)\s+(.+?)(?:\s+(?:dao|pathao|send|পাঠাও|পাঠিয়ে\s+দাও))?\s*$/iu,
   );
   if (banglish) {
     let contact = (banglish[1] ?? "").replace(/^[,.\s]+|[,.\s]+$/g, "");
@@ -217,11 +283,37 @@ function parseWhatsApp(original: string, cleaned: string): LocalCommand | null {
       };
     }
   }
+  // Bangla attached postposition: "whatsapp রহিমকে হ্যালো পাঠাও"
+  const bangla = original.match(
+    /whatsapp\b.*?([\p{L}\p{M}\p{N} ._-]{1,60})\s*কে\s+(.+?)(?:\s+(?:পাঠাও|পাঠিয়ে\s+দাও|dao|pathao|send))?\s*$/iu,
+  );
+  if (bangla) {
+    let contact = (bangla[1] ?? "").replace(/^[,.\s]+|[,.\s]+$/g, "");
+    let previous = "";
+    while (contact !== previous) {
+      previous = contact;
+      contact = contact.replace(/^(open|kore|koro|kor|e|te)\s+/iu, "").trim();
+    }
+    const message = (bangla[2] ?? "").trim();
+    if (
+      contact &&
+      message &&
+      contact.length <= 80 &&
+      message.length <= 2000 &&
+      !YOUTUBE_FILLER.has(contact.toLowerCase())
+    ) {
+      return {
+        action: { type: "whatsapp_message", contact, message, confirm: true },
+        confirmation: `Sending a WhatsApp message to ${contact} now.`,
+        label: `WhatsApp → ${contact}`,
+      };
+    }
+  }
   return null;
 }
 
 function parseYouTube(original: string, cleaned: string): LocalCommand | null {
-  if (!cleaned.includes("youtube") && !cleaned.includes("ইউটিউব")) return null;
+  if (!cleaned.includes("youtube")) return null;
   const wantsSearch =
     /search|play|chalao|bajao|খুঁজ|খোঁজ|চালা|বাজা|song|গান/u.test(cleaned);
   const wantsOpen =
@@ -305,15 +397,22 @@ function parseOpen(original: string, cleaned: string): LocalCommand | null {
  * Returns null for informational, negated, ambiguous, or unsupported text.
  */
 export function parseLocalCommand(input: string): LocalCommand | null {
-  const original = (input ?? "").trim();
+  const original = normalizeText((input ?? "").trim());
   if (!original || original.length > 500) return null;
   const cleaned = clean(original);
-  if (!cleaned || isInformational(cleaned) || isNegated(cleaned)) return null;
-  const whatsapp = parseWhatsApp(original, cleaned);
+  if (!cleaned) return null;
+  // Negation runs on the unfolded text; informational questions run on the
+  // folded text so alias variants ("what's app") can still be commands while
+  // prose such as "what's app development" stays a question.
+  if (isNegated(cleaned)) return null;
+  const folded = foldAliases(original);
+  const foldedClean = clean(folded);
+  if (isInformational(foldedClean)) return null;
+  const whatsapp = parseWhatsApp(folded, foldedClean);
   if (whatsapp) return whatsapp;
-  const youtube = parseYouTube(original, cleaned);
+  const youtube = parseYouTube(folded, foldedClean);
   if (youtube) return youtube;
-  return parseOpen(original, cleaned);
+  return parseOpen(folded, foldedClean);
 }
 
 function readBridgeSecret(): string {

@@ -28,7 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai.cancel import active_runs
 from app.ai.embeddings import resolve_embedding_provider
-from app.ai.fastpath import detect_fast_path
+from app.ai.fastpath import detect_fast_path, has_pc_action_intent
 from app.ai.hashing import tool_args_hash
 from app.ai.intelligence import classify_intelligence, has_action_intent
 from app.ai.intent import detect_domains, resolve
@@ -138,6 +138,11 @@ def wants_fast_lane(message: str, *, forced_plan: Plan | None = None) -> bool:
     if forced_plan is not None:
         return False
     if detect_fast_path(message) is not None:
+        return False
+    # Any plausible PC/app/URL action must reach the planner even when the
+    # deterministic alias table missed the exact phrasing. The one-pass lane
+    # has no tools and must never pretend it opened/controlled an app.
+    if has_pc_action_intent(message):
         return False
     if _TOOL_QUERY_RE.search(message):
         return False
@@ -753,10 +758,12 @@ class Orchestrator:
         source = classify_intelligence(user_message)
         detected_domains = detect_domains(user_message)
         action_intent = has_action_intent(user_message)
+        pc_action_intent = has_pc_action_intent(user_message)
         # One-pass Jarvis lane: conversational Q&A and voice turns with no
         # action intent and no explicit tool lookup skip the planner → JSON →
-        # validator round-trip entirely. Tool/data queries and mutating requests
-        # keep the full planner + approval pipeline.
+        # validator round-trip entirely. Tool/data queries, mutating requests
+        # and every plausible PC action keep the full planner + approval
+        # pipeline.
         fast_lane = wants_fast_lane(user_message, forced_plan=forced_plan)
         # Memory (SOUL + semantic recall + recent timeline) is retrieved for
         # EVERY turn under a tight budget; tool PLANNING stays gated to
@@ -765,6 +772,7 @@ class Orchestrator:
             source.source == "personal"
             or bool(detected_domains)
             or action_intent
+            or pc_action_intent
         )
         memory_context = await self._memory_context(
             user_message=user_message, compact=fast_lane
