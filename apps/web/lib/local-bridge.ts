@@ -46,7 +46,7 @@ type BridgeExecution = {
   error: string | null;
 };
 
-const OPEN_VERBS = String.raw`(?:open|oprn|opan|opn|khulo|kholo|khol|koro|kor|chalao|launch|start|run|chalu\s+kor|খোলো|খুলো|খুলে\s+দাও|চালাও|চালু\s+করো|চালু\s+করে\s+দাও|চালিয়ে\s+দাও|স্টার্ট\s+করো|ওপেন\s+করো|ওপেন\s+কর)`;
+const OPEN_VERBS = String.raw`(?:open|oprn|opan|opn|khulo|kholo|khol|chalu\s+kor(?:o)?|koro|kor|chalao|launch|start|run|খোলো|খুলো|খুলে\s+দাও|চালাও|চালু\s+করো|চালু\s+করে\s+দাও|চালিয়ে\s+দাও|স্টার্ট\s+করো|ওপেন\s+করো|ওপেন\s+কর)`;
 const FILLER = String.raw`(?:\s+(?:now|my|please|the|a|an|আমার|আমাকে|একটা|একটু|প্লিজ|দয়া\s+করে))*`;
 
 const SITE_URLS: Record<string, string> = {
@@ -490,6 +490,119 @@ function parseOpen(original: string, cleaned: string): LocalCommand | null {
   };
 }
 
+/** Guard for free-form app extraction: reject prose, not app names. */
+function genericAppNameOk(name: string): boolean {
+  const text = name.trim().replace(/\s+/gu, " ");
+  if (text.length < 2 || text.length > 40) return false;
+  const tokens = text.split(" ");
+  if (tokens.length > 5) return false;
+  if (/[/\\:*?"<>|;`$]/u.test(text)) return false;
+  const stopwords = new Set([
+    "something",
+    "anything",
+    "everything",
+    "it",
+    "that",
+    "this",
+    "the",
+    "a",
+    "an",
+    "website",
+    "browser",
+    "internet",
+    "site",
+    "door",
+    "doors",
+    "pod",
+    "bay",
+  ]);
+  if (stopwords.has(tokens[0] ?? "")) return false;
+  if (tokens.every((token) => stopwords.has(token))) return false;
+  const questionStarts = new Set([
+    "what",
+    "how",
+    "why",
+    "when",
+    "where",
+    "who",
+    "which",
+    "কি",
+    "কী",
+    "কেন",
+    "কিভাবে",
+    "কীভাবে",
+  ]);
+  if (questionStarts.has(tokens[0] ?? "")) return false;
+  if (tokens.some((token) => token === "and" || token === "then")) return false;
+  return true;
+}
+
+function stripGenericLeadingFiller(name: string): string {
+  const filler = new Set(["my", "the", "a", "an", "আমার", "আমাকে", "একটা", "একটু"]);
+  const tokens = name.split(/\s+/u).filter(Boolean);
+  while (tokens.length > 0 && filler.has(tokens[0] as string)) tokens.shift();
+  return tokens.join(" ");
+}
+
+/**
+ * Dispatch ANY "open <app>" / "<app> open koro" phrasing dynamically.
+ * Runs only after the curated alias table missed and after the
+ * informational/negation guards passed. The agent resolves the name
+ * against actually-installed software and fails honestly when absent.
+ */
+function parseOpenGeneric(original: string, cleaned: string): LocalCommand | null {
+  let name: string | null = null;
+  const verbFirst = cleaned.match(
+    new RegExp(`^(?:${OPEN_VERBS})${FILLER}\\s+(.+)$`, "u"),
+  );
+  if (verbFirst?.[1]) {
+    name = verbFirst[1];
+  } else {
+    const aliasFirst = cleaned.match(
+      new RegExp(`^(.+?)\\s+(?:${OPEN_VERBS})$`, "u"),
+    );
+    if (aliasFirst?.[1]) name = aliasFirst[1];
+  }
+  if (!name) return null;
+  name = stripGenericLeadingFiller(name.trim().replace(/[.!?]+$/u, ""))
+    .replace(/\s+(?:please|now|প্লিজ)$/u, "")
+    .trim();
+  if (!genericAppNameOk(name)) return null;
+  const confirm = (label: string): string =>
+    isBangla(original) ? `${name} খুলছি।` : `Opening ${name} on your PC.`;
+  if (wantsWebTarget(cleaned)) {
+    const webStop = new Set([
+      "in",
+      "the",
+      "a",
+      "an",
+      "chrome",
+      "edge",
+      "firefox",
+      "browser",
+      "web",
+      "website",
+    ]);
+    const slug = name
+      .toLowerCase()
+      .split(/\s+/u)
+      .filter((token) => token && !webStop.has(token))
+      .join("")
+      .replace(/[^a-z0-9]/gu, "");
+    if (slug.length < 2) return null;
+    return {
+      action: { type: "open_url", url: `https://www.${slug}.com` },
+      confirmation: confirm(name),
+      label: `Open ${name} (web)`,
+    };
+  }
+  return {
+    action: { type: "open_app", name, target: "desktop" },
+    confirmation: confirm(name),
+    label: `Open ${name}`,
+  };
+}
+
 /**
  * Parse a spoken/typed PC command into a local bridge action.
  * Returns null for informational, negated, ambiguous, or unsupported text.
@@ -510,7 +623,9 @@ export function parseLocalCommand(input: string): LocalCommand | null {
   if (whatsapp) return whatsapp;
   const youtube = parseYouTube(folded, foldedClean);
   if (youtube) return youtube;
-  return parseOpen(folded, foldedClean);
+  const known = parseOpen(folded, foldedClean);
+  if (known) return known;
+  return parseOpenGeneric(folded, foldedClean);
 }
 
 function readBridgeSecret(): string {

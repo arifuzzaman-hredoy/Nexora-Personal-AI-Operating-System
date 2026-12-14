@@ -11,14 +11,18 @@ import {
   type BridgeHealth,
 } from "@/lib/local-bridge";
 import {
+  ECHO_WINDOW_MS,
+  POST_SPEECH_COOLDOWN_MS,
   normalizeVoiceEngine,
   normalizeVoiceGender,
   normalizeVoiceLanguage,
   pickVoiceEngine,
   resolveServerLanguage,
+  selectBrowserVoice,
   speechRecognitionLanguage,
   takeSpeakableSentences,
   toSpeechText,
+  transcriptOverlapsSpoken,
   voiceStateLabel,
   type VoiceEngine,
   type VoiceGender,
@@ -175,7 +179,7 @@ export function VoiceControls({
   const voiceStateRef = useRef<VoiceState>("idle");
   const turnBaselineRef = useRef<string | null>(null);
   const lastInterruptRef = useRef<number | undefined>(undefined);
-  const playbackTokenRef = useRef(0);
+  const playbackGenerationRef = useRef(0);
   const lastLevelAtRef = useRef(0);
   const engineRef = useRef<VoiceEngine>("auto");
   const voiceLangRef = useRef<VoiceLanguage>("auto");
@@ -232,12 +236,20 @@ export function VoiceControls({
   const sentenceQueueRef = useRef<Promise<void>>(Promise.resolve());
   const sentenceGenRef = useRef(0);
   const sentencePendingRef = useRef(0);
-  // Barge-in: a second recognizer stays live while TTS speaks (conversation
-  // mode) so the owner can interrupt NEXORA mid-sentence.
   const prevStreamingRef = useRef(streaming);
-  const bargeRecognitionRef = useRef<RecognitionLike | null>(null);
-  const bargeActiveRef = useRef(false);
   const currentSpokenTextRef = useRef("");
+  // Single-playback mutex: one shared <audio> element for all blob playback,
+  // a generation counter claimed before every sentence, and echo/cooldown
+  // tracking so recognition never captures NEXORA's own voice or its tail.
+  const audioElementRef = useRef<HTMLAudioElement | null>(null);
+  const playbackGraphRef = useRef<{ source: MediaElementAudioSourceNode; analyser: AnalyserNode } | null>(
+    null,
+  );
+  const playbackStartedRef = useRef(false);
+  const pendingPlaybackFinishRef = useRef<((ok: boolean) => void) | null>(null);
+  const lastSpokenTextRef = useRef("");
+  const lastSpeechEndedAtRef = useRef(0);
+  const speechCooldownUntilRef = useRef(0);
 
   const serverSttAvailable =
     serverSttOverride ??
@@ -358,6 +370,24 @@ export function VoiceControls({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [interruptToken]);
 
+  // Escape is the quick interrupt hotkey: abort TTS + any active stream now.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (
+        !convModeRef.current &&
+        !wantsListeningRef.current &&
+        voiceStateRef.current === "idle"
+      ) {
+        return;
+      }
+      handleStop();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // Non-conversation "speak replies": use natural server TTS when available.
   useEffect(() => {
     if (!speakEnabled || conversationMode || !lastReply || streaming) return;
@@ -408,7 +438,6 @@ export function VoiceControls({
   }
 
   function updateVoiceState(next: VoiceState): void {
-    if (next !== "speaking") stopBargeInListener();
     voiceStateRef.current = next;
     setVoiceState(next);
     callbacksRef.current.onVoiceState?.(next);
@@ -450,93 +479,117 @@ export function VoiceControls({
     }, 120);
   }
 
-  function stopBargeInListener(): void {
-    bargeActiveRef.current = false;
-    const recognition = bargeRecognitionRef.current;
-    bargeRecognitionRef.current = null;
+  function markSpeechEnded(): void {
+    const now = Date.now();
+    lastSpeechEndedAtRef.current = now;
+    speechCooldownUntilRef.current = now + POST_SPEECH_COOLDOWN_MS;
+  }
+
+  /**
+   * Self-echo guard: true when a transcript substantially matches what
+   * NEXORA itself just spoke (within the echo window, or while speaking).
+   * Such transcripts are speaker/reverb captures of our own TTS and must
+   * never be sent back as an owner turn (that caused the reply loop).
+   */
+  function isRecentlySpokenEcho(text: string): boolean {
+    if (!lastSpokenTextRef.current) return false;
+    const withinWindow = Date.now() - lastSpeechEndedAtRef.current <= ECHO_WINDOW_MS;
+    if (!withinWindow && voiceStateRef.current !== "speaking") return false;
+    return transcriptOverlapsSpoken(text, lastSpokenTextRef.current);
+  }
+
+  function finishPendingPlayback(ok: boolean): void {
+    const finish = pendingPlaybackFinishRef.current;
+    pendingPlaybackFinishRef.current = null;
+    finish?.(ok);
+  }
+
+  /** Pause + reset the shared audio element (single-playback mutex). */
+  function stopSharedAudioElement(): void {
+    const el = audioElementRef.current;
+    if (!el) return;
     try {
-      recognition?.stop();
+      el.pause();
+      el.currentTime = 0;
     } catch {
-      /* noop */
+      /* element already stopped */
     }
   }
 
-  function normalizeForEcho(text: string): string {
-    return text
-      .toLowerCase()
-      .replace(/[^\p{L}\p{N}\s]/gu, " ")
-      .replace(/\s+/g, " ")
-      .trim();
-  }
-
-  function bargeIn(transcript: string): void {
-    stopBargeInListener();
-    stopAudioPlayback();
-    if (streamingRef.current) callbacksRef.current.onStop?.();
-    updateVoiceState("listening");
-    const text = transcript.trim();
-    if (!text) return;
-    if (callbacksRef.current.onVoiceSend) callbacksRef.current.onVoiceSend(text);
-    else callbacksRef.current.onTranscript(text);
-  }
-
-  function startBargeInListener(): void {
-    if (!convModeRef.current || bargeActiveRef.current || disabledRef.current) return;
-    const Ctor = getRecognitionCtor();
-    if (!Ctor) return;
-    let recognition: RecognitionLike;
-    try {
-      recognition = new Ctor();
-    } catch {
-      return;
+  /**
+   * Claim the single playback slot for one sentence/reply. Bumping the
+   * generation invalidates every earlier async playback attempt, and all
+   * other audio (browser voices + the shared element) is stopped BEFORE
+   * anything new starts — overlapping voices become impossible.
+   */
+  function beginPlaybackClaim(): number {
+    const gen = playbackGenerationRef.current + 1;
+    playbackGenerationRef.current = gen;
+    playbackStartedRef.current = false;
+    finishPendingPlayback(false);
+    stopSharedAudioElement();
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        /* noop */
+      }
     }
-    bargeActiveRef.current = true;
-    bargeRecognitionRef.current = recognition;
-    recognition.lang = resolveBrowserLang();
-    recognition.interimResults = true;
-    recognition.continuous = true;
-    recognition.maxAlternatives = 1;
-    recognition.onresult = (event) => {
-      if (!bargeActiveRef.current) return;
-      let interim = "";
-      for (let index = event.resultIndex; index < event.results.length; index += 1) {
-        interim += event.results[index]?.[0]?.transcript ?? "";
-      }
-      const heard = normalizeForEcho(interim);
-      if (heard.length < 3) return;
-      const spoken = normalizeForEcho(currentSpokenTextRef.current);
-      // Echo guard: never let the recognizer hearing NEXORA's own TTS output
-      // trigger a false interruption.
-      if (spoken && spoken.includes(heard.slice(0, 24))) return;
-      bargeIn(interim.trim());
-    };
-    recognition.onerror = () => {
-      if (bargeRecognitionRef.current === recognition) {
-        bargeActiveRef.current = false;
-        bargeRecognitionRef.current = null;
-      }
-    };
-    recognition.onend = () => {
-      if (bargeRecognitionRef.current === recognition) {
-        bargeActiveRef.current = false;
-        bargeRecognitionRef.current = null;
-      }
-    };
+    return gen;
+  }
+
+  function ensureSharedAudioElement(): HTMLAudioElement | null {
+    if (typeof window === "undefined" || typeof document === "undefined") return null;
+    if (!audioElementRef.current) {
+      const el = document.createElement("audio");
+      el.preload = "auto";
+      el.crossOrigin = "anonymous";
+      audioElementRef.current = el;
+    }
+    return audioElementRef.current;
+  }
+
+  /**
+   * Lazily wire the shared element into the WebAudio graph exactly once
+   * (element -> analyser -> gain -> destination) for HUD level metering.
+   * Returns null when WebAudio is unavailable; element playback still works.
+   */
+  function ensurePlaybackGraph(): AnalyserNode | null {
+    if (playbackGraphRef.current) {
+      const ctx = audioContextRef.current;
+      if (ctx && ctx.state === "suspended") void ctx.resume().catch(() => undefined);
+      return playbackGraphRef.current.analyser;
+    }
+    const Ctor = getAudioContextCtor();
+    const el = ensureSharedAudioElement();
+    if (!Ctor || !el) return null;
+    const ctx = audioContextRef.current ?? new Ctor();
+    audioContextRef.current = ctx;
     try {
-      recognition.start();
+      const source = ctx.createMediaElementSource(el);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      const gain = ctx.createGain();
+      gain.gain.value = 1;
+      source.connect(analyser);
+      analyser.connect(gain);
+      gain.connect(ctx.destination);
+      playbackGraphRef.current = { source, analyser };
+      return analyser;
     } catch {
-      bargeActiveRef.current = false;
-      bargeRecognitionRef.current = null;
+      return null;
     }
   }
 
   function stopAudioPlayback(): void {
-    stopBargeInListener();
     sentenceGenRef.current += 1;
     sentencePendingRef.current = 0;
     sentenceQueueRef.current = Promise.resolve();
     spokenRawRef.current = "";
-    playbackTokenRef.current += 1;
+    playbackGenerationRef.current += 1;
+    finishPendingPlayback(false);
+    stopSharedAudioElement();
+    markSpeechEnded();
     const source = playbackSourceRef.current;
     playbackSourceRef.current = null;
     if (source) {
@@ -640,12 +693,16 @@ export function VoiceControls({
       restartTimerRef.current = null;
     }
     if (!convModeRef.current) return;
+    // Post-speech cooldown: never resume the mic inside the 450ms tail window
+    // (or the caller's longer delay) so speaker reverb is not captured.
+    const cooldownLeft = Math.max(0, speechCooldownUntilRef.current - Date.now());
+    const wait = Math.max(delay, cooldownLeft);
     restartTimerRef.current = window.setTimeout(() => {
       restartTimerRef.current = null;
       if (!convModeRef.current || voiceStateRef.current !== "idle") return;
       if (disabledRef.current || streamingRef.current) return;
       startListening();
-    }, delay);
+    }, wait);
   }
 
   function finishListeningTurn(sent: boolean): void {
@@ -675,6 +732,13 @@ export function VoiceControls({
     wantsListeningRef.current = false;
     setListening(false);
     if (!text) {
+      finishListeningTurn(false);
+      return;
+    }
+    // Self-echo filter: the recognizer heard NEXORA's own TTS (speaker tail
+    // after playback ended). Discard it and resume listening after cooldown
+    // instead of replying to ourselves in a loop.
+    if (isRecentlySpokenEcho(text)) {
       finishListeningTurn(false);
       return;
     }
@@ -761,105 +825,94 @@ export function VoiceControls({
     }
   }
 
-  async function playBlob(blob: Blob, token: number): Promise<boolean> {
-    const Ctor = getAudioContextCtor();
-    if (!Ctor) return false;
-    const ctx = audioContextRef.current ?? new Ctor();
-    audioContextRef.current = ctx;
-    if (ctx.state === "suspended") {
+  async function playBlob(blob: Blob, gen: number): Promise<boolean> {
+    const el = ensureSharedAudioElement();
+    if (!el) return false;
+    const analyser = ensurePlaybackGraph();
+    const ctx = audioContextRef.current;
+    if (ctx && ctx.state === "suspended") {
       try {
         await ctx.resume();
       } catch {
         /* playback may still work after the next gesture */
       }
     }
-    if (token !== playbackTokenRef.current) return false;
-    const data = await blob.arrayBuffer();
-    if (token !== playbackTokenRef.current) return false;
-    const buffer = await ctx.decodeAudioData(data);
-    if (token !== playbackTokenRef.current) return false;
+    if (gen !== playbackGenerationRef.current) return false;
+    const url = URL.createObjectURL(blob);
+    let settled = false;
 
-    const source = ctx.createBufferSource();
-    source.buffer = buffer;
-    const analyser = ctx.createAnalyser();
-    analyser.fftSize = 256;
-    const gain = ctx.createGain();
-    gain.gain.value = 1;
-    source.connect(analyser);
-    analyser.connect(gain);
-    gain.connect(ctx.destination);
-    playbackSourceRef.current = source;
-
-    const samples = new Uint8Array(analyser.frequencyBinCount);
-    const tick = () => {
-      if (playbackSourceRef.current !== source) return;
-      analyser.getByteTimeDomainData(samples);
-      let sum = 0;
-      for (let index = 0; index < samples.length; index += 1) {
-        const value = ((samples[index] ?? 128) - 128) / 128;
-        sum += value * value;
-      }
-      emitLevel(Math.min(1, Math.sqrt(sum / samples.length) * 3.2));
+    // HUD level meter from the shared graph while the element plays. The
+    // single element is the only blob-audio sink, so sentences can never
+    // overlap each other.
+    if (analyser) {
+      const samples = new Uint8Array(analyser.frequencyBinCount);
+      const tick = () => {
+        if (settled || el.paused || el.ended) return;
+        analyser.getByteTimeDomainData(samples);
+        let sum = 0;
+        for (let index = 0; index < samples.length; index += 1) {
+          const normalized = ((samples[index] ?? 128) - 128) / 128;
+          sum += normalized * normalized;
+        }
+        emitLevel(Math.min(1, Math.sqrt(sum / samples.length) * 3.2));
+        meterRafRef.current = window.requestAnimationFrame(tick);
+      };
       meterRafRef.current = window.requestAnimationFrame(tick);
-    };
-    meterRafRef.current = window.requestAnimationFrame(tick);
+    } else {
+      startLevelPulse("speaking");
+    }
 
-    await new Promise<void>((resolve) => {
-      let settled = false;
-      const finish = () => {
+    const played = await new Promise<boolean>((resolve) => {
+      const finish = (ok: boolean) => {
         if (settled) return;
         settled = true;
-        resolve();
+        pendingPlaybackFinishRef.current = null;
+        el.onended = null;
+        el.onerror = null;
+        resolve(ok);
       };
-      source.onended = finish;
-      try {
-        source.start();
-      } catch {
-        finish();
-      }
-      // A stalled decoder must never keep voice mode stuck.
-      window.setTimeout(finish, 90_000);
+      pendingPlaybackFinishRef.current = finish;
+      el.onended = () => finish(true);
+      el.onerror = () => finish(false);
+      el.src = url;
+      el.currentTime = 0;
+      el.play()
+        .then(() => {
+          playbackStartedRef.current = true;
+        })
+        .catch(() => finish(false));
+      // A stalled decoder must never keep voice mode stuck — and must never
+      // leave audio playing underneath the next sentence.
+      window.setTimeout(() => {
+        if (settled) return;
+        stopSharedAudioElement();
+        finish(playbackStartedRef.current);
+      }, 90_000);
     });
 
-    if (playbackSourceRef.current === source) playbackSourceRef.current = null;
     if (meterRafRef.current !== null) {
       window.cancelAnimationFrame(meterRafRef.current);
       meterRafRef.current = null;
     }
+    stopLevelPulse();
     try {
-      source.disconnect();
-      analyser.disconnect();
-      gain.disconnect();
+      URL.revokeObjectURL(url);
     } catch {
-      /* already disconnected */
+      /* already revoked */
+    }
+    if (el.src === url) {
+      el.removeAttribute("src");
+      el.load();
     }
     emitLevel(0, true);
-    return true;
+    return played && gen === playbackGenerationRef.current;
   }
 
-  function pickBrowserVoice(lang: string): SpeechSynthesisVoice | null {
-    try {
-      const voices = window.speechSynthesis.getVoices();
-      const wanted = lang.replace("_", "-").toLowerCase();
-      // Strict natural-voice preference: exact locale first, then sibling
-      // locales of the same language (bn-BD -> bn-IN; en-US -> en-GB -> en).
-      const prefs = wanted.startsWith("bn")
-        ? ["bn-bd", "bn-in", "bn"]
-        : [wanted, "en-us", "en-gb", "en"];
-      for (const pref of prefs) {
-        const hit = voices.find((voice) =>
-          voice.lang.replace("_", "-").toLowerCase().startsWith(pref),
-        );
-        if (hit) return hit;
-      }
-      return null;
-    } catch {
-      return null;
-    }
-  }
-
-  async function playBrowserSpeech(text: string): Promise<boolean> {
+  async function playBrowserSpeech(text: string, gen: number): Promise<boolean> {
     if (typeof window === "undefined" || !("speechSynthesis" in window)) return false;
+    if (gen !== playbackGenerationRef.current || playbackStartedRef.current) return false;
+    // Mutex: silence the shared element before any browser voice can start.
+    stopSharedAudioElement();
     try {
       window.speechSynthesis.cancel();
     } catch {
@@ -867,20 +920,31 @@ export function VoiceControls({
     }
     const utterance = new SpeechSynthesisUtterance(text);
     utterance.lang = resolveBrowserLang();
-    const voice = pickBrowserVoice(utterance.lang);
-    // No Bangla voice installed on this OS/browser: fail over to Edge Neural
-    // TTS (caller attempts server speech) instead of reading Bangla with an
-    // English voice or staying silent.
-    if (utterance.lang.toLowerCase().startsWith("bn") && !voice) return false;
-    if (voice) utterance.voice = voice;
+    // Strict locale + selected-gender selection. No matching voice (missing
+    // Bangla voice, or only opposite-gender voices installed) fails over to
+    // Edge Neural TTS instead of speaking in the wrong OS voice.
+    let voice: SpeechSynthesisVoice | null = null;
+    try {
+      voice = selectBrowserVoice(
+        window.speechSynthesis.getVoices(),
+        utterance.lang,
+        voiceGenderRef.current,
+      );
+    } catch {
+      voice = null;
+    }
+    if (!voice) return false;
+    utterance.voice = voice;
     utterance.rate = 1;
     utterance.pitch = 1;
     startLevelPulse("speaking");
     return await new Promise<boolean>((resolve) => {
       let settled = false;
+      let timer = 0;
       const finish = (ok: boolean) => {
         if (settled) return;
         settled = true;
+        window.clearTimeout(timer);
         stopLevelPulse();
         resolve(ok);
       };
@@ -888,66 +952,88 @@ export function VoiceControls({
       utterance.onerror = () => finish(false);
       try {
         window.speechSynthesis.speak(utterance);
+        playbackStartedRef.current = true;
       } catch {
         finish(false);
         return;
       }
-      window.setTimeout(() => finish(true), Math.min(120_000, 10_000 + text.length * 90));
+      // On stall, cancel rather than reporting success while the OS voice
+      // may still be talking underneath the next sentence.
+      timer = window.setTimeout(() => {
+        try {
+          window.speechSynthesis.cancel();
+        } catch {
+          /* noop */
+        }
+        finish(false);
+      }, Math.min(120_000, 10_000 + text.length * 90));
     });
   }
 
   async function speakSentence(
     rawText: string,
-    gen: number,
+    sentenceGen: number,
     prefetched?: Promise<Blob | null> | null,
   ): Promise<void> {
     const text = toSpeechText(rawText);
-    if (!text || gen !== sentenceGenRef.current) return;
+    if (!text || sentenceGen !== sentenceGenRef.current) return;
     currentSpokenTextRef.current = text;
-    const token = playbackTokenRef.current + 1;
-    playbackTokenRef.current = token;
+    lastSpokenTextRef.current = `${lastSpokenTextRef.current} ${text}`.trim();
+    // Claim the single playback slot: cancels browser voices + pauses the
+    // shared element before anything new starts (no overlapping voices).
+    // Recognition stays OFF while speaking (self-echo loop fix).
+    const gen = beginPlaybackClaim();
     if (voiceStateRef.current !== "speaking") updateVoiceState("speaking");
-    startBargeInListener();
     let played = false;
     // Natural Edge audio first (local PC bridge, then cloud) unless the owner
     // explicitly chose the browser engine. Browser speech remains the instant
-    // fallback when natural audio is unavailable.
+    // fallback when natural audio is unavailable — and only when no audio
+    // has actually started yet (never fire a second voice over the first).
     const naturalFirst =
       engineRef.current !== "browser" &&
       (serverTtsRef.current || Boolean(localBridgeRef.current?.tts));
     if (naturalFirst) {
       try {
         const blob = prefetched ? await prefetched : await fetchServerSpeech(text);
-        if (gen === sentenceGenRef.current && token === playbackTokenRef.current && blob) {
-          played = await playBlob(blob, token);
+        if (sentenceGen === sentenceGenRef.current && gen === playbackGenerationRef.current && blob) {
+          played = await playBlob(blob, gen);
         }
       } catch {
         played = false;
       }
     }
-    if (!played && gen === sentenceGenRef.current) {
+    if (
+      !played &&
+      !playbackStartedRef.current &&
+      sentenceGen === sentenceGenRef.current &&
+      gen === playbackGenerationRef.current
+    ) {
       try {
-        played = await playBrowserSpeech(text);
+        played = await playBrowserSpeech(text, gen);
       } catch {
         played = false;
       }
     }
-    // Auto mode fell through (e.g. no Bangla browser voice): Edge Neural next.
+    // Auto mode fell through (e.g. no Bangla browser voice): Edge Neural next,
+    // still only if nothing has started playing this sentence yet.
     if (
       !played &&
-      gen === sentenceGenRef.current &&
+      !playbackStartedRef.current &&
+      sentenceGen === sentenceGenRef.current &&
+      gen === playbackGenerationRef.current &&
       (serverTtsRef.current || localBridgeRef.current?.tts)
     ) {
       try {
         const blob = prefetched ? await prefetched : await fetchServerSpeech(text);
-        if (blob && gen === sentenceGenRef.current && token === playbackTokenRef.current) {
-          played = await playBlob(blob, token);
+        if (blob && sentenceGen === sentenceGenRef.current && gen === playbackGenerationRef.current) {
+          played = await playBlob(blob, gen);
         }
       } catch {
         played = false;
       }
     }
     void played;
+    if (gen === playbackGenerationRef.current) markSpeechEnded();
   }
 
   function enqueueSentence(rawText: string): void {
@@ -974,6 +1060,7 @@ export function VoiceControls({
           voiceStateRef.current === "speaking" &&
           !streamingRef.current
         ) {
+          markSpeechEnded();
           updateVoiceState("idle");
         }
       });
@@ -987,6 +1074,7 @@ export function VoiceControls({
     if (!conversationMode && !speakEnabled) return;
     if (spokenRawRef.current && !liveReplyText.startsWith(spokenRawRef.current)) {
       spokenRawRef.current = "";
+      lastSpokenTextRef.current = "";
     }
     const fresh = liveReplyText.slice(spokenRawRef.current.length);
     if (!fresh) return;
@@ -1013,44 +1101,44 @@ export function VoiceControls({
       if (convModeRef.current) scheduleRestartListening();
       return;
     }
-    const token = playbackTokenRef.current + 1;
-    playbackTokenRef.current = token;
+    const gen = beginPlaybackClaim();
     updateVoiceState("speaking");
     currentSpokenTextRef.current = text;
-    startBargeInListener();
+    lastSpokenTextRef.current = text;
     setLiveTranscript(text.slice(0, 180));
 
     let played = false;
     // Same order as sentence streaming: local PC bridge -> cloud Edge ->
-    // browser speech. The browser engine keeps browser speech first.
+    // browser speech. The browser engine keeps browser speech first. Never
+    // start a second voice once one has actually started (mutex by claim).
     const naturalFirst =
       engineRef.current !== "browser" &&
       (serverTtsRef.current || Boolean(localBridgeRef.current?.tts));
     if (naturalFirst) {
       try {
         const blob = await fetchServerSpeech(text);
-        if (token === playbackTokenRef.current && blob) {
-          played = await playBlob(blob, token);
+        if (gen === playbackGenerationRef.current && blob) {
+          played = await playBlob(blob, gen);
         }
       } catch {
         // Fall through to browser speech synthesis.
       }
     }
-    if (token !== playbackTokenRef.current) return;
-    if (!played) {
+    if (gen !== playbackGenerationRef.current) return;
+    if (!played && !playbackStartedRef.current) {
       try {
-        played = await playBrowserSpeech(text);
+        played = await playBrowserSpeech(text, gen);
       } catch {
         played = false;
       }
     }
-    if (token !== playbackTokenRef.current) return;
-    if (!played && (serverTtsRef.current || localBridgeRef.current?.tts)) {
+    if (gen !== playbackGenerationRef.current) return;
+    if (!played && !playbackStartedRef.current && (serverTtsRef.current || localBridgeRef.current?.tts)) {
       // Instant browser speech unavailable/failed: fall back to Edge Neural.
       try {
         const blob = await fetchServerSpeech(text);
-        if (blob && token === playbackTokenRef.current) {
-          played = await playBlob(blob, token);
+        if (blob && gen === playbackGenerationRef.current) {
+          played = await playBlob(blob, gen);
         }
       } catch {
         played = false;
@@ -1059,6 +1147,7 @@ export function VoiceControls({
     if (!played) {
       setVoiceError("Natural audio could not play here. The text reply is still available.");
     }
+    markSpeechEnded();
     updateVoiceState("idle");
     if (convModeRef.current) scheduleRestartListening();
   }
@@ -1147,7 +1236,13 @@ export function VoiceControls({
     }
     startingServerRef.current = true;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
       if (!wantsListeningRef.current) {
         stream.getTracks().forEach((track) => track.stop());
         return;
@@ -1376,6 +1471,14 @@ export function VoiceControls({
 
   function startListening(): void {
     if (disabledRef.current || streamingRef.current) return;
+    // Recognition stays paused while NEXORA is speaking (self-echo), and
+    // resumes only after the post-speech cooldown tail has passed.
+    if (voiceStateRef.current === "speaking") return;
+    const cooldownLeft = speechCooldownUntilRef.current - Date.now();
+    if (cooldownLeft > 0 && convModeRef.current) {
+      scheduleRestartListening(cooldownLeft);
+      return;
+    }
     refreshLocalBridge();
     if (wakeModeRef.current) stopWakeMode();
     wantsListeningRef.current = true;
@@ -1449,6 +1552,8 @@ export function VoiceControls({
     recognition.continuous = true;
     recognition.maxAlternatives = 1;
     recognition.onresult = (event) => {
+      // Never wake on NEXORA's own TTS output while it is speaking.
+      if (voiceStateRef.current === "speaking") return;
       const transcript = String(event.results?.[event.resultIndex]?.[0]?.transcript ?? "").trim();
       if (!transcript) return;
       const phrase = (wakePhrase || "hey nexora").toLowerCase().trim();

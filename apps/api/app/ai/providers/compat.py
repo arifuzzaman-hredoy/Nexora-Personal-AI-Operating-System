@@ -69,6 +69,16 @@ class GitHubModelsProvider(_CompatBase):
 
 
 class GoogleAIStudioProvider(_CompatBase):
+    """Gemini via Google's OpenAI-compatible endpoint.
+
+    JSON mode goes through ``response_format={"type": "json_object"}`` — the
+    OpenAI-surface equivalent of the native API's
+    ``generationConfig.responseMimeType="application/json"``. Some Gemini
+    responses still arrive markdown-fenced or as content-part lists; the
+    shared parser (``_content_text`` + ``parse_plan`` fence stripping)
+    normalizes both, and empty completions fail over to the next route.
+    """
+
     name = "google_ai_studio"
     default_base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
 

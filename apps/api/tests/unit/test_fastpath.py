@@ -198,3 +198,36 @@ def test_fastpath_web_override_typos_and_natural_bangla(
 )
 def test_has_pc_action_intent_ignores_questions(message: str) -> None:
     assert has_pc_action_intent(message) is False, message
+
+
+@pytest.mark.parametrize(
+    ("message", "tool", "args"),
+    [
+        # Arbitrary installed software: no hardcoded alias needed.
+        (
+            "Open Docker Desktop",
+            "computer.open_app",
+            {"name": "docker desktop", "target": "desktop"},
+        ),
+        ("Cursor kholo", "computer.open_app", {"name": "cursor", "target": "desktop"}),
+        ("VLC chalu koro", "computer.open_app", {"name": "vlc", "target": "desktop"}),
+        (
+            "open figma in chrome",
+            "computer.open_url",
+            {"url": "https://www.figma.com"},
+        ),
+    ],
+)
+def test_fastpath_dynamic_any_app(message: str, tool: str, args: dict) -> None:
+    action = detect_fast_path(message)
+    assert action is not None, message
+    assert action.tool == tool
+    assert action.args == args
+
+
+def test_fastpath_generic_extraction_rejects_prose() -> None:
+    # Questions/negations are already guarded upstream; pure prose with an
+    # "open" verb still must not dispatch as an app launch.
+    assert detect_fast_path("what is Docker Desktop") is None
+    assert detect_fast_path("open the pod bay doors") is None
+    assert detect_fast_path("open something and read it") is None

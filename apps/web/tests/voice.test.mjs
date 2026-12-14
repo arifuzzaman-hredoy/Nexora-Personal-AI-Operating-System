@@ -107,10 +107,13 @@ test("streaming sentence splitter releases complete sentences only", async () =>
   assert.match(source, /liveReplyText/);
   assert.match(source, /takeSpeakableSentences/);
   assert.match(source, /enqueueSentence/);
-  // Barge-in: a listener stays armed while speaking; owner speech interrupts.
-  assert.match(source, /startBargeInListener/);
-  assert.match(source, /bargeIn\(/);
-  assert.match(source, /normalizeForEcho/);
+  // Self-echo protection: recognition is paused while speaking (no barge
+  // listener competing with TTS), with a post-speech cooldown + echo filter.
+  assert.doesNotMatch(source, /startBargeInListener/);
+  assert.match(source, /isRecentlySpokenEcho/);
+  assert.match(source, /transcriptOverlapsSpoken/);
+  assert.match(source, /speechCooldownUntilRef/);
+  assert.match(source, /echoCancellation:\s*true/);
   // Auto engine prefers instant browser recognition/synthesis.
   assert.match(source, /engineRef\.current === "auto" && getRecognitionCtor\(\)/);
   // Local-first natural TTS: the paired bridge speaks before cloud TTS.
@@ -143,7 +146,67 @@ test("TTS falls back local -> cloud -> browser on the same sentence", () => {
   assert.match(fetchServer, /12_000/);
   // Natural Edge audio is preferred unless the browser engine is explicit.
   assert.match(source, /engineRef\.current !== "browser"/);
-  assert.match(source, /playBrowserSpeech\(text\)/);
+  assert.match(source, /playBrowserSpeech\(text, gen\)/);
+});
+
+test("spoken-echo overlap detection catches self-hearing, not owner speech", async () => {
+  const voice = await jiti.import("../lib/voice.ts");
+  const spoken = "TikTok is now open on your PC. What else can I do?";
+  // Exact/partial captures of our own TTS are echoes.
+  assert.equal(voice.transcriptOverlapsSpoken("TikTok is now open on your PC", spoken), true);
+  assert.equal(voice.transcriptOverlapsSpoken("tiktok is open on your pc", spoken), true);
+  assert.equal(
+    voice.transcriptOverlapsSpoken("TikTok is now open on your PC. What else can I do?", spoken),
+    true,
+  );
+  // Genuinely new owner instructions are not echoes.
+  assert.equal(voice.transcriptOverlapsSpoken("open Docker Desktop please", spoken), false);
+  assert.equal(voice.transcriptOverlapsSpoken("what is the weather today", spoken), false);
+  assert.equal(voice.transcriptOverlapsSpoken("hi", spoken), false);
+  assert.equal(voice.POST_SPEECH_COOLDOWN_MS, 450);
+  assert.equal(voice.ECHO_WINDOW_MS, 4000);
+});
+
+test("browser voice selection strictly honours locale and gender", async () => {
+  const voice = await jiti.import("../lib/voice.ts");
+  const voices = [
+    { name: "Microsoft Guy", lang: "en-US" },
+    { name: "Microsoft Aria", lang: "en-US" },
+    { name: "Google UK English Female", lang: "en-GB" },
+    { name: "Microsoft David", lang: "en-US" },
+  ];
+  assert.equal(voice.selectBrowserVoice(voices, "en-US", "female")?.name, "Microsoft Aria");
+  assert.equal(voice.selectBrowserVoice(voices, "en-US", "male")?.name, "Microsoft Guy");
+  // Only opposite-gender voices for the requested gender -> null (the caller
+  // must fall back to gender-correct neural TTS, never the wrong OS voice).
+  assert.equal(
+    voice.selectBrowserVoice([{ name: "Microsoft Guy", lang: "en-US" }], "en-US", "female"),
+    null,
+  );
+  // No Bangla voice installed -> null.
+  assert.equal(voice.selectBrowserVoice(voices, "bn-BD", "female"), null);
+  assert.equal(voice.browserVoiceGenderHint("Microsoft Jenny"), "female");
+  assert.equal(voice.browserVoiceGenderHint("Microsoft David"), "male");
+});
+
+test("single-playback mutex: one shared element, generation claims, no overlap", () => {
+  const source = read("components/chat/voice-controls.tsx");
+  // One shared HTMLAudioElement drives all blob playback.
+  assert.match(source, /audioElementRef/);
+  assert.match(source, /ensureSharedAudioElement/);
+  assert.match(source, /createMediaElementSource/);
+  // Monotonic generation claimed before every sentence.
+  assert.match(source, /playbackGenerationRef/);
+  assert.match(source, /function beginPlaybackClaim/);
+  // Before playing: cancel browser voices + pause/reset shared element.
+  assert.match(source, /speechSynthesis\.cancel\(\)/);
+  assert.match(source, /currentTime = 0/);
+  // Fallbacks may only fire when nothing has actually started playing.
+  assert.match(source, /!playbackStartedRef\.current/);
+  // Recognition stays paused while speaking (no self-echo loop).
+  assert.match(source, /voiceStateRef\.current === "speaking"\) return;/);
+  // Escape is the quick interrupt hotkey.
+  assert.match(source, /"Escape"/);
 });
 
 test("voice controls server-render without browser globals", async () => {

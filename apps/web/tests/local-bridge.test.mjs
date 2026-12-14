@@ -67,6 +67,29 @@ test("local bridge parser: explicit web intent skips the desktop app", () => {
   });
 });
 
+test("local bridge parser: any installed app by name (dynamic)", () => {
+  assert.deepEqual(parseLocalCommand("Open Docker Desktop")?.action, {
+    type: "open_app",
+    name: "docker desktop",
+    target: "desktop",
+  });
+  assert.deepEqual(parseLocalCommand("Cursor kholo")?.action, {
+    type: "open_app",
+    name: "cursor",
+    target: "desktop",
+  });
+  assert.deepEqual(parseLocalCommand("VLC chalu koro")?.action, {
+    type: "open_app",
+    name: "vlc",
+    target: "desktop",
+  });
+  assert.deepEqual(parseLocalCommand("open figma in chrome")?.action, {
+    type: "open_url",
+    url: "https://www.figma.com",
+  });
+  assert.equal(parseLocalCommand("open the pod bay doors"), null);
+});
+
 test("local bridge parser: typos and natural Bangla dispatch desktop-first", () => {
   assert.deepEqual(parseLocalCommand("file manager oprn")?.action, {
     type: "open_app",

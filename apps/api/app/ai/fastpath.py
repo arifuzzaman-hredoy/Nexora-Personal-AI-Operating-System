@@ -133,7 +133,7 @@ _WEB_TARGET_RE = re.compile(
 )
 
 _OPEN_VERBS = (
-    r"(?:open|oprn|opan|opn|khulo|kholo|khol|koro|kor|chalao|launch|start|run|chalu\s+kor|"
+    r"(?:open|oprn|opan|opn|khulo|kholo|khol|chalu\s+kor(?:o)?|koro|kor|chalao|launch|start|run|"
     r"খোলো|খুলো|খুলে\s+দাও|চালাও|চালু\s+করো|চালু\s+করে\s+দাও|চালিয়ে\s+দাও|"
     r"স্টার্ট\s+করো|ওপেন\s+করো|ওপেন\s+কর)"
 )
@@ -480,6 +480,125 @@ def _detect_open_app(cleaned: str) -> FastPathAction | None:
     )
 
 
+def _generic_app_name_ok(name: str) -> bool:
+    """Guard for free-form app extraction: reject prose, not app names."""
+    text = " ".join((name or "").split()).strip(" .!?")
+    if not (2 <= len(text) <= 40):
+        return False
+    tokens = text.split()
+    if len(tokens) > 5:
+        return False
+    if any(ch in text for ch in '/\\:*?"<>|;`$'):
+        return False
+    if "." in text and not re.fullmatch(r"[a-z0-9][a-z0-9 .-]*", text):
+        return False
+    stopwords = {
+        "something",
+        "anything",
+        "everything",
+        "it",
+        "that",
+        "this",
+        "the",
+        "a",
+        "an",
+        "website",
+        "browser",
+        "internet",
+        "site",
+        "door",
+        "doors",
+        "pod",
+        "bay",
+    }
+    if tokens and tokens[0] in stopwords:
+        return False
+    if set(tokens) <= stopwords:
+        return False
+    question_starts = {
+        "what",
+        "how",
+        "why",
+        "when",
+        "where",
+        "who",
+        "which",
+        "কি",
+        "কী",
+        "কেন",
+        "কিভাবে",
+        "কীভাবে",
+    }
+    if tokens and tokens[0] in question_starts:
+        return False
+    return not any(token in {"and", "then"} for token in tokens)
+
+
+def _strip_generic_leading_filler(name: str) -> str:
+    tokens = name.split()
+    filler = {"my", "the", "a", "an", "আমার", "আমাকে", "একটা", "একটু"}
+    while tokens and tokens[0] in filler:
+        tokens = tokens[1:]
+    return " ".join(tokens)
+
+
+def _detect_open_app_generic(cleaned: str) -> FastPathAction | None:
+    """Dispatch ANY "open <app>" / "<app> open koro" phrasing dynamically.
+
+    Runs only after the curated alias table missed, and only after the
+    informational/negation guards in ``detect_fast_path`` have passed, so
+    questions and negations never become app launches. The Local Agent
+    resolves the name against actually-installed software (and fails
+    honestly when nothing matches).
+    """
+    name: str | None = None
+    verb_first = re.match(rf"^(?:{_OPEN_VERBS}){_FILLER}\s+(?P<name>.+?)$", cleaned)
+    if verb_first:
+        name = verb_first.group("name")
+    else:
+        alias_first = re.match(rf"^(?P<name>.+?)\s+(?:{_OPEN_VERBS})$", cleaned)
+        if alias_first:
+            name = alias_first.group("name")
+    if not name:
+        return None
+    name = _strip_generic_leading_filler(name.strip(" .!?"))
+    # Trailing politeness/urgency words are not part of the app name.
+    name = re.sub(r"\s+(?:please|now|প্লিজ)\s*$", "", name).strip()
+    if not _generic_app_name_ok(name):
+        return None
+    if _wants_web_target(cleaned):
+        web_context_tokens = {
+            "in",
+            "the",
+            "a",
+            "an",
+            "chrome",
+            "edge",
+            "firefox",
+            "browser",
+            "web",
+            "website",
+        }
+        slug_tokens = [
+            token for token in name.split() if token not in web_context_tokens
+        ]
+        slug = re.sub(r"[^a-z0-9]", "", "".join(slug_tokens))
+        if len(slug) < 2:
+            return None
+        return FastPathAction(
+            tool="computer.open_url",
+            args={"url": f"https://www.{slug}.com"},
+            kind="tool",
+            intent=f"open_{slug}_web",
+        )
+    return FastPathAction(
+        tool="computer.open_app",
+        args={"name": name, "target": "desktop"},
+        kind="tool",
+        intent="open_" + re.sub(r"[^a-z0-9]+", "_", name).strip("_"),
+    )
+
+
 def detect_fast_path(message: str) -> FastPathAction | None:
     """Return a deterministic action for obvious PC commands, else None."""
     original = _prepare((message or "").strip())
@@ -505,7 +624,10 @@ def detect_fast_path(message: str) -> FastPathAction | None:
     site = _detect_open_site(folded)
     if site is not None:
         return site
-    return _detect_open_app(folded)
+    known = _detect_open_app(folded)
+    if known is not None:
+        return known
+    return _detect_open_app_generic(folded)
 
 
 def has_pc_action_intent(message: str) -> bool:

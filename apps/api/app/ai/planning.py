@@ -9,6 +9,7 @@ plan degrades to a plain answer; it never causes an unvalidated tool call.
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
@@ -62,6 +63,10 @@ def parse_plan(text: str) -> Plan:
         stripped = stripped.strip("`")
         if stripped.lower().startswith("json"):
             stripped = stripped[4:]
+    # Gemini/free-tier models often wrap JSON in fences anywhere in the reply
+    # ("Here is the plan:\n```json ... ```"). Drop fence lines entirely before
+    # extracting the outermost object so those replies parse cleanly.
+    stripped = re.sub(r"(?m)^\s*```[A-Za-z0-9_-]*\s*$", "", stripped)
     start, end = stripped.find("{"), stripped.rfind("}")
     if start == -1 or end <= start:
         raise PlanRejected("PLAN_INVALID", "planner did not return a JSON object")

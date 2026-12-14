@@ -523,6 +523,94 @@ def test_bridge_open_app_passes_target(monkeypatch, bridge) -> None:
     assert seen == {"name": "telegram", "target": "web"}
 
 
+def test_app_open_dynamic_installed_app_by_name(monkeypatch) -> None:
+    agent = _load()
+    launched: list[dict] = []
+    monkeypatch.setattr(
+        agent,
+        "_installed_app_index",
+        lambda: {
+            "docker desktop": {
+                "mode": "desktop_shortcut",
+                "path": "C:/ProgramData/Fake/Docker Desktop.lnk",
+            },
+            "visual studio code": {"mode": "desktop_exe", "path": "C:/Fake/Code.exe"},
+        },
+    )
+    monkeypatch.setattr(agent, "_launch_discovered", lambda found: launched.append(found))
+    monkeypatch.setattr(
+        agent,
+        "discover_desktop_app",
+        lambda _name: {
+            "mode": "desktop_shortcut",
+            "path": "C:/ProgramData/Fake/Docker Desktop.lnk",
+        },
+    )
+    out = agent.app_open("Docker Desktop")
+    assert out["opened"] == "docker desktop"
+    assert out["mode"] == "desktop_shortcut"
+    assert out["target"] == "desktop"
+    # Arbitrary (non-curated) installed software resolves dynamically too.
+    monkeypatch.setattr(
+        agent,
+        "_installed_app_index",
+        lambda: {
+            "cursor": {"mode": "desktop_exe", "path": "C:/Fake/Cursor/Cursor.exe"},
+            "visual studio code": {"mode": "desktop_exe", "path": "C:/Fake/Code.exe"},
+        },
+    )
+    agent._DISCOVERY_CACHE.pop("cursor", None)
+    out = agent.app_open("Cursor")
+    assert out["opened"] == "Cursor"
+    assert out["mode"] == "desktop_exe"
+    # Fuzzy/substring tolerance for casual phrasing.
+    out = agent.app_open("visual studio cod")
+    assert out["mode"] == "desktop_exe"
+
+
+def test_app_open_dynamic_not_found_fails_honestly(monkeypatch) -> None:
+    agent = _load()
+    monkeypatch.setattr(agent, "_installed_app_index", lambda: {})
+    monkeypatch.setattr(agent.shutil, "which", lambda *_a, **_k: None)
+    with pytest.raises(PermissionError, match="not found"):
+        agent.app_open("Definitely Not Installed App XYZ")
+
+
+def test_app_open_blocks_system_shells(monkeypatch) -> None:
+    agent = _load()
+    for name in ("cmd", "powershell", "pwsh", "wt", "regedit", "taskmgr", "shutdown"):
+        with pytest.raises(PermissionError):
+            agent.app_open(name)
+    # Curated terminal alias resolves to wt, which is denied on purpose.
+    with pytest.raises(PermissionError):
+        agent.app_open("terminal")
+
+
+def test_app_index_excludes_denied_stems(monkeypatch) -> None:
+    agent = _load()
+
+    def fake_scan(add) -> None:
+        add("cmd", {"mode": "desktop_exe", "path": "C:/Windows/System32/cmd.exe"})
+        add("Docker Desktop", {"mode": "desktop_shortcut", "path": "C:/Fake/Docker.lnk"})
+
+    monkeypatch.setattr(agent, "_scan_shortcut_index", fake_scan)
+    monkeypatch.setattr(agent, "_scan_uwp_index", lambda _add: None)
+    monkeypatch.setattr(agent, "_scan_registry_index", lambda _add: None)
+    monkeypatch.setattr(agent, "_scan_install_dirs_index", lambda _add: None)
+    index = agent._installed_app_index()
+    assert "cmd" not in index
+    assert "docker desktop" in index
+
+
+def test_app_open_dynamic_web_single_token(monkeypatch) -> None:
+    agent = _load()
+    opened: list[str] = []
+    monkeypatch.setattr(agent.os, "startfile", lambda p: opened.append(str(p)), raising=False)
+    out = agent.app_open("figma", target="web")
+    assert out["mode"] == "web"
+    assert opened[-1] == "https://www.figma.com"
+
+
 def test_execute_browser_open_youtube_query(monkeypatch) -> None:
     agent = _load()
     seen: dict[str, str] = {}

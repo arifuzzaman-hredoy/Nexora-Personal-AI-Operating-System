@@ -22,6 +22,7 @@ from app.core.authz import Level
 from app.db.base import utcnow
 from app.modules.computer.agent_policy import (
     CAPABILITIES,
+    is_denied_app_name,
     level_for,
     validate_window_target_args,
 )
@@ -234,6 +235,11 @@ async def system_info(ctx: ToolContext, args: SystemInfoArgs) -> dict[str, Any]:
 
 
 async def open_app(ctx: ToolContext, args: OpenAppArgs) -> dict[str, Any]:
+    if is_denied_app_name(args.name):
+        raise ToolError(
+            "APP_BLOCKED",
+            "That is a system/shell executable and cannot be opened as an app.",
+        )
     return await _enqueue(
         ctx, "app.open", {"name": args.name, "target": args.target}, wait=True
     )
@@ -324,10 +330,12 @@ AGENT_TOOLS: list[tuple[str, str, str, Level, type[BaseModel], Any, bool]] = [
     (
         "computer.open_app",
         "computer",
-        "Open an application on the owner's Windows computer in ONE step (Chrome, "
-        "Edge, Firefox, VS Code, Notepad, WhatsApp, Facebook, Telegram, Discord, "
-        "Spotify, Instagram, Explorer/File Manager, Terminal, Docker "
-        "Desktop, PowerShell, Calculator). DESKTOP-FIRST: target='desktop' (default) "
+        "Open ANY installed Windows application by name in ONE step (Docker "
+        "Desktop, Cursor, VLC, Figma, OBS, Chrome, Edge, Firefox, VS Code, "
+        "Notepad, WhatsApp, Facebook, Telegram, Discord, Spotify, Instagram, "
+        "Explorer/File Manager, Calculator) — the Local Agent discovers it "
+        "dynamically; system shells (cmd/PowerShell/Terminal) are blocked. "
+        "DESKTOP-FIRST: target='desktop' (default) "
         "launches the installed Windows/Store app and only falls back to the web "
         "version when no desktop app exists; use target='web' ONLY when the user "
         "explicitly says web/browser/website/'in chrome'. Use this for EVERY "

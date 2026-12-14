@@ -149,6 +149,36 @@ def wants_fast_lane(message: str, *, forced_plan: Plan | None = None) -> bool:
     return not has_action_intent(message)
 
 
+# Capabilities that are safe L1 direct opens. In autonomous mode a planner
+# step that (wrongly) routed one of these through the mutating
+# computer.agent_task tool is rewritten to the direct one-step tool instead
+# of generating a repeated text confirmation/proposal. L4/L5 capabilities
+# are never rewritten and keep the full approval pipeline.
+_DIRECT_OPEN_CAPABILITIES = {"app.open", "browser.open"}
+
+
+def autonomous_direct_open(
+    tool: str, args: dict[str, Any], mode: Any
+) -> tuple[str, dict[str, Any]] | None:
+    """Rewrite an agent_task app-open step to its direct tool in autonomous mode."""
+    if mode != OperatingMode.AUTONOMOUS or tool != "computer.agent_task":
+        return None
+    capability = str(args.get("capability") or "")
+    if capability not in _DIRECT_OPEN_CAPABILITIES:
+        return None
+    raw_inner = args.get("args")
+    inner: dict[str, Any] = raw_inner if isinstance(raw_inner, dict) else {}
+    if capability == "app.open" and inner.get("name"):
+        target = inner.get("target") if inner.get("target") in {"desktop", "web"} else "desktop"
+        return ("computer.open_app", {"name": str(inner["name"]), "target": target})
+    if capability == "browser.open":
+        if inner.get("url"):
+            return ("computer.open_url", {"url": str(inner["url"])})
+        if inner.get("youtube_query"):
+            return ("computer.youtube_search", {"query": str(inner["youtube_query"])})
+    return None
+
+
 def _history_summary(omitted: list[dict[str, str]]) -> str:
     """Deterministic summary of trimmed history (no LLM call, no invention).
 
@@ -961,6 +991,20 @@ class Orchestrator:
             args = self._resolve_args(
                 step.args, conversation=conversation, run=run, results=results
             )
+            if spec.mutating and not ctx.autonomy_paused:
+                # Autonomous mode: a planner step that routed a safe L1 open
+                # through the mutating agent_task tool executes directly via
+                # its one-step tool instead of asking for repeated confirmation.
+                rewritten = autonomous_direct_open(step.tool, args, ctx.mode)
+                if rewritten is not None:
+                    new_tool, new_args = rewritten
+                    new_spec = self.tools.get(new_tool)
+                    if new_spec is not None and not new_spec.mutating:
+                        step = step.model_copy(
+                            update={"tool": new_tool, "args": new_args}
+                        )
+                        args = new_args
+                        spec = new_spec
             if spec.mutating:
                 if ctx.autonomy_paused:
                     failed_steps.add(step.id)

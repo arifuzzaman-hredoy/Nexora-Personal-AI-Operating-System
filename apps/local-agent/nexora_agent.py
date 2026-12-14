@@ -30,6 +30,7 @@ Run:  python nexora_agent.py --config agent_config.json --once
 from __future__ import annotations
 
 import argparse
+import difflib
 import importlib.util
 import json
 import os
@@ -132,6 +133,24 @@ APP_ALLOWLIST = {
     "editor": "notepad", "text editor": "notepad", "my editor": "notepad",
 }
 
+# System/shell executables that must never be launched through app opening,
+# whether requested by name or found during dynamic discovery. Benign desktop
+# apps are NOT gated by this list — unknown names go through installed-app
+# discovery instead of a static allowlist rejection. (The curated "terminal"
+# alias resolves to `wt`, which is denied here on purpose.)
+DENIED_APP_STEMS = frozenset(
+    {
+        "cmd", "command prompt", "powershell", "windowspowershell", "pwsh",
+        "wt", "windowsterminal", "windows terminal", "conhost",
+        "regedit", "taskmgr", "task manager",
+        "format", "shutdown", "diskpart", "fdisk",
+        "rundll32", "msiexec", "wscript", "cscript", "mshta",
+        "csrss", "lsass", "winlogon", "wininit", "smss", "services",
+        "svchost", "dllhost", "dwm", "fontdrvhost", "registry", "system",
+        "idle", "secure system", "memory compression", "sihost",
+    }
+)
+
 # Canonical app -> web version URL. Used when the owner explicitly asks for
 # the web/browser version (target="web") and as the fallback when no desktop
 # app is installed for a desktop-first request.
@@ -160,7 +179,29 @@ _DESKTOP_DISCOVERY_TOKENS = {
     "tiktok": ("tiktok",),
     "twitter": ("twitter",),
     "youtube": ("youtube",),
+    "docker desktop": ("docker desktop", "docker"),
 }
+
+
+def _normalize_app_name(value: Any) -> str:
+    text = str(value or "").strip().lower()
+    text = " ".join(text.split()).strip(" .!?'\"`")
+    if text.endswith(".exe"):
+        text = text[:-4].strip()
+    return text
+
+
+def _app_stem(value: Any) -> str:
+    text = _normalize_app_name(value).replace("\\", "/").rsplit("/", 1)[-1]
+    return text.strip()
+
+
+def is_denied_app(value: Any) -> bool:
+    """True for system/shell executables that app opening must never launch."""
+    stem = _app_stem(value)
+    if not stem:
+        return True
+    return stem in DENIED_APP_STEMS or stem.replace(" ", "") in DENIED_APP_STEMS
 
 # Fully-qualified argv allowlist. Matching is exact (no extra arguments) and
 # execution uses ``shell=False``, so shell metacharacters like ``;``, ``&&``,
@@ -378,6 +419,10 @@ def _known_exe_candidates(canonical: str) -> list[Path]:
             ("ProgramFiles", r"Spotify\Spotify.exe"),
         ],
         "whatsapp": [("LOCALAPPDATA", r"WhatsApp\WhatsApp.exe")],
+        "docker desktop": [
+            ("ProgramFiles", r"Docker\Docker\Docker Desktop.exe"),
+            ("LOCALAPPDATA", r"Docker\Docker\Docker Desktop.exe"),
+        ],
     }
     env_dirs = {
         "LOCALAPPDATA": local,
@@ -474,30 +519,265 @@ def discover_desktop_app(canonical: str) -> dict[str, Any] | None:
     return found
 
 
+# ---------------------------------------------------------------------------
+# Dynamic installed-app index: ANY benign Windows software can be opened by
+# name ("Docker Desktop", "Cursor", "VLC", "Figma", "OBS", ...), not just the
+# curated aliases. Sources: Start Menu shortcuts (user + ProgramData), Store
+# UWP packages, registry App Paths + Uninstall keys, common install folders,
+# and finally PATH at lookup time. Denied system/shell stems are excluded at
+# index time and again at lookup time.
+# ---------------------------------------------------------------------------
+
+_APP_INDEX: dict[str, dict[str, Any]] | None = None
+_APP_INDEX_AT = 0.0
+_APP_INDEX_TTL_SECONDS = 300.0
+_APP_INDEX_MAX_DIR_ENTRIES = 6000
+
+
+def _start_menu_roots() -> list[Path]:
+    roots: list[Path] = []
+    roaming = os.environ.get("APPDATA")
+    if roaming:
+        roots.append(Path(roaming) / r"Microsoft\Windows\Start Menu\Programs")
+    program_data = os.environ.get("ProgramData")
+    if program_data:
+        roots.append(Path(program_data) / r"Microsoft\Windows\Start Menu\Programs")
+    return roots
+
+
+def _scan_shortcut_index(add) -> None:  # type: ignore[no-untyped-def]
+    for root in _start_menu_roots():
+        if not root.is_dir():
+            continue
+        try:
+            shortcuts = sorted(root.rglob("*.lnk"))
+        except OSError:
+            continue
+        for path in shortcuts:
+            add(path.stem, {"mode": "desktop_shortcut", "path": str(path)})
+
+
+def _scan_uwp_index(add) -> None:  # type: ignore[no-untyped-def]
+    # AppIds are resolved lazily at launch time (reading every package
+    # manifest up front costs 10s+); the index keeps family + display name.
+    script = (
+        "$rows = Get-AppxPackage -ErrorAction SilentlyContinue | "
+        "Select-Object Name, PackageFamilyName; $rows"
+    )
+    try:
+        data = powershell_json(script)
+    except Exception:  # noqa: S110 - discovery is best-effort
+        return
+    rows = data if isinstance(data, list) else ([data] if isinstance(data, dict) else [])
+    for row in rows:
+        if not isinstance(row, dict) or not row.get("Family"):
+            continue
+        name = str(row.get("Name") or "")
+        entry = {
+            "mode": "uwp_appsfolder",
+            "family": str(row["Family"]),
+            "app_id": "lookup",
+            "name": name.replace(".", " "),
+        }
+        add(name.replace(".", " "), entry)
+        add(name, entry)
+
+
+def _scan_registry_index(add) -> None:  # type: ignore[no-untyped-def]
+    app_paths_script = (
+        "$rows = foreach ($k in @("
+        "'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths',"
+        "'HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\App Paths',"
+        "'HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths')) { "
+        "if (Test-Path $k) { Get-ChildItem $k -ErrorAction SilentlyContinue | "
+        "ForEach-Object { $v = (Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue).'(default)'; "
+        "if ($v) { [pscustomobject]@{ Name = $_.PSChildName; Path = $v } } } } }; $rows"
+    )
+    try:
+        data = powershell_json(app_paths_script)
+    except Exception:  # noqa: S110
+        data = None
+    rows = data if isinstance(data, list) else ([data] if isinstance(data, dict) else [])
+    for row in rows:
+        if isinstance(row, dict) and row.get("Name") and row.get("Path"):
+            add(str(row["Name"]), {"mode": "desktop_exe", "path": str(row["Path"])})
+    uninstall_script = (
+        "$roots = @("
+        "'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*',"
+        "'HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*',"
+        "'HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*'); "
+        "$rows = foreach ($r in $roots) { "
+        "Get-ItemProperty $r -ErrorAction SilentlyContinue | "
+        "Where-Object { $_.DisplayName } | "
+        "ForEach-Object { [pscustomobject]@{ Name = $_.DisplayName; "
+        "Icon = $_.DisplayIcon; Location = $_.InstallLocation } } }; $rows"
+    )
+    try:
+        data = powershell_json(uninstall_script)
+    except Exception:  # noqa: S110
+        return
+    rows = data if isinstance(data, list) else ([data] if isinstance(data, dict) else [])
+    for row in rows:
+        if not isinstance(row, dict) or not row.get("Name"):
+            continue
+        candidate = str(row.get("Icon") or "").split(",")[0].strip().strip('"')
+        if not candidate:
+            location = str(row.get("Location") or "").strip().strip('"')
+            candidate = location
+        if candidate and Path(candidate).is_file():
+            add(str(row["Name"]), {"mode": "desktop_exe", "path": candidate})
+
+
+def _scan_install_dirs_index(add) -> None:  # type: ignore[no-untyped-def]
+    roots: list[Path] = []
+    for env_name in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA", "APPDATA"):
+        value = os.environ.get(env_name)
+        if value:
+            roots.append(Path(value))
+    seen = 0
+    for root in roots:
+        if not root.is_dir():
+            continue
+        try:
+            for dirpath, dirnames, filenames in os.walk(root):
+                depth = len(Path(dirpath).relative_to(root).parts) if Path(dirpath) != root else 0
+                if depth > 2:
+                    dirnames[:] = []
+                    continue
+                dirnames[:] = [
+                    d for d in dirnames if not d.startswith(".") and d.lower() not in DENIED_APP_STEMS
+                ]
+                for filename in filenames:
+                    if not filename.lower().endswith(".exe"):
+                        continue
+                    seen += 1
+                    if seen > _APP_INDEX_MAX_DIR_ENTRIES:
+                        return
+                    stem = Path(filename).stem
+                    path = Path(dirpath) / filename
+                    try:
+                        if path.is_file():
+                            add(stem, {"mode": "desktop_exe", "path": str(path)})
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+
+
+def _installed_app_index() -> dict[str, dict[str, Any]]:
+    global _APP_INDEX, _APP_INDEX_AT
+    now = time.monotonic()
+    if _APP_INDEX is not None and now - _APP_INDEX_AT < _APP_INDEX_TTL_SECONDS:
+        return _APP_INDEX
+    index: dict[str, dict[str, Any]] = {}
+
+    def add(name: str, found: dict[str, Any]) -> None:
+        key = _normalize_app_name(name)
+        if not key or is_denied_app(key) or key in index:
+            return
+        index[key] = found
+
+    _scan_shortcut_index(add)
+    _scan_uwp_index(add)
+    _scan_registry_index(add)
+    _scan_install_dirs_index(add)
+    _APP_INDEX = index
+    _APP_INDEX_AT = now
+    return index
+
+
+def find_installed_app(name: str) -> dict[str, Any] | None:
+    """Resolve ANY installed benign app by exact/substring/fuzzy name match."""
+    query = _normalize_app_name(name)
+    if not query or is_denied_app(query):
+        return None
+    if query in _DISCOVERY_CACHE:
+        return _DISCOVERY_CACHE[query]
+    index = _installed_app_index()
+    found = index.get(query)
+    if found is None:
+        query_tokens = set(query.split())
+        containment = [
+            key
+            for key in index
+            if query_tokens and query_tokens <= set(key.split())
+        ]
+        if containment:
+            best_key = min(containment, key=lambda k: (len(k), k))
+            found = index[best_key]
+    if found is None and len(query) >= 4:
+        partial = [key for key in index if query in key or key in query]
+        if partial:
+            best_key = min(partial, key=lambda k: (len(k), k))
+            found = index[best_key]
+    if found is None:
+        best_key: str | None = None
+        best_ratio = 0.72
+        for key in index:
+            ratio = difflib.SequenceMatcher(None, query, key).ratio()
+            if ratio >= best_ratio:
+                best_ratio = ratio
+                best_key = key
+        if best_key is not None:
+            found = index[best_key]
+    if found is None:
+        exe = shutil.which(query.replace(" ", "")) or shutil.which(query)
+        if exe and Path(exe).is_file() and not is_denied_app(exe):
+            found = {"mode": "path", "path": exe}
+    _DISCOVERY_CACHE[query] = found
+    return found
+
+
 def _launch_discovered(found: dict[str, Any]) -> None:
     mode = found.get("mode")
-    if mode == "desktop_exe":
+    if mode in {"desktop_exe", "path"}:
         spawn_detached([str(found["path"])])
     elif mode == "desktop_shortcut":
         os.startfile(str(found["path"]))
     elif mode == "uwp_appsfolder":
-        os.startfile(f"shell:AppsFolder\\{found['family']}!{found.get('app_id') or 'App'}")
+        family = str(found.get("family") or "")
+        app_id = str(found.get("app_id") or "App")
+        if app_id == "lookup":
+            # Resolve the real entry point for this package only.
+            display = str(found.get("name") or family)
+            token = display.split()[0] if display.split() else family
+            resolved = _find_uwp_app(token)
+            if resolved is not None:
+                family = str(resolved.get("family") or family)
+                app_id = str(resolved.get("app_id") or "App")
+            else:
+                app_id = "App"
+        os.startfile(f"shell:AppsFolder\\{family}!{app_id}")
 
 
 def app_open(name: str, extra: str | None = None, target: str = "desktop") -> dict[str, Any]:
-    """Open an allowlisted app desktop-first, or its web version on request.
+    """Open a Windows app desktop-first, or its web version on request.
 
     ``target="desktop"`` (default): launch the installed Windows app first
-    (exe / Start Menu shortcut / Store UWP discovery) and fall back to the
-    web URL only when no desktop app is installed.
-    ``target="web"``: skip the desktop app and open the web version directly
-    (apps without a web version still launch their desktop app).
+    (curated chain for WhatsApp/YouTube, installed-app discovery for
+    everything else) and fall back to the web URL only when no desktop app
+    is installed. ``target="web"``: skip the desktop app and open the web
+    version directly (apps without a web version still launch desktop).
+
+    Any benign installed software may be opened by name — there is no static
+    allowlist gate anymore. Only dangerous system/shell executables
+    (``DENIED_APP_STEMS``) and malformed names are refused, and a name that
+    matches nothing installed fails honestly instead of pretending.
     """
-    key = (name or "").strip().lower()
-    if key not in APP_ALLOWLIST:
-        raise PermissionError(f"Application not allowlisted: {name}")
-    canonical = APP_ALLOWLIST[key]
+    raw_name = str(name or "").strip()
+    if not raw_name or len(raw_name) > 60:
+        raise ValueError("app name must be 1..60 characters")
+    if any(ch in raw_name for ch in '/\\:*?"<>|;`$') or "\n" in raw_name or raw_name.startswith("-"):
+        raise ValueError("Invalid application name")
+    if is_denied_app(raw_name):
+        raise PermissionError(f"Blocked system executable: {raw_name}")
+    key = raw_name.lower()
+    canonical = APP_ALLOWLIST.get(key)
     requested = "web" if str(target or "").strip().lower() == "web" else "desktop"
+    if canonical is not None and is_denied_app(canonical):
+        raise PermissionError(f"Blocked system executable: {raw_name}")
+    if canonical is None:
+        return _app_open_dynamic(raw_name, requested)
     extra_url = extra if extra and extra.startswith(("http://", "https://")) else None
     web_url = extra_url or APP_WEB_URLS.get(canonical)
     if requested == "web" and canonical not in {"chrome", "msedge", "firefox"} and web_url:
@@ -524,7 +804,7 @@ def app_open(name: str, extra: str | None = None, target: str = "desktop") -> di
         opened = _open_whatsapp()
         return {**opened, "target": requested}
     if canonical in _DESKTOP_DISCOVERY_TOKENS:
-        found = discover_desktop_app(canonical)
+        found = discover_desktop_app(canonical) or find_installed_app(canonical)
         if found is not None:
             _launch_discovered(found)
             return {"opened": canonical, "mode": found["mode"], "target": requested}
@@ -541,6 +821,30 @@ def app_open(name: str, extra: str | None = None, target: str = "desktop") -> di
         return {"opened": canonical, "url": extra_url, "target": requested}
     spawn_detached(["cmd", "/c", "start", "", canonical])
     return {"opened": canonical, "target": requested}
+
+
+def _app_open_dynamic(raw_name: str, requested: str) -> dict[str, Any]:
+    """Open an arbitrary installed app by name via dynamic discovery."""
+    normalized = _normalize_app_name(raw_name)
+    if requested == "web":
+        # No curated web mapping for arbitrary names: only a single-token
+        # name can be guessed as its canonical domain, honestly.
+        tokens = normalized.split()
+        if len(tokens) == 1 and tokens[0].isalnum() and len(tokens[0]) >= 2:
+            url = f"https://www.{tokens[0]}.com"
+            os.startfile(url)
+            return {"opened": raw_name, "mode": "web", "url": url, "target": "web"}
+        raise ValueError(f"No known web version for app: {raw_name}")
+    found = find_installed_app(raw_name)
+    if found is not None:
+        _launch_discovered(found)
+        return {
+            "opened": raw_name,
+            "mode": found["mode"],
+            "target": "desktop",
+            "via": found.get("path") or found.get("family"),
+        }
+    raise PermissionError(f"Application not found on this PC: {raw_name}")
 
 
 def whatsapp_message(contact: str, message: str) -> dict[str, Any]:
@@ -2055,8 +2359,9 @@ def _bridge_execute_action(
         if target not in {"desktop", "web"}:
             raise ValueError("target must be 'desktop' or 'web'")
         canonical = APP_ALLOWLIST.get(name.strip().lower())
-        if target == "desktop" and canonical in (
-            {"whatsapp"} | (set(_DESKTOP_DISCOVERY_TOKENS) - {"youtube"})
+        if target == "desktop" and (
+            canonical is None
+            or canonical in ({"whatsapp"} | (set(_DESKTOP_DISCOVERY_TOKENS) - {"youtube"}))
         ):
             # Discovery (exe/shortcut/UWP probes) can take a second; never
             # block the voice turn on it — the web client gets its instant

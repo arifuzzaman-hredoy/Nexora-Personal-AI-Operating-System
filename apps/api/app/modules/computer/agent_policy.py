@@ -130,7 +130,67 @@ CAPABILITIES: dict[str, Capability] = {
     ),
 }
 
-# Executable allowlist for app.open (lower-case process/alias name -> launcher).
+# Executable deny-list for app.open: dangerous system/shell programs that
+# dynamic installed-app discovery must never resolve or launch. Benign
+# desktop apps are discovered dynamically instead of being allowlist-gated;
+# this curated alias map only provides fast paths for well-known apps.
+DENIED_APP_STEMS: frozenset[str] = frozenset(
+    {
+        "cmd",
+        "command prompt",
+        "powershell",
+        "windowspowershell",
+        "pwsh",
+        "wt",
+        "windowsterminal",
+        "windows terminal",
+        "conhost",
+        "regedit",
+        "taskmgr",
+        "task manager",
+        "format",
+        "shutdown",
+        "diskpart",
+        "fdisk",
+        "rundll32",
+        "msiexec",
+        "wscript",
+        "cscript",
+        "mshta",
+        "csrss",
+        "lsass",
+        "winlogon",
+        "wininit",
+        "smss",
+        "services",
+        "svchost",
+        "dllhost",
+        "dwm",
+        "fontdrvhost",
+        "registry",
+        "system",
+        "idle",
+        "secure system",
+        "memory compression",
+        "sihost",
+    }
+)
+
+
+def is_denied_app_name(name: str) -> bool:
+    """True when ``name`` resolves to a blocked system/shell executable."""
+    text = " ".join(str(name or "").strip().lower().split()).strip(" .!?'\"`")
+    text = text.replace("\\", "/").rsplit("/", 1)[-1]
+    if text.endswith(".exe"):
+        text = text[:-4].strip()
+    if not text:
+        return True
+    return text in DENIED_APP_STEMS or text.replace(" ", "") in DENIED_APP_STEMS
+
+
+# Curated alias fast paths for app.open (lower-case alias -> launcher). This is
+# NOT an exclusive allowlist anymore: unknown benign names are resolved by the
+# Local Agent's dynamic installed-app discovery.
 APP_ALLOWLIST: dict[str, str] = {
     "chrome": "chrome",
     "google chrome": "chrome",

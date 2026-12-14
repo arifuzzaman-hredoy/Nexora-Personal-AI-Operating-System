@@ -91,6 +91,23 @@ class OpenAIProvider(Provider):
             payload.append(item)
         return payload
 
+    def _content_text(self, raw: Any) -> str:
+        """Normalize message content across vendors (Gemini/OpenRouter may
+        return text as a list of content parts instead of a plain string)."""
+        if isinstance(raw, str):
+            return raw
+        if isinstance(raw, list):
+            parts: list[str] = []
+            for part in raw:
+                if (
+                    isinstance(part, dict)
+                    and isinstance(part.get("text"), str)
+                    and part.get("type") in (None, "text", "output_text")
+                ):
+                    parts.append(part["text"])
+            return "".join(parts)
+        return ""
+
     def _body(self, request: CompletionRequest, *, stream: bool) -> dict[str, Any]:
         body: dict[str, Any] = {
             "model": request.model,
@@ -129,9 +146,28 @@ class OpenAIProvider(Provider):
         raise_for_provider_response(response)
         try:
             data = response.json()
-            choice = data["choices"][0]
-            message = choice.get("message") or {}
+            if not isinstance(data, dict):
+                raise ProviderBadResponseError("malformed OpenAI response")
+            choices = data.get("choices") or []
             usage = data.get("usage") or {}
+            if not choices:
+                # Vendor returned an empty completion (safety filter or a
+                # degenerate free-tier response). Surface it as an empty
+                # text result so the planner's PLAN_INVALID retry drops this
+                # route and fails over cleanly to the next free model,
+                # instead of aborting the whole chain as BAD_RESPONSE.
+                return CompletionResult(
+                    text="",
+                    tool_calls=(),
+                    usage=Usage(
+                        prompt_tokens=int(usage.get("prompt_tokens") or 0),
+                        completion_tokens=int(usage.get("completion_tokens") or 0),
+                    ),
+                    finish_reason=None,
+                    model=data.get("model"),
+                )
+            choice = choices[0] if isinstance(choices[0], dict) else {}
+            message = choice.get("message") or {}
             tool_calls = tuple(
                 ToolCall(
                     id=call.get("id") or f"call_{uuid.uuid4().hex[:12]}",
@@ -139,9 +175,10 @@ class OpenAIProvider(Provider):
                     arguments=parse_tool_arguments((call.get("function") or {}).get("arguments")),
                 )
                 for call in message.get("tool_calls") or []
+                if isinstance(call, dict)
             )
             return CompletionResult(
-                text=message.get("content") or "",
+                text=self._content_text(message.get("content")),
                 tool_calls=tool_calls,
                 usage=Usage(
                     prompt_tokens=int(usage.get("prompt_tokens") or 0),
@@ -150,6 +187,8 @@ class OpenAIProvider(Provider):
                 finish_reason=choice.get("finish_reason"),
                 model=data.get("model"),
             )
+        except ProviderBadResponseError:
+            raise
         except (KeyError, IndexError, TypeError, ValueError) as exc:
             raise ProviderBadResponseError("malformed OpenAI response") from exc
 
@@ -183,7 +222,7 @@ class OpenAIProvider(Provider):
                         )
                     for choice in payload.get("choices") or []:
                         delta = choice.get("delta") or {}
-                        text = delta.get("content") or ""
+                        text = self._content_text(delta.get("content"))
                         for raw_call in delta.get("tool_calls") or []:
                             index = int(raw_call.get("index") or 0)
                             entry = tool_acc.setdefault(

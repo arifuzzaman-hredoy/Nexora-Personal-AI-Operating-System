@@ -158,3 +158,122 @@ export function voiceStateLabel(state: VoiceState): string {
       return "IDLE";
   }
 }
+
+/** Delay after TTS ends before the microphone resumes, so speaker tail
+ * reverb / room echo is never captured as the owner's next turn. */
+export const POST_SPEECH_COOLDOWN_MS = 450;
+
+/** How long after speech ends a transcript may still be discarded as echo. */
+export const ECHO_WINDOW_MS = 4000;
+
+/** Normalize text for spoken-echo comparison (lowercase, words only). */
+export function normalizeEchoText(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * True when a speech-to-text transcript substantially overlaps text NEXORA
+ * just spoke (self-echo): containment in either direction, or a high token
+ * overlap coefficient with enough tokens to be meaningful.
+ */
+export function transcriptOverlapsSpoken(heard: string, spoken: string): boolean {
+  const a = normalizeEchoText(heard);
+  const b = normalizeEchoText(spoken);
+  if (!a || !b) return false;
+  if (a.length >= 12 && b.includes(a)) return true;
+  if (b.length >= 12 && a.includes(b)) return true;
+  const aTokens = new Set(a.split(" ").filter(Boolean));
+  const bTokens = new Set(b.split(" ").filter(Boolean));
+  const min = Math.min(aTokens.size, bTokens.size);
+  if (min < 4) return false;
+  let intersection = 0;
+  for (const token of aTokens) {
+    if (bTokens.has(token)) intersection += 1;
+  }
+  return intersection / min >= 0.65;
+}
+
+export interface BrowserVoiceLike {
+  name: string;
+  lang: string;
+}
+
+const FEMALE_VOICE_HINTS = [
+  "aria",
+  "jenny",
+  "zira",
+  "samantha",
+  "heera",
+  "kalpana",
+  "karen",
+  "moira",
+  "fiona",
+  "susan",
+  "sue",
+  "veena",
+  "priya",
+  "female",
+  "zira",
+  "catherine",
+  "serena",
+];
+
+const MALE_VOICE_HINTS = [
+  "guy",
+  "david",
+  "mark",
+  "daniel",
+  "christopher",
+  "eric",
+  "roger",
+  "ravi",
+  "hemant",
+  "george",
+  "brian",
+  "alex",
+];
+
+/** Best-effort gender read from an OS/browser voice name (female first,
+ * because "female" itself contains "male"). */
+export function browserVoiceGenderHint(name: string): VoiceGender | null {
+  const lower = ` ${String(name || "").toLowerCase()} `;
+  if (FEMALE_VOICE_HINTS.some((hint) => lower.includes(hint))) return "female";
+  if (MALE_VOICE_HINTS.some((hint) => lower.includes(hint))) return "male";
+  return null;
+}
+
+/**
+ * Pick a browser speechSynthesis voice strictly by locale preference, then
+ * by the selected gender. Returns null when every locale-matching voice is
+ * clearly the opposite gender — callers must then use neural Edge TTS
+ * (which honours gender) instead of speaking in the wrong voice.
+ */
+export function selectBrowserVoice<T extends BrowserVoiceLike>(
+  voices: readonly T[],
+  lang: string,
+  gender: VoiceGender,
+): T | null {
+  const wanted = lang.replace("_", "-").toLowerCase();
+  const prefs = wanted.startsWith("bn")
+    ? ["bn-bd", "bn-in", "bn"]
+    : [wanted, "en-us", "en-gb", "en"];
+  for (const pref of prefs) {
+    const group = voices.filter((voice) =>
+      voice.lang.replace("_", "-").toLowerCase().startsWith(pref),
+    );
+    if (group.length === 0) continue;
+    const gendered = group.find(
+      (voice) => browserVoiceGenderHint(voice.name) === gender,
+    );
+    if (gendered) return gendered;
+    const unknown = group.find((voice) => browserVoiceGenderHint(voice.name) === null);
+    if (unknown) return unknown;
+    // Every voice in this locale is the opposite gender: keep looking at
+    // sibling locales instead of settling for the wrong voice.
+  }
+  return null;
+}

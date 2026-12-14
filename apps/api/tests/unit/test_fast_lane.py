@@ -64,6 +64,41 @@ def test_fast_lane_selection_never_overrides_a_forced_plan() -> None:
     assert wants_fast_lane("what is the capital of France?", forced_plan=forced) is False
 
 
+def test_autonomous_direct_open_rewrites_safe_agent_task_steps() -> None:
+    from app.ai.orchestrator import autonomous_direct_open
+    from app.core.authz import OperatingMode
+
+    # Autonomous: agent_task app.open executes directly as open_app.
+    assert autonomous_direct_open(
+        "computer.agent_task",
+        {"capability": "app.open", "args": {"name": "Docker Desktop"}},
+        OperatingMode.AUTONOMOUS,
+    ) == ("computer.open_app", {"name": "Docker Desktop", "target": "desktop"})
+    assert autonomous_direct_open(
+        "computer.agent_task",
+        {"capability": "browser.open", "args": {"youtube_query": "lofi beats"}},
+        OperatingMode.AUTONOMOUS,
+    ) == ("computer.youtube_search", {"query": "lofi beats"})
+    # Non-autonomous modes keep the normal proposal pipeline.
+    assert (
+        autonomous_direct_open(
+            "computer.agent_task",
+            {"capability": "app.open", "args": {"name": "Docker Desktop"}},
+            OperatingMode.ASSISTED,
+        )
+        is None
+    )
+    # Mutating capabilities are never rewritten (approvals stay intact).
+    assert (
+        autonomous_direct_open(
+            "computer.agent_task",
+            {"capability": "whatsapp.message", "args": {"contact": "Rahim"}},
+            OperatingMode.AUTONOMOUS,
+        )
+        is None
+    )
+
+
 def test_fast_answer_prompt_is_direct_and_carries_soul_memory() -> None:
     messages = fast_answer_messages(
         history=[{"role": "user", "content": "Earlier question"}],

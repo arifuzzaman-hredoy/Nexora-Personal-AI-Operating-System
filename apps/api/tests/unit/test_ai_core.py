@@ -53,6 +53,21 @@ def test_parse_plan_extracts_json_from_fence() -> None:
     assert plan.steps == []
 
 
+def test_parse_plan_extracts_json_from_prose_wrapped_fence() -> None:
+    # Gemini/free-tier style: prose before a fenced JSON block.
+    text = (
+        "Here is the plan you asked for:\n"
+        '```json\n{"intent": "open_docker", "steps": '
+        '[{"id": "s1", "tool": "computer.open_app", '
+        '"args": {"name": "Docker Desktop", "target": "desktop"}}]}\n'
+        "```\nLet me know if you need anything else."
+    )
+    plan = parse_plan(text)
+    assert plan.intent == "open_docker"
+    assert plan.steps[0].tool == "computer.open_app"
+    assert plan.steps[0].args["name"] == "Docker Desktop"
+
+
 def test_parse_plan_rejects_non_json() -> None:
     with pytest.raises(PlanRejected) as excinfo:
         parse_plan("I will just answer directly")
